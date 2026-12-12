@@ -7033,3 +7033,31 @@ async fn binding_a_terminal_conversation_leaves_a_busy_member_untouched() {
     assert_eq!(bound.agent_session_id.as_deref(), Some("terminal"));
     assert!(bound.agent_message_id.is_none());
 }
+
+#[test]
+fn a_silent_run_shows_its_error_even_when_the_cli_exits_cleanly() {
+    let model_error =
+        "The 'some-model' model is not supported when using Codex with a ChatGPT account.";
+    // Codex reports the failed turn but exits with 0: the error is the reply.
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Succeeded, model_error, "  "),
+        Some(model_error)
+    );
+    // A run that did answer keeps its answer; a passing warning stays hidden.
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Succeeded, "transient", "[]"),
+        None
+    );
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Failed, model_error, "partial"),
+        Some(model_error)
+    );
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Stopped, model_error, ""),
+        None
+    );
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Succeeded, " ", ""),
+        None
+    );
+}
