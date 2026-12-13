@@ -468,7 +468,7 @@ impl AppServerClient {
         allow_session: bool,
     ) -> Result<(ApprovalStatus, bool), ExecutorError> {
         if self.auto_approve {
-            return Ok((ApprovalStatus::Approved, true));
+            return Ok((ApprovalStatus::Approved, allow_session));
         }
         let approval_service = self
             .approvals
@@ -618,10 +618,6 @@ impl AppServerClient {
         status: &ApprovalStatus,
         for_session: bool,
     ) -> (CommandExecutionApprovalDecision, Option<String>) {
-        if self.auto_approve {
-            return (CommandExecutionApprovalDecision::AcceptForSession, None);
-        }
-
         match status {
             ApprovalStatus::Approved if for_session => {
                 (CommandExecutionApprovalDecision::AcceptForSession, None)
@@ -650,10 +646,6 @@ impl AppServerClient {
         status: &ApprovalStatus,
         for_session: bool,
     ) -> (FileChangeApprovalDecision, Option<String>) {
-        if self.auto_approve {
-            return (FileChangeApprovalDecision::AcceptForSession, None);
-        }
-
         match status {
             ApprovalStatus::Approved if for_session => {
                 (FileChangeApprovalDecision::AcceptForSession, None)
@@ -682,10 +674,6 @@ impl AppServerClient {
         status: &ApprovalStatus,
         for_session: bool,
     ) -> (ReviewDecision, Option<String>) {
-        if self.auto_approve {
-            return (ReviewDecision::ApprovedForSession, None);
-        }
-
         match status {
             ApprovalStatus::Approved if for_session => (ReviewDecision::ApprovedForSession, None),
             ApprovalStatus::Approved => (ReviewDecision::Approved, None),
@@ -1240,9 +1228,25 @@ fn codex_approval_options(allow_session: bool) -> Vec<ExecutorApprovalOption> {
 
 /// Copy the command Codex wants to run to the top level, where the approval
 /// card shows it and the risk check reads it. Without this the card shows
-/// only "bash" and a dangerous command is not recognised as one.
+/// only "bash" and a dangerous command is not recognised as one. A network
+/// approval is about the destination, so that is shown even when the item
+/// also names the command that tried to connect.
 fn lift_command(input: &mut Map<String, Value>) {
     if input.contains_key("command") {
+        return;
+    }
+    let network = input
+        .get("params")
+        .and_then(|params| params.get("networkApprovalContext"))
+        .and_then(|context| {
+            let host = context.get("host")?.as_str()?;
+            Some(match context.get("protocol").and_then(Value::as_str) {
+                Some(protocol) => format!("network access: {protocol} {host}"),
+                None => format!("network access: {host}"),
+            })
+        });
+    if let Some(network) = network {
+        input.insert("command".to_string(), Value::String(network));
         return;
     }
     let command = ["params", "item"].into_iter().find_map(|key| {
@@ -1255,15 +1259,6 @@ fn lift_command(input: &mut Map<String, Value>) {
                 _ => false,
             })
             .cloned()
-    });
-    let command = command.or_else(|| {
-        let context = input.get("params")?.get("networkApprovalContext")?;
-        let host = context.get("host")?.as_str()?;
-        let protocol = context.get("protocol").and_then(Value::as_str);
-        Some(Value::String(match protocol {
-            Some(protocol) => format!("network access: {protocol} {host}"),
-            None => format!("network access: {host}"),
-        }))
     });
     if let Some(command) = command {
         input.insert("command".to_string(), command);
@@ -1406,11 +1401,61 @@ mod tests {
             "availableDecisions": [accept.clone()]
         }))));
         assert!(!offers_session_approval(&params(serde_json::json!({}))));
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": []
+        }))));
+        // Extra permissions widen what the cached approval would cover.
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept.clone(), session.clone()],
+            "additionalPermissions": {}
+        }))));
         // Network access is cached per host, wider than the command.
         assert!(!offers_session_approval(&params(serde_json::json!({
             "availableDecisions": [accept, session],
             "networkApprovalContext": {"host": "example.com", "protocol": "https"}
         }))));
+    }
+
+    #[test]
+    fn auto_approve_grants_no_wider_scope_than_a_person_could() {
+        use codex_app_server_protocol::{
+            CommandExecutionApprovalDecision, FileChangeApprovalDecision,
+        };
+        let client = build_client();
+        let approved = ApprovalStatus::Approved;
+
+        assert!(matches!(
+            client.command_approval_decision(&approved, false).0,
+            CommandExecutionApprovalDecision::Accept
+        ));
+        assert!(matches!(
+            client.file_change_approval_decision(&approved, false).0,
+            FileChangeApprovalDecision::Accept
+        ));
+        assert!(matches!(
+            client.legacy_review_decision(&approved, false).0,
+            ReviewDecision::Approved
+        ));
+        assert!(matches!(
+            client.command_approval_decision(&approved, true).0,
+            CommandExecutionApprovalDecision::AcceptForSession
+        ));
+    }
+
+    #[tokio::test]
+    async fn auto_approve_keeps_the_session_scope_the_request_allows() {
+        let client = build_client();
+        let input = serde_json::json!({});
+        assert!(matches!(
+            client
+                .request_tool_approval("edit", input.clone(), "a", false)
+                .await,
+            Ok((ApprovalStatus::Approved, false))
+        ));
+        assert!(matches!(
+            client.request_tool_approval("bash", input, "b", true).await,
+            Ok((ApprovalStatus::Approved, true))
+        ));
     }
 
     #[test]
@@ -1465,7 +1510,8 @@ mod tests {
         assert_eq!(legacy["command"], serde_json::json!(["bash", "-lc", "ls"]));
 
         let mut network = serde_json::json!({
-            "params": {"networkApprovalContext": {"host": "example.com", "protocol": "https"}}
+            "params": {"networkApprovalContext": {"host": "example.com", "protocol": "https"}},
+            "item": {"command": "curl https://example.com"}
         });
         lift_command(network.as_object_mut().unwrap());
         assert_eq!(network["command"], "network access: https example.com");
