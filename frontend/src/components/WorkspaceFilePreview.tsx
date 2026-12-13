@@ -1,5 +1,15 @@
 import { useEffect, useState } from "react";
-import { Copy, Download, ExternalLink, FileText, FolderOpen, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Maximize2,
+  Minimize2,
+  X,
+} from "lucide-react";
 import { EditorView } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { AgentMarkdown } from "@/components/AgentMarkdown";
@@ -65,6 +75,8 @@ export function WorkspaceFilePreview({
 }) {
   const [file, setFile] = useState<WorkspaceFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Fill the whole window instead of the chat column (PDFs and long files).
+  const [maximized, setMaximized] = useState(false);
   const isImage = isPreviewImagePath(path);
   const isPdf = isPreviewPdfPath(path);
   // Images and PDFs load straight from the server; text is fetched here.
@@ -107,18 +119,20 @@ export function WorkspaceFilePreview({
     };
   }, [sessionId, path, workspacePath]);
 
-  // Escape closes only the preview: caught before the chat's own Escape
-  // handlers (such as leaving the single-round view) and stopped there.
+  // Escape first leaves the full-window view, then closes the preview:
+  // caught before the chat's own Escape handlers (such as leaving the
+  // single-round view) and stopped there.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (maximized) setMaximized(false);
+      else onClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onClose]);
+  }, [onClose, maximized]);
 
   const saveBlob = (blob: Blob) => {
     const url = URL.createObjectURL(blob);
@@ -148,9 +162,13 @@ export function WorkspaceFilePreview({
   const iconButton =
     "flex h-6 w-6 items-center justify-center rounded text-[var(--ink-tertiary)] hover:bg-[var(--surface-2)] disabled:opacity-40";
 
-  return (
+  const panel = (
     <aside
-      className="paper-file-preview absolute inset-3 z-30 flex flex-col rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-lg"
+      className={`paper-file-preview flex flex-col bg-[var(--surface-1)] ${
+        maximized
+          ? "paper-file-preview-full fixed inset-0 z-[1000] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+          : "absolute inset-3 z-30 rounded-lg border border-[var(--hairline-strong)] shadow-lg"
+      }`}
       aria-label={t("filePreview.title", { name: fileName(path) })}
     >
       <header className="flex items-center gap-2 border-b border-[var(--hairline)] px-3 py-2 text-[13px] text-[var(--ink)]">
@@ -193,6 +211,16 @@ export function WorkspaceFilePreview({
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         )}
+        <button
+          type="button"
+          className={iconButton}
+          onClick={() => setMaximized((current) => !current)}
+          title={t(maximized ? "filePreview.restore" : "filePreview.maximize")}
+          aria-label={t(maximized ? "filePreview.restore" : "filePreview.maximize")}
+          aria-pressed={maximized}
+        >
+          {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
         {onReveal && (
           <button
             type="button"
@@ -223,7 +251,9 @@ export function WorkspaceFilePreview({
           <iframe
             src={rawUrl}
             title={fileName(path)}
-            className="h-full min-h-[60vh] w-full rounded border border-[var(--hairline)] bg-white"
+            className={`w-full rounded border border-[var(--hairline)] bg-white ${
+              maximized ? "h-full" : "h-full min-h-[60vh]"
+            }`}
           />
         ) : imageUrl ? (
           <div className="flex min-h-full items-center justify-center">
@@ -257,4 +287,6 @@ export function WorkspaceFilePreview({
       </div>
     </aside>
   );
+  // Full-window: rendered on the page itself, so no chat container clips it.
+  return maximized ? createPortal(panel, document.body) : panel;
 }

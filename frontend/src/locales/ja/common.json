@@ -533,6 +533,8 @@
   "filePreview.error": "ファイルを開けません",
   "filePreview.imageError": "画像を表示できません。この会話で言及されていないファイル、20 MB を超えるファイル、またはこのブラウザが対応していない形式の可能性があります。",
   "filePreview.openTab": "新しいタブで開く",
+  "filePreview.maximize": "ウィンドウ全体に表示",
+  "filePreview.restore": "元のサイズに戻す",
   "filePreview.truncated": "先頭 1 MB のみ表示しています。",
   "filePreview.copied": "コピーしました",
   "filePreview.copyFailed": "コピーできませんでした",
