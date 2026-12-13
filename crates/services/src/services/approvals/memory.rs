@@ -221,7 +221,7 @@ fn pin_command(command: &str, root: &Path, cwd_known: bool) -> Option<Pin> {
         let hash = script_hash(root, script)?;
         return Some(Pin::Script(script.clone(), hash));
     }
-    plain_allowed(&words).then_some(Pin::Plain)
+    plain_allowed(&words, root, cwd_known).then_some(Pin::Plain)
 }
 
 /// The command inside `sh -c "..."` or `/bin/zsh -lc "..."` when that is the
@@ -242,27 +242,31 @@ fn shell_wrapped(words: &[String]) -> Option<&str> {
 /// Programs that may be remembered for a whole workspace without a script
 /// to pin: they run no code from the command line or the project, and only
 /// in the argument form listed. Everything else stays in the chat.
-fn plain_allowed(words: &[String]) -> bool {
+fn plain_allowed(words: &[String], root: &Path, cwd_known: bool) -> bool {
     let is_port = |port: &String| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
     match (words[0].as_str(), &words[1..]) {
         ("safaridriver", [flag, port]) => matches!(flag.as_str(), "-p" | "--port") && is_port(port),
         ("pwd" | "whoami" | "date", []) => true,
-        ("ls", args) => args.iter().all(|arg| ls_arg_allowed(arg)),
+        ("ls", args) => args.iter().all(|arg| ls_arg_allowed(arg, root, cwd_known)),
         _ => false,
     }
 }
 
 /// `ls` stays project-wide only with short letter flags (`-la`) and paths
 /// relative to the workspace that don't climb out of it or expand anything.
-fn ls_arg_allowed(arg: &str) -> bool {
+/// A path needs a call that says it runs in the workspace, and must resolve,
+/// symlinks followed, to something inside it.
+fn ls_arg_allowed(arg: &str, root: &Path, cwd_known: bool) -> bool {
     if let Some(flags) = arg.strip_prefix('-') {
         return !flags.is_empty() && flags.chars().all(|c| c.is_ascii_alphabetic());
     }
-    !arg.is_empty()
+    cwd_known
+        && !arg.is_empty()
         && !arg.starts_with('/')
         && !arg.starts_with('~')
         && !arg.contains("..")
         && !arg.contains(['$', '`', '*', '?', '[', '{', '\\'])
+        && resolve_inside(root, arg).is_some()
 }
 
 /// `python3.12`, `node22` and the like count as their interpreter.
@@ -471,9 +475,27 @@ mod tests {
         assert_eq!(plain.kind, KIND_COMMAND);
         assert!(plain.script.is_none());
         assert!(for_command("ls -la", dir.path()).project_allowed);
-        assert!(for_command("ls -la src", dir.path()).project_allowed);
+        assert!(for_command("ls -la scripts", dir.path()).project_allowed);
         // Plain programs do not depend on the working directory.
         assert!(without_cwd("safaridriver --port 4444", dir.path()).project_allowed);
+        assert!(without_cwd("ls -la", dir.path()).project_allowed);
+    }
+
+    #[test]
+    fn ls_with_a_path_needs_a_known_cwd_and_a_path_inside_the_workspace() {
+        let dir = project();
+        // Where a relative path points depends on the shell's directory.
+        assert!(!without_cwd("ls scripts", dir.path()).project_allowed);
+        // A path that does not exist (yet) is not known to be inside.
+        assert!(!for_command("ls missing", dir.path()).project_allowed);
+        // A symlink inside the workspace that leads out of it.
+        let outside = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+            assert!(!for_command("ls out", dir.path()).project_allowed);
+            assert!(!for_command("ls -la out", dir.path()).project_allowed);
+        }
     }
 
     #[test]
