@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createBatchedRequests } from './batchedRequests';
+import { BatchItemNotFoundError, createBatchedRequests, withRetries } from './batchedRequests';
 
 type Item = { id: string; value: number };
 
@@ -40,6 +40,47 @@ async function main() {
   );
   const failed = await Promise.allSettled([failing('a'), failing('b')]);
   assert.deepEqual(failed.map((r) => r.status), ['rejected', 'rejected']);
+
+  assert.ok(
+    results[3].status === 'rejected' && results[3].reason instanceof BatchItemNotFoundError,
+  );
+
+  // A failure that may pass is tried again after each delay...
+  const waits: number[] = [];
+  const wait = async (ms: number) => {
+    waits.push(ms);
+  };
+  let attempts = 0;
+  const value = await withRetries(
+    async () => {
+      attempts += 1;
+      if (attempts < 3) throw new Error('offline');
+      return 'ok';
+    },
+    [1000, 3000],
+    wait,
+  );
+  assert.equal(value, 'ok');
+  assert.deepEqual(waits, [1000, 3000]);
+  // ...up to the number of delays.
+  attempts = 0;
+  await assert.rejects(
+    withRetries(async () => {
+      attempts += 1;
+      throw new Error('offline');
+    }, [10], wait),
+  );
+  assert.equal(attempts, 2);
+  // A missing item is not asked for again.
+  attempts = 0;
+  await assert.rejects(
+    withRetries(async () => {
+      attempts += 1;
+      throw new BatchItemNotFoundError('x');
+    }, [10, 10], wait),
+    BatchItemNotFoundError,
+  );
+  assert.equal(attempts, 1);
 
   console.log('batchedRequests tests passed');
 }

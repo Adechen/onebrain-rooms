@@ -2,6 +2,36 @@
 // a chat asking for its changed files as it mounts) are gathered and sent as
 // one request per batch of up to `maxBatch` items.
 
+/** The batch answered, without this item: asking again will not help. */
+export class BatchItemNotFoundError extends Error {
+  constructor(id: string) {
+    super("Not found: " + id);
+    this.name = "BatchItemNotFoundError";
+  }
+}
+
+/**
+ * Runs `request`, and after a failure that may pass (not a missing item)
+ * tries again after each delay in turn.
+ */
+export async function withRetries<T>(
+  request: () => Promise<T>,
+  delaysMs: number[],
+  wait: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await request();
+    } catch (error) {
+      if (error instanceof BatchItemNotFoundError || attempt >= delaysMs.length) {
+        throw error;
+      }
+      await wait(delaysMs[attempt]);
+    }
+  }
+}
+
 export interface BatchedRequestsOptions {
   /** Most items per request. */
   maxBatch?: number;
@@ -26,7 +56,7 @@ export function createBatchedRequests<T>(
           const item = byId.get(id);
           for (const waiter of waiters.get(id) ?? []) {
             if (item) waiter.resolve(item);
-            else waiter.reject(new Error(`Not found: ${id}`));
+            else waiter.reject(new BatchItemNotFoundError(id));
           }
         }
       },

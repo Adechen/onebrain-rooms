@@ -7,7 +7,7 @@ import { AgentMarkdown } from "@/components/AgentMarkdown";
 import { AgentRunStatusPill } from "@/components/AgentRunStatusPill";
 import { WorkflowCard } from "@/components/workflow/WorkflowCard";
 import { chatRunsApi } from "@/lib/api";
-import { createBatchedRequests } from "@/lib/batchedRequests";
+import { createBatchedRequests, withRetries } from "@/lib/batchedRequests";
 import { clearLiveReply, useLiveReplyText } from "@/lib/liveReplyStore";
 import {
   streamingStructuredReplyFromLines,
@@ -209,7 +209,9 @@ export const AgentMessageContent = React.memo(function AgentMessageContent({
     let cancelled = false;
     let pending = runFileRowsPending.get(nextCacheKey);
     if (!pending) {
-      pending = getRunFiles(runId)
+      // A failed batch (offline for a moment) is tried again a few times
+      // rather than leaving every reply in it without its files.
+      pending = withRetries(() => getRunFiles(runId), [1000, 3000, 10000])
         .then((response) => {
           const rows = flattenRunFileChanges(response);
           const entry = {

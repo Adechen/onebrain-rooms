@@ -980,7 +980,8 @@ export type ChatRunFilesBatchRequest = { run_ids: Array<string>, };
 
 export type ChatRunFilesBatchResponse = {
 /**
- * One entry per run found, without diffs; unknown runs are left out.
+ * One entry per run found (in the order asked), without diffs; unknown
+ * runs are left out.
  */
 runs: Array<ChatRunFilesResponse>, };
 
