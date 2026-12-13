@@ -41,6 +41,17 @@ async function main() {
   const failed = await Promise.allSettled([failing('a'), failing('b')]);
   assert.deepEqual(failed.map((r) => r.status), ['rejected', 'rejected']);
 
+  // A fetcher that throws at once (not a rejected promise) also fails them.
+  const throwing = createBatchedRequests<Item>(
+    () => {
+      throw new Error('bad input');
+    },
+    (item) => item.id,
+    { delayMs: 0 },
+  );
+  const thrown = await Promise.allSettled([throwing('a')]);
+  assert.deepEqual(thrown.map((r) => r.status), ['rejected']);
+
   assert.ok(
     results[3].status === 'rejected' && results[3].reason instanceof BatchItemNotFoundError,
   );

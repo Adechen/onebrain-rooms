@@ -49,7 +49,9 @@ export function createBatchedRequests<T>(
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const send = (ids: string[], waiters: Map<string, Waiter[]>) => {
-    fetchBatch(ids).then(
+    // Started inside a promise so a fetcher that throws at once still
+    // rejects its waiters instead of leaving them pending.
+    Promise.resolve().then(() => fetchBatch(ids)).then(
       (items) => {
         const byId = new Map(items.map((item) => [idOf(item), item]));
         for (const id of ids) {
