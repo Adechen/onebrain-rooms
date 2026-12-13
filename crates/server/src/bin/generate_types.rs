@@ -371,6 +371,8 @@ fn generate_types_content() -> String {
         db::models::chat_executor_approval_request::ApprovalRisk::decl(),
         server::routes::chat::runs::ChatRunFilesQuery::decl(),
         server::routes::chat::runs::ChatRunFilesResponse::decl(),
+        server::routes::chat::runs::ChatRunFilesBatchRequest::decl(),
+        server::routes::chat::runs::ChatRunFilesBatchResponse::decl(),
         server::routes::chat::runtime::ChatActiveRunStatus::decl(),
         server::routes::chat::runtime::ChatActiveRun::decl(),
         server::routes::chat::runtime::ChatSessionRuntimeSnapshot::decl(),

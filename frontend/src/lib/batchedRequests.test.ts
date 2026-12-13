@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { createBatchedRequests } from './batchedRequests';
+
+type Item = { id: string; value: number };
+
+async function main() {
+  // Requests made together go out as one request; repeats share an item.
+  const calls: string[][] = [];
+  const get = createBatchedRequests<Item>(
+    async (ids) => {
+      calls.push(ids);
+      return ids.filter((id) => id !== 'missing').map((id) => ({ id, value: id.length }));
+    },
+    (item) => item.id,
+    { maxBatch: 2, delayMs: 0 },
+  );
+  const results = await Promise.allSettled([
+    get('a'),
+    get('bb'),
+    get('a'),
+    get('missing'),
+  ]);
+  assert.deepEqual(calls, [['a', 'bb'], ['missing']]);
+  assert.deepEqual(
+    results.map((r) => (r.status === 'fulfilled' ? r.value.value : 'rejected')),
+    [1, 2, 1, 'rejected'],
+  );
+
+  // A later request is a new batch.
+  await get('ccc');
+  assert.deepEqual(calls.at(-1), ['ccc']);
+
+  // A failed batch fails each of its requests.
+  const failing = createBatchedRequests<Item>(
+    async () => {
+      throw new Error('offline');
+    },
+    (item) => item.id,
+    { delayMs: 0 },
+  );
+  const failed = await Promise.allSettled([failing('a'), failing('b')]);
+  assert.deepEqual(failed.map((r) => r.status), ['rejected', 'rejected']);
+
+  console.log('batchedRequests tests passed');
+}
+
+void main();

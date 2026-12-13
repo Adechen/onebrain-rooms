@@ -7,6 +7,7 @@ import { AgentMarkdown } from "@/components/AgentMarkdown";
 import { AgentRunStatusPill } from "@/components/AgentRunStatusPill";
 import { WorkflowCard } from "@/components/workflow/WorkflowCard";
 import { chatRunsApi } from "@/lib/api";
+import { createBatchedRequests } from "@/lib/batchedRequests";
 import { clearLiveReply, useLiveReplyText } from "@/lib/liveReplyStore";
 import {
   streamingStructuredReplyFromLines,
@@ -30,6 +31,12 @@ interface RunFileRowsCacheEntry {
 
 const runFileRowsCache = new Map<string, RunFileRowsCacheEntry>();
 const runFileRowsPending = new Map<string, Promise<RunFileRowsCacheEntry>>();
+// Replies mounting together (a chat opening, earlier messages added) ask for
+// their files in one request instead of one each.
+const getRunFiles = createBatchedRequests(
+  chatRunsApi.getFilesBatch,
+  (response) => response.run_id,
+);
 
 const runFileRowsCacheKey = (
   sessionId: string | undefined,
@@ -202,8 +209,7 @@ export const AgentMessageContent = React.memo(function AgentMessageContent({
     let cancelled = false;
     let pending = runFileRowsPending.get(nextCacheKey);
     if (!pending) {
-      pending = chatRunsApi
-        .getFiles(runId, { includeDiff: false })
+      pending = getRunFiles(runId)
         .then((response) => {
           const rows = flattenRunFileChanges(response);
           const entry = {

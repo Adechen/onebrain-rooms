@@ -317,6 +317,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
                 .route("/runs/{run_id}/activity", get(runs::get_run_activity))
                 .route("/runs/{run_id}/diff", get(runs::get_run_diff))
                 .route("/runs/{run_id}/files", get(runs::get_run_files))
+                .route(
+                    "/runs/files-batch",
+                    axum::routing::post(runs::get_run_files_batch),
+                )
                 .route("/brain", get(brain::get_brain))
                 .route("/brain/file", get(brain::get_brain_file))
                 .route("/brain/search", get(brain::search_brain))

@@ -976,6 +976,14 @@ include_diff: boolean | null, };
 
 export type ChatRunFilesResponse = { run_id: string, workspace_path: string | null, is_git_repo: boolean, changes: WorkspaceChanges, error: string | null, };
 
+export type ChatRunFilesBatchRequest = { run_ids: Array<string>, };
+
+export type ChatRunFilesBatchResponse = {
+/**
+ * One entry per run found, without diffs; unknown runs are left out.
+ */
+runs: Array<ChatRunFilesResponse>, };
+
 export type ChatActiveRunStatus = "starting" | "running" | "stopping" | "waiting_approval";
 
 export type ChatActiveRun = { delivery_id: string, run_id: string, session_id: string, session_agent_id: string, agent_id: string, agent_name: string, display_name: string, avatar: string, model: string | null, status: ChatActiveRunStatus, source_message_id: string | null, client_message_id: string | null, created_at: string, };

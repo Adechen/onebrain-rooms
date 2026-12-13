@@ -148,6 +148,7 @@ import type {
   UpdateProjectMemberRequest,
   UpdateTeamPresetRequest,
   ChatRunFilesResponse,
+  ChatRunFilesBatchResponse,
   UndoRunResult,
   ChatAuditEvent,
   BrainOverview,
@@ -1607,6 +1608,14 @@ export const chatRunsApi = {
       })}`,
     );
     return handleApiResponse<ChatRunFilesResponse>(r);
+  },
+  /** Changed-file lists (no diffs) of several runs; unknown runs are left out. */
+  getFilesBatch: async (runIds: string[]): Promise<ChatRunFilesResponse[]> => {
+    const r = await makeRequest(`/api/chat/runs/files-batch`, {
+      method: "POST",
+      body: JSON.stringify({ run_ids: runIds }),
+    });
+    return (await handleApiResponse<ChatRunFilesBatchResponse>(r)).runs;
   },
   /** Put the project folder back to how it was right before this run. */
   restoreCheckpoint: async (
