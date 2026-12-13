@@ -118,6 +118,18 @@ export function readBackMovedOn(
 }
 
 /**
+ * Whether the answer to a page read back from `requestedBefore` still
+ * applies: reading back still continues from there (a jump or a refresh
+ * meanwhile may have moved it, even all the way to the start).
+ */
+export function earlierPageStillApplies(
+  requestedBefore: string | null,
+  current: Pick<LoadedMessages, "hasMore" | "before">,
+): boolean {
+  return current.hasMore && current.before === requestedBefore;
+}
+
+/**
  * Whether reading back can show anything more: older messages exist, the
  * round view is not on (a round starts at a loaded question), and the
  * oldest loaded message is not already behind the clear point (all before

@@ -58,6 +58,7 @@ import {
 import {
   MAX_EMPTY_PAGES_IN_A_ROW,
   createPagingGenerations,
+  earlierPageStillApplies,
   MESSAGE_PAGE_SIZE,
   mergeLatestPage,
   mergeSincePage,
@@ -926,6 +927,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     },
     [],
   );
+  // Leaving a chat makes answers to its pending page requests stale, so
+  // coming back (A, B, then A) never applies one from the earlier visit.
+  useEffect(() => {
+    const sid = activeSessionId;
+    return () => {
+      if (sid) pagingGenerationsRef.current.invalidate(sid);
+    };
+  }, [activeSessionId]);
   const loadedPaging = (sid: string) =>
     messagesPagingRef.current[sid] ?? { hasMore: false, before: null };
 
@@ -1103,8 +1112,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         ) {
           return false;
         }
-        // A jump read further back meanwhile: this page is already covered.
-        if (messagesPagingRef.current[sid] !== paging) return false;
+        // A jump or refresh moved where reading back continues meanwhile:
+        // this answer is out of date.
+        if (!earlierPageStillApplies(paging.before, loadedPaging(sid))) return false;
         const pageLoaded = {
           messages: mapPagedMessages(page.messages),
           hasMore: page.has_more,
@@ -1115,7 +1125,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           return false;
         }
         setSessionPaging(sid, { hasMore: pageLoaded.hasMore, before: pageLoaded.before });
-        if (pageLoaded.messages.length > 0) {
+        const loadedIds = new Set(
+          (allMessagesRef.current[sid] ?? []).map((message) => message.id),
+        );
+        // Only messages not loaded yet count (and are revealed).
+        if (pageLoaded.messages.some((message) => !loadedIds.has(message.id))) {
           setAllMessages((prev) => {
             const current = filterMessagesForSession(sid, prev[sid] ?? []);
             const merged = prependEarlierPage(
@@ -1188,14 +1202,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     async (sessionId: string): Promise<void> => {
       // Answers to page requests made before the clear must not bring the
       // cleared messages back.
-      const invalidatePaging = () => {
+      // If the clear fails, where reading back continues stays as it was.
+      try {
+        pagingGenerationsRef.current.invalidate(sessionId);
+        await chatSessionsApi.clearHistory(sessionId);
         pagingGenerationsRef.current.invalidate(sessionId);
         setSessionPaging(sessionId, { hasMore: false, before: null });
-      };
-      try {
-        invalidatePaging();
-        await chatSessionsApi.clearHistory(sessionId);
-        invalidatePaging();
         // Nothing is left to hide, so a stale clear point would only confuse.
         setChatClearedAt(sessionId, null);
         if (activeSessionIdRef.current === sessionId) {

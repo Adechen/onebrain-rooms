@@ -1728,14 +1728,21 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   };
 
   const jumpSequenceRef = useRef(0);
+  // A jump still loading in a chat the reader left must not pull the view
+  // when they come back.
+  useEffect(() => {
+    jumpSequenceRef.current += 1;
+  }, [activeSessionId]);
   const handleJumpToMessage = useCallback(
     (messageId: string) => {
       chatAutoFollowRef.current = false;
       // A message outside the round view: leave it to show the message.
-      if (
+      const leavingRound = Boolean(
         focusedRoundId &&
-        !displayedMessages.some((message) => message.id === messageId)
-      ) {
+          !displayedMessages.some((message) => message.id === messageId),
+      );
+      const staysInRound = Boolean(focusedRoundId) && !leavingRound;
+      if (leavingRound) {
         roundReturnRef.current = null;
         setFocusedRoundId(null);
       }
@@ -1747,7 +1754,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       const jump = ++jumpSequenceRef.current;
       const scrollTo = (target: Message) => {
         // Cleared from the screen: bring the hidden messages back to show it.
-        if (!focusedRoundId && hiddenByClear(target, chatClearedAt)) {
+        // (The round view ignores the clear point; leaving it does not.)
+        if (!staysInRound && hiddenByClear(target, chatClearedAt)) {
           setChatClearedAt(null);
         }
         requestScrollToMessage(target.id);

@@ -3,6 +3,7 @@ import type { Message } from '@/types';
 import {
   canLoadEarlier,
   createPagingGenerations,
+  earlierPageStillApplies,
   hiddenByClear,
   mergeLatestPage,
   mergeSincePage,
@@ -126,13 +127,32 @@ assert.equal(hiddenByClear({ createdAt: '2026-12-13T10:00:00Z' }, null), false);
   const asked = generations.current('a');
   generations.invalidate('a');
   assert.equal(generations.isCurrent('a', asked, 'a'), false);
-  // ...as is one for a chat the reader has left, even if they come back
-  // after a clear (A, then B, then A again).
-  const again = generations.current('a');
-  assert.equal(generations.isCurrent('a', again, 'b'), false);
-  assert.equal(generations.isCurrent('a', again, 'a'), true);
+  // ...as is one for a chat the reader is not in.
+  assert.equal(generations.isCurrent('a', generations.current('a'), 'b'), false);
+  // Leaving a chat moves its generation on (A, then B, then back to A): an
+  // answer asked on the earlier visit to A is stale on the next one.
+  const firstVisit = generations.current('a');
+  generations.invalidate('a'); // left A
+  assert.equal(generations.isCurrent('a', firstVisit, 'a'), false);
+  assert.equal(generations.isCurrent('a', generations.current('a'), 'a'), true);
   // Other chats are not affected.
   assert.equal(generations.isCurrent('b', generations.current('b'), 'b'), true);
+}
+
+// A page read back from 201 while a jump read everything (back to 1): the
+// late answer no longer applies and must not move reading back to 101.
+{
+  let paging = { hasMore: true, before: '201' as string | null };
+  const requestedBefore = paging.before;
+  const afterJump = mergeSincePage(
+    { messages: ['201', '202'].map((id) => m(id)), ...paging },
+    { messages: ['1', '2', '201', '202'].map((id) => m(id)), hasMore: false, before: '1' },
+  );
+  paging = { hasMore: afterJump.hasMore, before: afterJump.before };
+  assert.deepEqual(paging, { hasMore: false, before: '1' });
+  assert.equal(earlierPageStillApplies(requestedBefore, paging), false);
+  // Still reading back from the same place: it applies.
+  assert.equal(earlierPageStillApplies('201', { hasMore: true, before: '201' }), true);
 }
 
 console.log('messagePages tests passed');
