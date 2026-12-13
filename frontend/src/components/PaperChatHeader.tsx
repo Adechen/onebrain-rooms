@@ -1,5 +1,6 @@
 import { Activity, Brain, CalendarClock, ClipboardList, Database, Eraser, History, ListRestart, PanelRight, Users } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { openGroupMemberPicker } from '@/lib/teamNavigation';
 import { openAppPanel } from './AppPanels';
 import { useRuntimeQuota } from './QuotaBars';
@@ -10,7 +11,7 @@ export function PaperChatHeader({ filesOpen, filesAvailable, onToggleFiles, scre
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const session = sessions.find(item => item.id === activeSessionId);
   const working = members.filter(member => member.status === 'run').length;
-  const subtitle = membersAsync.loading
+  const subtitle = isLoadingWithoutData(membersAsync)
     ? (zh ? (locale === 'zh-TW' ? '正在載入成員…' : '正在加载成员…') : 'Loading members…')
     : membersAsync.error
       ? (zh ? (locale === 'zh-TW' ? '成員資訊不可用' : '成员信息不可用') : 'Members unavailable')

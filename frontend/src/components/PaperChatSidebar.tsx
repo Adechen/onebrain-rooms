@@ -2,6 +2,7 @@ import { AgentProfileSheet } from './AgentProfileSheet';
 import { useCallback, useId, useState, type MouseEvent, type ReactNode } from 'react';
 import { ArrowLeft, Brain, ChevronsLeft, FolderKanban, MessageCircle, MoreHorizontal, Plus, Search, Settings, Users, X } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { AgentCharacterAvatar } from './AgentCharacterAvatar';
 import { MemberActivityHeatmap } from './MemberActivityHeatmap';
 import { openAppPanel } from './AppPanels';
@@ -69,7 +70,8 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
       y: fromButton || fromKeyboard ? rect.bottom + 4 : event.clientY,
     });
   };
-  const visibleMembers = membersAsync.loading || membersAsync.error ? [] : members;
+  const membersLoading = isLoadingWithoutData(membersAsync);
+  const visibleMembers = membersLoading || membersAsync.error ? [] : members;
   const selectedMember = visibleMembers.find(member => member.id === selectedMemberId);
   // Pages such as settings or the shared brain keep the chat list beside them.
   const navigationVisible = showWorkspace;
@@ -104,7 +106,7 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
               <span className="paper-rail-name">{member.name.replace(/^@/, '')}</span>
             </button>
           ))}
-          {membersAsync.loading && <span className="paper-rail-hint">{zh ? (locale === 'zh-TW' ? '載入中' : '加载中') : 'Loading'}</span>}
+          {membersLoading && <span className="paper-rail-hint">{zh ? (locale === 'zh-TW' ? '載入中' : '加载中') : 'Loading'}</span>}
         </div>
         <button type="button" className="paper-rail-person paper-connect" onClick={openGroupMemberPicker}>
           <span className="paper-connect-avatar"><Plus size={24} /></span><span>{zh ? (locale === 'zh-TW' ? '接入成員' : '接入成员') : 'Add agent'}</span>
@@ -167,14 +169,14 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
             </> : <>
               <p className="paper-contact-caption">{zh ? (locale === 'zh-TW' ? '目前群聊成員' : '当前群聊成员') : 'Members of this group'}</p>
               {membersAsync.error && <p className="paper-list-notice" role="alert">{zh ? (locale === 'zh-TW' ? '成員載入失敗，請到工作台重試。' : '成员加载失败，请到工作台重试。') : 'Could not load members. Retry in the workspace.'}</p>}
-              {membersAsync.loading && <p className="paper-list-notice" role="status">{zh ? (locale === 'zh-TW' ? '正在載入成員…' : '正在加载成员…') : 'Loading members…'}</p>}
+              {membersLoading && <p className="paper-list-notice" role="status">{zh ? (locale === 'zh-TW' ? '正在載入成員…' : '正在加载成员…') : 'Loading members…'}</p>}
               {visibleMembers.filter(member => member.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(member => <div key={member.id} className="paper-contact">
                 <button type="button" className="paper-contact-heading" aria-expanded={selectedMember?.id === member.id} onClick={() => setSelectedMemberId(selectedMember?.id === member.id ? null : member.id)}>
                   <PaperMemberAvatar member={member} /><span><strong>{member.name.replace(/^@/, '')}</strong><small>{modelLabel(member)}</small>{(() => { const quota = quotas.find(item => item.runner === member.runner && item.model_name === member.modelName) ?? quotas.find(item => item.runner === member.runner && !item.model_name) ?? quotas.find(item => item.runner === member.runner); return quota ? <QuotaBars quota={quota} zh={zh} locale={locale} /> : null; })()}</span><span className="paper-contact-expand">{selectedMember?.id === member.id ? '−' : '+'}</span>
                 </button>
                 {selectedMember?.id === member.id && <div className="paper-contact-detail"><span className="paper-status" data-status={member.status}><i />{status(member)}</span><p>{member.roleDetail}</p><button type="button" onClick={() => setEditingMemberId(member.id)}>{zh ? (locale === 'zh-TW' ? `換模型（現在：${modelLabel(member)}）` : `换模型（现在：${modelLabel(member)}）`) : `Change model (now: ${modelLabel(member)})`}</button><ResetContextButton sessionId={activeSessionId} member={member} zh={zh} locale={locale} onDone={showToast} /><ResumeCliSessionButton sessionId={activeSessionId} member={member} zh={zh} locale={locale} onDone={showToast} /><MemberActivityHeatmap sessionAgentId={member.id} label={total => (zh ? (locale === 'zh-TW' ? `近半年執行 ${total} 次` : `近半年运行 ${total} 次`) : `${total} runs in the last 6 months`)} /><button type="button" onClick={() => { void copyPlainText(`@${member.name.replace(/^@/, '')} `).then(ok => showToast(ok ? (zh ? (locale === 'zh-TW' ? '已複製成員稱呼，貼上到聊天輸入框即可。' : '已复制成员称呼，粘贴到聊天输入框即可。') : 'Mention copied. Paste it into the composer.') : (zh ? (locale === 'zh-TW' ? '複製失敗，請在輸入框中輸入 @ 選擇成員。' : '复制失败，请在输入框中输入 @ 选择成员。') : 'Could not copy. Type @ in the composer.'))); }}>{zh ? (locale === 'zh-TW' ? '複製 @稱呼' : '复制 @称呼') : 'Copy @mention'}</button></div>}
               </div>)}
-              {!membersAsync.loading && !membersAsync.error && !visibleMembers.length && <p className="paper-list-notice">{zh ? (locale === 'zh-TW' ? '群聊還沒有成員，新增後即可分派任務。' : '群聊还没有成员，添加后即可分派任务。') : 'Add a member to this group to assign tasks.'}</p>}
+              {!membersLoading && !membersAsync.error && !visibleMembers.length && <p className="paper-list-notice">{zh ? (locale === 'zh-TW' ? '群聊還沒有成員，新增後即可分派任務。' : '群聊还没有成员，添加后即可分派任务。') : 'Add a member to this group to assign tasks.'}</p>}
               {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => onNavigate('brain')}>{zh ? (locale === 'zh-TW' ? '共享大腦' : '共享大脑') : 'Shared brain'}</button>}
               {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => openAppPanel('schedules')}>{zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules'}</button>}
               {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => openAppPanel('activity')}>{zh ? (locale === 'zh-TW' ? '活動記錄' : '活动记录') : 'Activity log'}</button>}
