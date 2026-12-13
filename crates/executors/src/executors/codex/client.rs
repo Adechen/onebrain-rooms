@@ -11,12 +11,13 @@ use std::{
 use async_trait::async_trait;
 use codex_app_server_protocol::{
     ApplyPatchApprovalResponse, ClientInfo, ClientNotification, ClientRequest,
-    CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse,
-    CurrentTimeReadResponse, DynamicToolCallOutputContentItem, DynamicToolCallResponse,
-    ExecCommandApprovalResponse, FileChangeApprovalDecision, FileChangeRequestApprovalResponse,
-    GetAuthStatusParams, GetAuthStatusResponse, GrantedPermissionProfile, InitializeCapabilities,
-    InitializeParams, InitializeResponse, JSONRPCError, JSONRPCErrorError, JSONRPCNotification,
-    JSONRPCRequest, JSONRPCResponse, ListMcpServerStatusParams, ListMcpServerStatusResponse,
+    CommandExecutionApprovalDecision, CommandExecutionRequestApprovalParams,
+    CommandExecutionRequestApprovalResponse, CurrentTimeReadResponse,
+    DynamicToolCallOutputContentItem, DynamicToolCallResponse, ExecCommandApprovalResponse,
+    FileChangeApprovalDecision, FileChangeRequestApprovalResponse, GetAuthStatusParams,
+    GetAuthStatusResponse, GrantedPermissionProfile, InitializeCapabilities, InitializeParams,
+    InitializeResponse, JSONRPCError, JSONRPCErrorError, JSONRPCNotification, JSONRPCRequest,
+    JSONRPCResponse, ListMcpServerStatusParams, ListMcpServerStatusResponse,
     McpServerElicitationAction, McpServerElicitationRequestResponse, PermissionGrantScope,
     PermissionsRequestApprovalResponse, RequestId, ReviewStartParams, ReviewStartResponse,
     ReviewTarget, ServerNotification, ServerRequest, ThreadCompactStartParams,
@@ -238,7 +239,7 @@ impl AppServerClient {
                 let input = serde_json::to_value(&params)
                     .map_err(|err| ExecutorError::Io(io::Error::other(err.to_string())))?;
                 let (status, for_session) = self
-                    .request_tool_approval("edit", input, &params.call_id)
+                    .request_tool_approval("edit", input, &params.call_id, false)
                     .await
                     .map_err(|err| {
                         if !matches!(
@@ -275,7 +276,7 @@ impl AppServerClient {
                 let input = serde_json::to_value(&params)
                     .map_err(|err| ExecutorError::Io(io::Error::other(err.to_string())))?;
                 let (status, for_session) = self
-                    .request_tool_approval("bash", input, &params.call_id)
+                    .request_tool_approval("bash", input, &params.call_id, false)
                     .await
                     .map_err(|err| {
                         tracing::error!(
@@ -309,7 +310,12 @@ impl AppServerClient {
                     .approval_input("commandExecution", &params.item_id, &params)
                     .await?;
                 let (status, for_session) = self
-                    .request_tool_approval("bash", input, &params.item_id)
+                    .request_tool_approval(
+                        "bash",
+                        input,
+                        &params.item_id,
+                        offers_session_approval(&params),
+                    )
                     .await
                     .map_err(|err| {
                         tracing::error!(
@@ -343,7 +349,7 @@ impl AppServerClient {
                     .approval_input("fileChange", &params.item_id, &params)
                     .await?;
                 let (status, for_session) = self
-                    .request_tool_approval("edit", input, &params.item_id)
+                    .request_tool_approval("edit", input, &params.item_id, false)
                     .await
                     .map_err(|err| {
                         tracing::error!(
@@ -451,14 +457,15 @@ impl AppServerClient {
         }
     }
 
-    /// Asks the user, offering "allow for this session" next to allow and
-    /// deny. Returns the decision and whether it covers the rest of the
-    /// session, which Codex then stops asking about.
+    /// Asks the user. With `allow_session`, "allow for this session" is
+    /// offered next to allow and deny. Returns the decision and whether it
+    /// covers the rest of the session, which Codex then stops asking about.
     async fn request_tool_approval(
         &self,
         tool_name: &str,
         tool_input: Value,
         tool_call_id: &str,
+        allow_session: bool,
     ) -> Result<(ApprovalStatus, bool), ExecutorError> {
         if self.auto_approve {
             return Ok((ApprovalStatus::Approved, true));
@@ -474,7 +481,7 @@ impl AppServerClient {
                     tool_name: tool_name.to_string(),
                     tool_input,
                     tool_call_id: tool_call_id.to_string(),
-                    options: codex_approval_options(),
+                    options: codex_approval_options(allow_session),
                 },
                 self.cancel.clone(),
             )
@@ -1211,7 +1218,7 @@ const DENY_OPTION_ID: &str = "deny";
 
 /// Allow first, so a backend that only knows "approved" picks a one-time
 /// allow rather than the session-wide one.
-fn codex_approval_options() -> Vec<ExecutorApprovalOption> {
+fn codex_approval_options(allow_session: bool) -> Vec<ExecutorApprovalOption> {
     [
         (APPROVE_OPTION_ID, "allow_once", "Approve"),
         (
@@ -1222,6 +1229,7 @@ fn codex_approval_options() -> Vec<ExecutorApprovalOption> {
         (DENY_OPTION_ID, "reject_once", "Deny"),
     ]
     .into_iter()
+    .filter(|(option_id, _, _)| allow_session || *option_id != APPROVE_FOR_SESSION_OPTION_ID)
     .map(|(option_id, kind, label)| ExecutorApprovalOption {
         option_id: option_id.to_string(),
         kind: kind.to_string(),
@@ -1248,9 +1256,39 @@ fn lift_command(input: &mut Map<String, Value>) {
             })
             .cloned()
     });
+    let command = command.or_else(|| {
+        let context = input.get("params")?.get("networkApprovalContext")?;
+        let host = context.get("host")?.as_str()?;
+        let protocol = context.get("protocol").and_then(Value::as_str);
+        Some(Value::String(match protocol {
+            Some(protocol) => format!("network access: {protocol} {host}"),
+            None => format!("network access: {host}"),
+        }))
+    });
     if let Some(command) = command {
         input.insert("command".to_string(), command);
     }
+}
+
+/// Offer "allow for this session" only where it means what it says.
+///
+/// Codex caches a session approval by its own key, not by the command text:
+/// a command by argv, directory, environment and sandbox; a file change by
+/// path, so later different edits to that file pass; a network request by
+/// host, protocol and port, so other commands reaching that host pass. Once
+/// cached, Codex no longer asks OneBrain, so the risk check never sees those
+/// later calls. So the choice is offered only for a plain command approval
+/// that Codex itself lists `acceptForSession` for, never for file changes,
+/// network access or the legacy requests.
+fn offers_session_approval(params: &CommandExecutionRequestApprovalParams) -> bool {
+    params.network_approval_context.is_none()
+        && params.additional_permissions.is_none()
+        && params
+            .available_decisions
+            .as_ref()
+            .is_some_and(|decisions| {
+                decisions.contains(&CommandExecutionApprovalDecision::AcceptForSession)
+            })
 }
 
 fn codex_approval_from_option(option_id: &str) -> (ApprovalStatus, bool) {
@@ -1273,7 +1311,7 @@ mod tests {
 
     use super::{
         AppServerClient, LogWriter, codex_approval_from_option, codex_approval_options,
-        lift_command, redact_sensitive_raw_log,
+        lift_command, offers_session_approval, redact_sensitive_raw_log,
     };
     use crate::{env::RepoContext, executors::opencode::ProcessOutputRedactor};
 
@@ -1303,7 +1341,7 @@ mod tests {
 
     #[test]
     fn approval_offers_allow_for_session_after_a_one_time_allow() {
-        let kinds: Vec<_> = codex_approval_options()
+        let kinds: Vec<_> = codex_approval_options(true)
             .into_iter()
             .map(|option| (option.option_id, option.kind))
             .collect();
@@ -1318,6 +1356,11 @@ mod tests {
                 ("deny".to_string(), "reject_once".to_string()),
             ]
         );
+        let once_only: Vec<_> = codex_approval_options(false)
+            .into_iter()
+            .map(|option| option.kind)
+            .collect();
+        assert_eq!(once_only, ["allow_once", "reject_once"]);
         assert!(matches!(
             codex_approval_from_option("approve_for_session"),
             (ApprovalStatus::Approved, true)
@@ -1330,6 +1373,44 @@ mod tests {
             codex_approval_from_option("anything else"),
             (ApprovalStatus::Denied { .. }, false)
         ));
+    }
+
+    #[test]
+    fn session_approval_is_offered_only_when_codex_lists_it_for_a_plain_command() {
+        use codex_app_server_protocol::{
+            CommandExecutionApprovalDecision, CommandExecutionRequestApprovalParams,
+        };
+        let params = |extra: serde_json::Value| -> CommandExecutionRequestApprovalParams {
+            let mut value = serde_json::json!({
+                "threadId": "t",
+                "turnId": "u",
+                "itemId": "i",
+                "startedAtMs": 0,
+                "command": "ls"
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let session =
+            serde_json::to_value(CommandExecutionApprovalDecision::AcceptForSession).unwrap();
+        let accept = serde_json::to_value(CommandExecutionApprovalDecision::Accept).unwrap();
+
+        assert!(offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept.clone(), session.clone()]
+        }))));
+        // Codex did not list it, or listed nothing: one-time only.
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept.clone()]
+        }))));
+        assert!(!offers_session_approval(&params(serde_json::json!({}))));
+        // Network access is cached per host, wider than the command.
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept, session],
+            "networkApprovalContext": {"host": "example.com", "protocol": "https"}
+        }))));
     }
 
     #[test]
@@ -1382,6 +1463,12 @@ mod tests {
         let mut legacy = serde_json::json!({"command": ["bash", "-lc", "ls"]});
         lift_command(legacy.as_object_mut().unwrap());
         assert_eq!(legacy["command"], serde_json::json!(["bash", "-lc", "ls"]));
+
+        let mut network = serde_json::json!({
+            "params": {"networkApprovalContext": {"host": "example.com", "protocol": "https"}}
+        });
+        lift_command(network.as_object_mut().unwrap());
+        assert_eq!(network["command"], "network access: https example.com");
 
         let mut nothing = serde_json::json!({"params": {"command": "  "}});
         lift_command(nothing.as_object_mut().unwrap());
