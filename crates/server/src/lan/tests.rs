@@ -982,3 +982,26 @@ async fn pairing_after_the_saved_file_was_removed_writes_it_again() {
     again.restore_with(true).await;
     assert_eq!(again.status().await.url, pairing.status.url);
 }
+
+#[tokio::test]
+async fn open_connections_close_when_the_date_passes_while_the_monotonic_clock_lags() {
+    let (auth, _app, _secret) = fixture();
+    let session = hash("slept");
+    let connections = {
+        let mut creds = auth.credentials.lock().await;
+        creds.session_hash = Some(session);
+        creds.session_deadline = Some(Instant::now() + SESSION_TTL);
+        creds.session_expires_at = Some(Utc::now() + chrono::Duration::days(30));
+        creds.connections.clone()
+    };
+    expire_session_after(auth.clone(), session, SESSION_TTL);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(!connections.is_cancelled(), "not due yet");
+    // As after a long sleep: the date has passed, the monotonic timer has not.
+    auth.credentials.lock().await.session_expires_at =
+        Some(Utc::now() - chrono::Duration::seconds(1));
+    tokio::time::timeout(Duration::from_secs(1), connections.cancelled())
+        .await
+        .expect("the timer notices the passed date and closes the connections");
+    assert!(auth.credentials.lock().await.session_hash.is_none());
+}

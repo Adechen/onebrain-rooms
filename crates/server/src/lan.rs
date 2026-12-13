@@ -102,21 +102,44 @@ impl AuthState {
     }
 }
 
+/// How often an expiry timer also checks the wall clock: `Instant` (and so
+/// `tokio::time::sleep`) pauses while the Mac sleeps, so a session whose date
+/// passed during sleep would otherwise keep its open connections longer.
+#[cfg(not(test))]
+const EXPIRY_CHECK: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const EXPIRY_CHECK: Duration = Duration::from_millis(50);
+
 /// End a session when it expires, closing the connections it opened, unless
-/// it was replaced or revoked by then.
+/// it was replaced or revoked by then. It expires when `after` has run on the
+/// monotonic clock or its wall-clock date (`session_expires_at`) has passed,
+/// whichever comes first.
 fn expire_session_after(auth: Arc<AuthState>, session_hash: [u8; 32], after: Duration) {
     tokio::spawn(async move {
-        tokio::select! {
-            _ = auth.stop.cancelled() => {},
-            _ = tokio::time::sleep(after) => {
-                let mut creds = auth.credentials.lock().await;
-                if creds.session_hash == Some(session_hash) {
-                    creds.session_hash = None;
-                    creds.session_deadline = None;
-                    creds.session_expires_at = None;
-                    creds.connections.cancel();
-                    creds.connections = auth.stop.child_token();
-                }
+        let deadline = tokio::time::Instant::now() + after;
+        loop {
+            let wait = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(EXPIRY_CHECK);
+            tokio::select! {
+                _ = auth.stop.cancelled() => return,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            let mut creds = auth.credentials.lock().await;
+            if creds.session_hash != Some(session_hash) {
+                return;
+            }
+            let due = tokio::time::Instant::now() >= deadline
+                || creds
+                    .session_expires_at
+                    .is_none_or(|expires| expires <= Utc::now());
+            if due {
+                creds.session_hash = None;
+                creds.session_deadline = None;
+                creds.session_expires_at = None;
+                creds.connections.cancel();
+                creds.connections = auth.stop.child_token();
+                return;
             }
         }
     });
