@@ -373,11 +373,13 @@ pub async fn read_workspace_file(
     }))
 }
 
-/// Largest image the preview serves.
+/// Largest image or PDF the preview serves.
 const WORKSPACE_IMAGE_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
 
-/// The image type for a preview, from the file name. Anything else is
-/// refused, so this endpoint only ever serves pictures.
+const PDF_TYPE: &str = "application/pdf";
+
+/// The type a raw preview serves, from the file name: images and PDF.
+/// Anything else is refused, so this endpoint never serves pages or scripts.
 fn workspace_image_type(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match extension.as_str() {
@@ -391,6 +393,7 @@ fn workspace_image_type(path: &Path) -> Option<&'static str> {
         "svg" => "image/svg+xml",
         "heic" => "image/heic",
         "heif" => "image/heif",
+        "pdf" => PDF_TYPE,
         _ => return None,
     })
 }
@@ -414,6 +417,7 @@ fn image_bytes_match(content_type: &str, bytes: &[u8]) -> bool {
                 b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
             )
         }),
+        PDF_TYPE => starts(b"%PDF-"),
         "image/svg+xml" => {
             let head =
                 String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
@@ -479,13 +483,37 @@ pub async fn read_workspace_image(
             "The file is not the image its name says".to_string(),
         ));
     }
-    let serve = crate::routes::untrusted_file::serve_as(Some(content_type));
-    crate::routes::untrusted_file::apply(axum::response::Response::builder(), &serve)
-        .header(
-            axum::http::header::CONTENT_DISPOSITION,
-            crate::routes::untrusted_file::disposition(&serve, &name),
+    pdf_or_image_response(content_type, &name, bytes)
+}
+
+/// Images get the sandboxed policy used for every user or agent file. A PDF
+/// cannot: browsers refuse to run their PDF viewer in a sandboxed document,
+/// so it gets nosniff, may only be framed by this app, and nothing else; the
+/// viewer keeps a PDF's own scripts away from this origin.
+fn pdf_or_image_response(
+    content_type: &str,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::http::header;
+    let builder = if content_type == PDF_TYPE {
+        axum::response::Response::builder()
+            .header(header::CONTENT_TYPE, PDF_TYPE)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'self'")
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{name}\""),
+            )
+    } else {
+        let serve = crate::routes::untrusted_file::serve_as(Some(content_type));
+        crate::routes::untrusted_file::apply(axum::response::Response::builder(), &serve).header(
+            header::CONTENT_DISPOSITION,
+            crate::routes::untrusted_file::disposition(&serve, name),
         )
-        .header(axum::http::header::CACHE_CONTROL, "no-store")
+    };
+    builder
+        .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from(bytes))
         .map_err(|err| ApiError::BadRequest(err.to_string()))
 }
@@ -1290,9 +1318,35 @@ mod tests {
             workspace_image_type(Path::new("logo.svg")),
             Some("image/svg+xml")
         );
+        assert_eq!(
+            workspace_image_type(Path::new("report.PDF")),
+            Some(PDF_TYPE)
+        );
         assert_eq!(workspace_image_type(Path::new("page.html")), None);
         assert_eq!(workspace_image_type(Path::new(".env")), None);
         assert_eq!(workspace_image_type(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn pdf_is_served_inline_without_the_sandbox_and_images_keep_it() {
+        let pdf = pdf_or_image_response(PDF_TYPE, "r.pdf", b"%PDF-1.7".to_vec()).unwrap();
+        let headers = pdf.headers();
+        assert_eq!(headers["content-type"], PDF_TYPE);
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["content-security-policy"], "frame-ancestors 'self'");
+        assert!(
+            headers["content-disposition"]
+                .to_str()
+                .unwrap()
+                .starts_with("inline")
+        );
+        let png = pdf_or_image_response("image/png", "a.png", vec![]).unwrap();
+        assert!(
+            png.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .starts_with("sandbox")
+        );
     }
 
     #[test]
@@ -1321,6 +1375,8 @@ mod tests {
             b"<html><body>not svg</body></html>"
         ));
         assert!(!image_bytes_match("image/jpeg", b"\x89PNG\r\n\x1a\n"));
+        assert!(image_bytes_match(PDF_TYPE, b"%PDF-1.7\n"));
+        assert!(!image_bytes_match(PDF_TYPE, b"<html>%PDF-</html>"));
     }
 
     #[test]

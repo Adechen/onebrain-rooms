@@ -530,6 +530,7 @@
   "filePreview.loading": "Cargando…",
   "filePreview.error": "No se pudo abrir el archivo",
   "filePreview.imageError": "No se pudo mostrar la imagen. Puede que no se haya mencionado en este chat, que supere los 20 MB o que este navegador no admita el formato.",
+  "filePreview.openTab": "Abrir en una pestaña nueva",
   "filePreview.truncated": "Solo se muestra el primer MB.",
   "filePreview.copied": "Copiado",
   "filePreview.copyFailed": "No se pudo copiar",

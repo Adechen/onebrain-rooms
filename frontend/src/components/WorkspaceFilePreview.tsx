@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
-import { Copy, Download, FileText, FolderOpen, X } from "lucide-react";
+import { Copy, Download, ExternalLink, FileText, FolderOpen, X } from "lucide-react";
+import { EditorView } from "@codemirror/view";
+import CodeMirror from "@uiw/react-codemirror";
 import { AgentMarkdown } from "@/components/AgentMarkdown";
+import { useWorkspace } from "@/context/WorkspaceContext";
+import { isLocalDesktopOrigin } from "@/lib/lanApi";
+import { findCodeLanguage, useCodeLanguage } from "@/lib/useCodeLanguage";
 import { filesystemApi, type WorkspaceFileContent } from "@/lib/api";
 import { copyPlainText } from "@/lib/clipboard";
 
@@ -9,6 +14,30 @@ const isMarkdownPath = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
 /** Image types the backend serves for preview; keep in step with filesystem.rs. */
 export const isPreviewImagePath = (path: string) =>
   /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg|heic|heif)$/i.test(path);
+
+export const isPreviewPdfPath = (path: string) => /\.pdf$/i.test(path);
+
+/** Read-only code view: highlighted, numbered, wrapped for narrow screens. */
+function CodeView({ path, content }: { path: string; content: string }) {
+  const { theme, paperScheme } = useWorkspace();
+  const language = useCodeLanguage(path);
+  return (
+    <CodeMirror
+      value={content}
+      readOnly
+      editable={false}
+      theme={theme === "paper" ? paperScheme : theme}
+      extensions={[...language, EditorView.lineWrapping]}
+      basicSetup={{
+        lineNumbers: true,
+        foldGutter: false,
+        highlightActiveLine: false,
+        highlightActiveLineGutter: false,
+      }}
+      className="text-[12px]"
+    />
+  );
+}
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
@@ -37,16 +66,17 @@ export function WorkspaceFilePreview({
   const [file, setFile] = useState<WorkspaceFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const isImage = isPreviewImagePath(path);
-  const imageUrl = isImage
-    ? filesystemApi.workspaceImageUrl(sessionId, path, workspacePath)
-    : null;
+  const isPdf = isPreviewPdfPath(path);
+  // Images and PDFs load straight from the server; text is fetched here.
+  const rawUrl =
+    isImage || isPdf ? filesystemApi.workspaceImageUrl(sessionId, path, workspacePath) : null;
+  const imageUrl = isImage ? rawUrl : null;
 
   useEffect(() => {
     let cancelled = false;
     setFile(null);
     setError(null);
-    // Images load straight from their URL; only text is fetched here.
-    if (isPreviewImagePath(path)) return;
+    if (isPreviewImagePath(path) || isPreviewPdfPath(path)) return;
     filesystemApi
       .readWorkspaceFile(sessionId, path, workspacePath)
       .then((result) => {
@@ -74,9 +104,9 @@ export function WorkspaceFilePreview({
   }, [onClose]);
 
   const download = () => {
-    if (imageUrl) {
+    if (rawUrl) {
       const link = document.createElement("a");
-      link.href = imageUrl;
+      link.href = rawUrl;
       link.download = fileName(path);
       link.click();
       return;
@@ -120,13 +150,26 @@ export function WorkspaceFilePreview({
         <button
           type="button"
           className={iconButton}
-          disabled={!file && !imageUrl}
+          disabled={!file && !rawUrl}
           onClick={download}
           title={t("filePreview.download")}
           aria-label={t("filePreview.download")}
         >
           <Download className="h-3.5 w-3.5" />
         </button>
+        {isPdf && rawUrl && !isLocalDesktopOrigin() && (
+          // Phone browsers often show only the first page inside a frame.
+          <a
+            className={iconButton}
+            href={rawUrl}
+            target="_blank"
+            rel="noreferrer"
+            title={t("filePreview.openTab")}
+            aria-label={t("filePreview.openTab")}
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        )}
         {onReveal && (
           <button
             type="button"
@@ -153,6 +196,12 @@ export function WorkspaceFilePreview({
           <p className="text-[12px] text-[var(--danger,#c0392b)]">
             {t("filePreview.error")}: {error}
           </p>
+        ) : isPdf && rawUrl ? (
+          <iframe
+            src={rawUrl}
+            title={fileName(path)}
+            className="h-full min-h-[60vh] w-full rounded border border-[var(--hairline)] bg-white"
+          />
         ) : imageUrl ? (
           <div className="flex min-h-full items-center justify-center">
             <img
@@ -173,6 +222,8 @@ export function WorkspaceFilePreview({
             )}
             {isMarkdownPath(path) ? (
               <AgentMarkdown content={file.content} />
+            ) : findCodeLanguage(path) ? (
+              <CodeView path={path} content={file.content} />
             ) : (
               <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed">
                 {file.content}
