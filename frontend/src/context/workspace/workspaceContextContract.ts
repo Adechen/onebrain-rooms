@@ -111,6 +111,12 @@ export interface WorkspaceContextProps {
   restoreSession: (sessionId: string) => Promise<void>;
   messagesAsync: AsyncResourceState<Message[]>;
   refreshMessages: () => Promise<void>;
+  /** Older messages exist before the first loaded one (a long chat loads its latest page first). */
+  messagesHasMore: boolean;
+  /** Read the page before the oldest loaded message; resolves to whether anything was read. */
+  loadEarlierMessages: () => Promise<boolean>;
+  /** Read a message that is not loaded and everything after it; resolves to whether it is loaded now. */
+  loadMessagesSince: (messageId: string) => Promise<boolean>;
   markSessionAgentStopped: (sessionAgentId: string) => void;
   refreshMemberQueues: () => Promise<void>;
   deleteQueuedMessage: (sessionId: string, queueId: string) => Promise<void>;

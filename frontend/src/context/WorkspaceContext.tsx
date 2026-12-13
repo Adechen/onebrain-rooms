@@ -49,7 +49,17 @@ import {
   mapSessionAgentsToMembers,
   mapSessions,
 } from '@/lib/mappers';
-import { resolveMessageReferences } from '@/lib/messageReferences';
+import {
+  missingReferenceIds,
+  rememberReferencedMessages,
+  resolveMessageReferences,
+} from '@/lib/messageReferences';
+import {
+  MESSAGE_PAGE_SIZE,
+  mergeLatestPage,
+  mergeSincePage,
+  prependEarlierPage,
+} from '@/lib/messagePages';
 import {
   beginLoad,
   fail,
@@ -889,6 +899,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [],
   );
 
+  // Whether older messages exist before the first loaded one, per chat: a
+  // long chat loads its latest page first and reads back on demand.
+  const messagesHasMoreRef = useRef<Record<string, boolean>>({});
+  const [messagesHasMoreBySession, setMessagesHasMoreBySession] = useState<
+    Record<string, boolean>
+  >({});
+  const setSessionHasMore = useCallback((sid: string, hasMore: boolean) => {
+    if (messagesHasMoreRef.current[sid] === hasMore) return;
+    messagesHasMoreRef.current = { ...messagesHasMoreRef.current, [sid]: hasMore };
+    setMessagesHasMoreBySession(messagesHasMoreRef.current);
+  }, []);
+
   const refreshMessages = useCallback(async (): Promise<void> => {
     const sid = activeSessionIdRef.current;
     const requestId = messagesRequestIdRef.current + 1;
@@ -909,14 +931,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       const projectId = selectedProjectIdRef.current;
       const requestedAt = Date.now();
       const [
-        backendMsgs,
+        backendPage,
         backendAgents,
         sessionAgents,
         projectMembers,
         runtimeSnapshot,
       ] =
         await Promise.all([
-          chatMessagesApi.list(sid),
+          chatMessagesApi.page(sid, { limit: MESSAGE_PAGE_SIZE }),
           listAgentsShared(projectId).catch(() => []),
           listSessionAgentsShared(sid).catch(() => []),
           projectId ? listProjectMembersShared(projectId).catch(() => []) : [],
@@ -958,7 +980,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       agentNamesByIdRef.current = agentNamesById;
       agentModelsByIdRef.current = agentModelsById;
-      const mapped = mapMessages(backendMsgs, {
+      const mapped = mapMessages(backendPage.messages, {
         agentNamesById,
         agentModelsById,
       });
@@ -979,7 +1001,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           const clientId = userMessageClientId(message);
           return clientId !== undefined && !persistedClientIds.has(clientId);
         });
-        const next = resolveMessageReferences([...mapped, ...carried]);
+        // The latest page; earlier messages read back before are kept.
+        const merged = mergeLatestPage(
+          {
+            messages: current.filter(
+              (message) =>
+                !message.isAgentRunning && !isOptimisticUserMessage(message),
+            ),
+            hasMore: messagesHasMoreRef.current[sid] ?? false,
+          },
+          { messages: mapped, hasMore: backendPage.has_more },
+        );
+        setSessionHasMore(sid, merged.hasMore);
+        const next = resolveMessageReferences([...merged.messages, ...carried]);
         if (shouldUpdateActiveMessages()) {
           setMessagesAsync(
             succeed(
@@ -1008,7 +1042,85 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     listAgentsShared,
     listProjectMembersShared,
     listSessionAgentsShared,
+    setSessionHasMore,
   ]);
+
+  const mapPagedMessages = useCallback(
+    (backend: Parameters<typeof mapMessages>[0]) =>
+      mapMessages(backend, {
+        agentNamesById: agentNamesByIdRef.current,
+        agentModelsById: agentModelsByIdRef.current,
+      }),
+    [],
+  );
+
+  // Reading back: the page before the oldest loaded message. Resolves to
+  // whether anything was read.
+  const loadingEarlierRef = useRef(new Set<string>());
+  const loadEarlierMessages = useCallback(async (): Promise<boolean> => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || loadingEarlierRef.current.has(sid)) return false;
+    if (!messagesHasMoreRef.current[sid]) return false;
+    const oldest = filterMessagesForSession(
+      sid,
+      allMessagesRef.current[sid] ?? [],
+    ).find(
+      (message) => !message.isAgentRunning && !isOptimisticUserMessage(message),
+    );
+    if (!oldest) return false;
+    loadingEarlierRef.current.add(sid);
+    try {
+      const page = await chatMessagesApi.page(sid, {
+        limit: MESSAGE_PAGE_SIZE,
+        before: oldest.id,
+      });
+      const mapped = mapPagedMessages(page.messages);
+      setAllMessages((prev) => {
+        const current = filterMessagesForSession(sid, prev[sid] ?? []);
+        const merged = prependEarlierPage(
+          { messages: current, hasMore: messagesHasMoreRef.current[sid] ?? false },
+          { messages: mapped, hasMore: page.has_more },
+        );
+        setSessionHasMore(sid, merged.hasMore);
+        return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
+      });
+      return mapped.length > 0 || page.has_more;
+    } catch {
+      return false;
+    } finally {
+      loadingEarlierRef.current.delete(sid);
+    }
+  }, [allMessagesRef, mapPagedMessages, setAllMessages, setSessionHasMore]);
+
+  // Jumping to a message that is not loaded: read it and everything after
+  // it. Resolves to whether it is loaded now.
+  const loadMessagesSince = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      const sid = activeSessionIdRef.current;
+      if (!sid) return false;
+      if ((allMessagesRef.current[sid] ?? []).some((m) => m.id === messageId)) {
+        return true;
+      }
+      try {
+        const page = await chatMessagesApi.page(sid, { since: messageId });
+        const mapped = mapPagedMessages(page.messages);
+        if (activeSessionIdRef.current !== sid) return false;
+        setAllMessages((prev) => {
+          const current = filterMessagesForSession(sid, prev[sid] ?? []);
+          const merged = mergeSincePage(
+            { messages: current, hasMore: messagesHasMoreRef.current[sid] ?? false },
+            { messages: mapped, hasMore: page.has_more },
+          );
+          setSessionHasMore(sid, merged.hasMore);
+          return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
+        });
+        return mapped.some((message) => message.id === messageId);
+      } catch {
+        return false;
+      }
+    },
+    [allMessagesRef, mapPagedMessages, setAllMessages, setSessionHasMore],
+  );
 
   const clearSessionHistory = useCallback(
     async (sessionId: string): Promise<void> => {
@@ -1610,6 +1722,39 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         activeSessionId,
       )
     : [];
+  // Quotes of messages that are not loaded (earlier than the loaded pages):
+  // read those messages once so the quotes still show.
+  const referenceFetchesRef = useRef(new Set<string>());
+  const activeSessionStoredMessages = activeSessionId
+    ? allMessages[activeSessionId]
+    : undefined;
+  useEffect(() => {
+    if (!activeSessionId || !activeSessionStoredMessages) return;
+    const missing = missingReferenceIds(activeSessionStoredMessages)
+      .filter((id) => !referenceFetchesRef.current.has(id))
+      .slice(0, 20);
+    if (missing.length === 0) return;
+    for (const id of missing) referenceFetchesRef.current.add(id);
+    const sid = activeSessionId;
+    void Promise.allSettled(missing.map((id) => chatMessagesApi.get(id))).then(
+      (results) => {
+        const found = results.flatMap((result) =>
+          result.status === 'fulfilled' ? [result.value] : [],
+        );
+        if (found.length === 0) return;
+        rememberReferencedMessages(mapPagedMessages(found));
+        setAllMessages((prev) =>
+          prev[sid]
+            ? { ...prev, [sid]: resolveMessageReferences(prev[sid]) }
+            : prev,
+        );
+      },
+    );
+  }, [activeSessionId, activeSessionStoredMessages, mapPagedMessages, setAllMessages]);
+  const messagesHasMore = activeSessionId
+    ? (messagesHasMoreBySession[activeSessionId] ?? false)
+    : false;
+
   const queuedUserMessagesById = activeSessionId
     ? queuedUserMessagesByIdFromSnapshot(
         activeSessionMessageSnapshot,
@@ -1982,6 +2127,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         restoreSession,
         messagesAsync,
         refreshMessages,
+        messagesHasMore,
+        loadEarlierMessages,
+        loadMessagesSince,
         markSessionAgentStopped,
         refreshMemberQueues,
         deleteQueuedMessage,

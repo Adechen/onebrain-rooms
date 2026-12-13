@@ -65,6 +65,7 @@ import {
 import { ResourceStateNotice } from "@/components/ResourceState";
 import { ScrollArea } from "@/components/ScrollArea";
 import { lazyPage } from "@/components/lazy/lazyPage";
+import { canLoadEarlier } from "@/lib/messagePages";
 import { AgentMessageContent } from "@/components/AgentMessageContent";
 import { SessionSourceControlPanel } from "@/components/source-control/SessionSourceControlPanel";
 import {
@@ -213,6 +214,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     refreshSessions,
     messagesAsync,
     refreshMessages,
+    messagesHasMore,
+    loadEarlierMessages,
+    loadMessagesSince,
     markSessionAgentStopped,
     membersAsync,
     refreshMembers,
@@ -418,6 +422,18 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     [displayedMessages, renderStartIndex],
   );
   const earlierMessageCount = renderStartIndex;
+  // Older messages the backend has that are not loaded yet (a long chat
+  // loads its latest page first) and that would be shown.
+  const canLoadEarlierMessages = canLoadEarlier({
+    hasMore: messagesHasMore,
+    oldestCreatedAt: messages.find((message) => message.createdAt)?.createdAt,
+    clearedAt: chatClearedAt,
+    inRoundView: Boolean(focusedRoundId),
+  });
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const loadingEarlierRef = useRef(false);
+  // Bumped when a page read back arrives, so it is then revealed.
+  const [earlierPageCount, setEarlierPageCount] = useState(0);
   // Pin the window once the chat has messages, so later ones extend it.
   useEffect(() => {
     if (renderWindowStartId || displayedMessageIds.length === 0) return;
@@ -482,10 +498,28 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     clearScrollTimers();
     userScrolledAtRef.current = 0;
   }, [renderWindowKey, clearScrollTimers]);
+  // At the top of what is loaded: read the page before it from the backend;
+  // it is revealed once it arrives (see below).
+  const loadEarlierPage = useCallback(async () => {
+    if (loadingEarlierRef.current) return;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    try {
+      if (await loadEarlierMessages()) {
+        setEarlierPageCount((count) => count + 1);
+      }
+    } finally {
+      loadingEarlierRef.current = false;
+      setLoadingEarlier(false);
+    }
+  }, [loadEarlierMessages]);
   const showEarlierMessages = useCallback(() => {
     if (renderAnchorRef.current) return;
     const startId = earlierStartId(displayedMessageIds, renderStartIndex);
-    if (!startId) return;
+    if (!startId) {
+      if (canLoadEarlierMessages) void loadEarlierPage();
+      return;
+    }
     const view = chatMessagesScrollRef.current;
     if (view) {
       renderAnchorRef.current = {
@@ -498,7 +532,13 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     chatAutoFollowRef.current = false;
     jumpingToLatestRef.current = false;
     setRenderWindowPin({ key: renderWindowKey, startId });
-  }, [displayedMessageIds, renderStartIndex, renderWindowKey]);
+  }, [
+    canLoadEarlierMessages,
+    displayedMessageIds,
+    loadEarlierPage,
+    renderStartIndex,
+    renderWindowKey,
+  ]);
   const showEarlierMessagesRef = useRef(showEarlierMessages);
   showEarlierMessagesRef.current = showEarlierMessages;
   // Near the top of what is rendered, earlier messages join once the scroll
@@ -524,6 +564,14 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     };
     run(SHOW_EARLIER_IDLE_MS);
   }, [readerScrollState]);
+  // A page read back has arrived: reveal it, or, while the reader is
+  // scrolling, once they stop near the top (moving the view mid-scroll
+  // leaves WebKit painting blank areas).
+  useEffect(() => {
+    if (earlierPageCount === 0) return;
+    if (readerIsScrolling(readerScrollState())) scheduleShowEarlierCheck();
+    else showEarlierMessagesRef.current();
+  }, [earlierPageCount, readerScrollState, scheduleShowEarlierCheck]);
   useLayoutEffect(() => {
     const anchor = renderAnchorRef.current;
     if (!anchor) return;
@@ -1655,13 +1703,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       if (selectedSidebarMemberId) {
         setSelectedSidebarMemberId(null);
       }
-      requestScrollToMessage(messageId);
+      if (messages.some((message) => message.id === messageId)) {
+        requestScrollToMessage(messageId);
+        return;
+      }
+      // Earlier than what is loaded: read it (and all after it) first.
+      void loadMessagesSince(messageId).then((loaded) => {
+        if (loaded) requestScrollToMessage(messageId);
+        else showToast(t("chat.messageNotFound"));
+      });
     },
     [
       displayedMessages,
       focusedRoundId,
+      loadMessagesSince,
+      messages,
       requestScrollToMessage,
       selectedSidebarMemberId,
+      showToast,
+      t,
     ],
   );
 
@@ -2268,14 +2328,19 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 </button>
               </div>
             )}
-            {earlierMessageCount > 0 && (
+            {(earlierMessageCount > 0 || canLoadEarlierMessages) && (
               <div className="paper-chat-earlier flex items-center justify-center py-2 text-[12px]">
                 <button
                   type="button"
-                  className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)]"
+                  className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)] disabled:opacity-60"
                   onClick={showEarlierMessages}
+                  disabled={loadingEarlier && earlierMessageCount === 0}
                 >
-                  {t("chat.showEarlier", { count: earlierMessageCount })}
+                  {earlierMessageCount > 0
+                    ? t("chat.showEarlier", { count: earlierMessageCount })
+                    : loadingEarlier
+                      ? t("chat.loadingEarlier")
+                      : t("chat.loadEarlier")}
                 </button>
               </div>
             )}
