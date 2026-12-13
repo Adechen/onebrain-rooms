@@ -130,6 +130,7 @@ import {
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
   CHAT_TO_LATEST_THRESHOLD_PX,
   CHAT_SHOW_EARLIER_THRESHOLD_PX,
+  CHAT_SHOW_EARLIER_IDLE_MS,
   RELATED_FILES_MIN_CENTER_WIDTH,
   RELATED_FILES_SEPARATOR_WIDTH,
   getVisibleSidebarMemberCount,
@@ -419,23 +420,27 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   } | null>(null);
 
   // Showing earlier messages keeps the first visible message where it was.
-  const renderAnchorRef = useRef<{ id: string; offsetTop: number } | null>(
-    null,
-  );
+  // The rows are added above, so the reader stays put when the view moves
+  // down by exactly the height they added.
+  const renderAnchorRef = useRef<{ scrollHeight: number } | null>(null);
   // While a jump scrolls to a message, reaching the top must not add rows:
   // moving the content would leave the smooth scroll at the wrong place.
   const messageJumpUntilRef = useRef(0);
+  const showEarlierTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (showEarlierTimerRef.current !== null) {
+        window.clearTimeout(showEarlierTimerRef.current);
+      }
+    },
+    [],
+  );
   const showEarlierMessages = useCallback(() => {
     if (renderAnchorRef.current) return;
     const startId = earlierStartId(displayedMessageIds, renderStartIndex);
     if (!startId) return;
-    const firstId = displayedMessageIds[renderStartIndex];
-    const first = firstId
-      ? document.getElementById(`chat-message-${firstId}`)
-      : null;
-    if (first && firstId) {
-      renderAnchorRef.current = { id: firstId, offsetTop: first.offsetTop };
-    }
+    const view = chatMessagesScrollRef.current;
+    if (view) renderAnchorRef.current = { scrollHeight: view.scrollHeight };
     // The reader is reading back: the taller content must not pull the view
     // to the bottom (a short window may still count as at the bottom).
     chatAutoFollowRef.current = false;
@@ -448,11 +453,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     const anchor = renderAnchorRef.current;
     if (!anchor) return;
     renderAnchorRef.current = null;
-    const element = document.getElementById(`chat-message-${anchor.id}`);
     const view = chatMessagesScrollRef.current;
-    if (element && view) {
-      view.scrollTop += element.offsetTop - anchor.offsetTop;
-    }
+    const added = view ? view.scrollHeight - anchor.scrollHeight : 0;
+    if (view && added > 0) view.scrollTop += added;
     // Runs on every new pin or view as well, so an anchor never lingers and
     // blocks the next "show earlier".
   }, [renderStartIndex, renderWindowPin, renderWindowKey]);
@@ -1070,15 +1073,24 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     chatAutoFollowRef.current = atBottom;
     if (atBottom) markRepliesSeen();
     updateAwayFromBottom();
-    // Near the top of what is rendered: add the earlier messages.
-    const element = chatMessagesScrollRef.current;
-    if (
-      element &&
-      element.scrollTop < CHAT_SHOW_EARLIER_THRESHOLD_PX &&
-      Date.now() > messageJumpUntilRef.current
-    ) {
-      showEarlierMessagesRef.current();
+    // Within a screen of the top of what is rendered: add the earlier
+    // messages once the scroll comes to rest. Moving the content during a
+    // momentum scroll left WebKit painting blank areas.
+    if (showEarlierTimerRef.current !== null) {
+      window.clearTimeout(showEarlierTimerRef.current);
     }
+    showEarlierTimerRef.current = window.setTimeout(() => {
+      showEarlierTimerRef.current = null;
+      const element = chatMessagesScrollRef.current;
+      if (
+        element &&
+        element.scrollTop <
+          Math.max(CHAT_SHOW_EARLIER_THRESHOLD_PX, element.clientHeight) &&
+        Date.now() > messageJumpUntilRef.current
+      ) {
+        showEarlierMessagesRef.current();
+      }
+    }, CHAT_SHOW_EARLIER_IDLE_MS);
   }, [isChatScrolledToBottom, markRepliesSeen, updateAwayFromBottom]);
   const handleChatScrollRef = useRef(handleChatScroll);
   handleChatScrollRef.current = handleChatScroll;
