@@ -2,6 +2,7 @@ import React, {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -217,6 +218,15 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const memberPickerRef = useRef<HTMLDivElement>(null);
+  // The picker opens toward whichever side has room for its 224px: right of
+  // the @ button when that is near the left edge (phones), else left of it.
+  const [memberPickerAlign, setMemberPickerAlign] = useState<'left' | 'right'>('right');
+  useLayoutEffect(() => {
+    if (!isMemberPickerOpen) return;
+    const rect = memberPickerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setMemberPickerAlign(rect.left + 224 <= window.innerWidth - 12 ? 'left' : 'right');
+  }, [isMemberPickerOpen]);
   const sessionIdRef = useRef(sessionId);
   const submissionIdRef = useRef(0);
   sessionIdRef.current = sessionId;
@@ -819,7 +829,7 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
                 </button>
 
                 {isMemberPickerOpen && (
-                  <div className="absolute bottom-full left-0 mb-2 w-56 max-w-[calc(100vw-24px)] rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-3)] p-1 z-20">
+                  <div className={`absolute bottom-full ${memberPickerAlign === 'left' ? 'left-0' : 'right-0'} mb-2 w-56 max-w-[calc(100vw-24px)] rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-3)] p-1 z-20`}>
                     <div className="px-2 py-1.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-tertiary)]">
                       {t('inThisSession')}
                     </div>

@@ -447,6 +447,10 @@ function AppScaleFrame({ children }: { children: React.ReactNode }) {
     [portalRoot, scaleState],
   );
 
+  // The macOS window subtracts its title bar from the frame height.
+  const fillViewport =
+    !scaleState.enabled &&
+    document.documentElement.dataset.tauriPlatform !== "macos";
   return (
     <AppScaleContext.Provider value={scaleContext}>
       <div
@@ -455,8 +459,10 @@ function AppScaleFrame({ children }: { children: React.ReactNode }) {
           {
             "--ot-app-scale": String(scaleState.scale),
             "--ot-compact-font-scale": String(scaleState.fontScale),
-            "--ot-app-frame-width": `${scaleState.frameWidth}px`,
-            "--ot-app-frame-height": `${scaleState.frameHeight}px`,
+            // Unscaled (phones, narrow windows): fill the viewport, which
+            // follows the browser bars (100dvh) sooner than resize fires.
+            "--ot-app-frame-width": fillViewport ? "100%" : `${scaleState.frameWidth}px`,
+            "--ot-app-frame-height": fillViewport ? "100%" : `${scaleState.frameHeight}px`,
           } as React.CSSProperties
         }
       >
