@@ -383,6 +383,8 @@ fn generate_types_content() -> String {
         server::routes::chat::workflow::ExecutePlanRequest::decl(),
         server::routes::chat::workflow::ExecutePlanResponse::decl(),
         server::routes::chat::messages::ChatMessageListQuery::decl(),
+        server::routes::chat::messages::ChatMessagePageQuery::decl(),
+        server::routes::chat::messages::ChatMessagePageResponse::decl(),
         server::routes::chat::work_items::ChatWorkItemListQuery::decl(),
         server::routes::chat::worktree::PrepareWorktreeRequest::decl(),
         server::routes::chat::worktree::MergeWorktreeRequest::decl(),

@@ -8,7 +8,7 @@ use axum::{
 };
 use db::models::{
     chat_agent::ChatAgent,
-    chat_message::{ChatMessage, ChatSenderType},
+    chat_message::{ChatMessage, ChatSenderType, MessagePage},
     chat_session::ChatSession,
     chat_session_agent::ChatSessionAgent,
     workflow_agent_session::WorkflowAgentSession,
@@ -59,6 +59,70 @@ const ALLOWED_IMAGE_EXTENSIONS: &[&str] =
 #[derive(Debug, Deserialize, TS)]
 pub struct ChatMessageListQuery {
     pub limit: Option<i64>,
+}
+
+/// Messages in the first page and the most in any page.
+pub const MESSAGE_PAGE_DEFAULT: i64 = 100;
+pub const MESSAGE_PAGE_MAX: i64 = 500;
+
+#[derive(Debug, Deserialize, TS)]
+pub struct ChatMessagePageQuery {
+    /// Messages per page (default 100, at most 500).
+    pub limit: Option<i64>,
+    /// The page just before this message.
+    pub before: Option<Uuid>,
+    /// This message and every message after it (for jumping to it).
+    pub since: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ChatMessagePageResponse {
+    /// Oldest first.
+    pub messages: Vec<ChatMessage>,
+    /// Older messages exist before this page.
+    pub has_more: bool,
+}
+
+fn message_page(query: &ChatMessagePageQuery) -> Result<MessagePage, ApiError> {
+    let limit = query
+        .limit
+        .unwrap_or(MESSAGE_PAGE_DEFAULT)
+        .clamp(1, MESSAGE_PAGE_MAX);
+    match (query.before, query.since) {
+        (Some(_), Some(_)) => Err(ApiError::BadRequest(
+            "Use either before or since, not both".to_string(),
+        )),
+        (Some(cursor), None) => Ok(MessagePage::Before { cursor, limit }),
+        (None, Some(cursor)) => Ok(MessagePage::Since { cursor }),
+        (None, None) => Ok(MessagePage::Latest { limit }),
+    }
+}
+
+/// A page of the chat's messages: the latest ones, the ones before a
+/// message (reading back), or a message and all after it (jumping to it).
+pub async fn get_message_page(
+    Extension(session): Extension<ChatSession>,
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<ChatMessagePageQuery>,
+) -> Result<ResponseJson<ApiResponse<ChatMessagePageResponse>>, ApiError> {
+    let page = message_page(&query)?;
+    let Some((messages, has_more)) =
+        ChatMessage::find_page(&deployment.db().pool, session.id, page).await?
+    else {
+        return Err(ApiError::BadRequest(
+            "Message not found in this chat".to_string(),
+        ));
+    };
+    let mut messages = messages
+        .into_iter()
+        .filter(services::services::chat::should_include_message_in_history)
+        .collect::<Vec<_>>();
+    for message in &mut messages {
+        inject_workflow_card_summary_into_message_meta(&mut message.meta.0);
+    }
+    Ok(ResponseJson(ApiResponse::success(
+        ChatMessagePageResponse { messages, has_more },
+    )))
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -1054,5 +1118,59 @@ mod tests {
             "non-workflow card should be preserved"
         );
         assert!(meta.get("workflow_card_summary").is_none());
+    }
+}
+
+#[cfg(test)]
+mod message_page_tests {
+    use super::*;
+
+    fn query(
+        limit: Option<i64>,
+        before: Option<Uuid>,
+        since: Option<Uuid>,
+    ) -> ChatMessagePageQuery {
+        ChatMessagePageQuery {
+            limit,
+            before,
+            since,
+        }
+    }
+
+    #[test]
+    fn message_page_reads_the_query() {
+        let id = Uuid::new_v4();
+        assert!(matches!(
+            message_page(&query(None, None, None)).unwrap(),
+            MessagePage::Latest {
+                limit: MESSAGE_PAGE_DEFAULT
+            }
+        ));
+        assert!(matches!(
+            message_page(&query(Some(20), Some(id), None)).unwrap(),
+            MessagePage::Before { cursor, limit: 20 } if cursor == id
+        ));
+        assert!(matches!(
+            message_page(&query(None, None, Some(id))).unwrap(),
+            MessagePage::Since { cursor } if cursor == id
+        ));
+        assert!(matches!(
+            message_page(&query(None, Some(id), Some(id))),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn message_page_keeps_the_limit_in_range() {
+        assert!(matches!(
+            message_page(&query(Some(0), None, None)).unwrap(),
+            MessagePage::Latest { limit: 1 }
+        ));
+        assert!(matches!(
+            message_page(&query(Some(10_000), None, None)).unwrap(),
+            MessagePage::Latest {
+                limit: MESSAGE_PAGE_MAX
+            }
+        ));
     }
 }

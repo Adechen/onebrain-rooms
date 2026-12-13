@@ -97,6 +97,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/messages",
             get(messages::get_messages).post(messages::create_message),
         )
+        .route("/messages/page", get(messages::get_message_page))
         .route("/work-items", get(work_items::get_work_items))
         .route("/workflow/status", get(workflow::get_workflow_status))
         .route(

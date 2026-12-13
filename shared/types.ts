@@ -1005,6 +1005,30 @@ export type ExecutePlanResponse = { execution_id: string, };
 
 export type ChatMessageListQuery = { limit: bigint | null, };
 
+export type ChatMessagePageQuery = {
+/**
+ * Messages per page (default 100, at most 500).
+ */
+limit: bigint | null,
+/**
+ * The page just before this message.
+ */
+before: string | null,
+/**
+ * This message and every message after it (for jumping to it).
+ */
+since: string | null, };
+
+export type ChatMessagePageResponse = {
+/**
+ * Oldest first.
+ */
+messages: Array<ChatMessage>,
+/**
+ * Older messages exist before this page.
+ */
+has_more: boolean, };
+
 export type ChatWorkItemListQuery = { limit: bigint | null, };
 
 export type PrepareWorktreeRequest = { base_workspace_path?: string | null, };
