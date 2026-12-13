@@ -577,7 +577,24 @@ async fn restore_agent_if_no_pending(
     Ok(())
 }
 
-fn display_input_command(value: &Value) -> Option<&str> {
+/// The command of a tool call, for display. A string, or an argv array such
+/// as Codex's `["bash", "-lc", "..."]`, joined back into one shell line.
+fn display_input_command(value: &Value) -> Option<String> {
+    let as_command = |command: &Value| -> Option<String> {
+        let text = match command {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => {
+                let words: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+                if words.len() != parts.len() {
+                    return None;
+                }
+                shlex::try_join(words.iter().copied()).unwrap_or_else(|_| words.join(" "))
+            }
+            _ => return None,
+        };
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
     let direct = [
         "/command",
         "/metadata/command",
@@ -589,13 +606,7 @@ fn display_input_command(value: &Value) -> Option<&str> {
         "/toolCall/command",
     ]
     .into_iter()
-    .find_map(|pointer| {
-        value
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|command| !command.is_empty())
-    });
+    .find_map(|pointer| value.pointer(pointer).and_then(as_command));
     direct.or_else(|| {
         let permission = value
             .pointer("/permission")
@@ -609,12 +620,15 @@ fn display_input_command(value: &Value) -> Option<&str> {
         } else {
             None
         };
-        command.map(str::trim).filter(|command| !command.is_empty())
+        command
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+            .map(str::to_string)
     })
 }
 
 fn normalize_display_input(mut value: Value) -> Value {
-    let command = display_input_command(&value).map(str::to_string);
+    let command = display_input_command(&value);
     if let (Value::Object(fields), Some(command)) = (&mut value, command) {
         fields.insert("command".to_string(), Value::String(command));
     }
@@ -904,6 +918,16 @@ mod tests {
         }));
 
         assert_eq!(normalized["command"], "cargo test -p services");
+    }
+
+    #[test]
+    fn display_input_joins_an_argv_command_into_one_line() {
+        let normalized = sanitize_display_input(serde_json::json!({
+            "command": ["bash", "-lc", "git status && ls"],
+            "cwd": "/repo"
+        }));
+
+        assert_eq!(normalized["command"], "bash -lc 'git status && ls'");
     }
 
     #[test]
