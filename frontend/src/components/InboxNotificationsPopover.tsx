@@ -209,9 +209,10 @@ const readInboxFilter = (): InboxFilter => {
 
 const approvalOptionOrder = (kind: string): number => {
   if (kind === "allow_once") return 0;
-  if (kind === "allow_always" || kind.startsWith("remember_")) return 1;
-  if (kind.startsWith("reject")) return 2;
-  return 3;
+  if (kind === "remember_session") return 1;
+  if (kind === "remember_project" || kind === "allow_always") return 2;
+  if (kind.startsWith("reject")) return 3;
+  return 4;
 };
 
 function ExecutorApprovalInboxActions({

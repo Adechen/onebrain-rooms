@@ -37,9 +37,12 @@ const ApprovalRequestRow: React.FC<{
   translate: ApprovalTranslate;
 }> = React.memo(({ request, disabled, error, onResolve, locale, translate }) => {
   const [allowMenuOpen, setAllowMenuOpen] = useState(false);
+  // Anchored to the button's right edge, opening upward when there is no
+  // room below (the tray sits at the bottom of the chat).
   const [allowMenuPosition, setAllowMenuPosition] = useState<{
-    left: number;
-    top: number;
+    right: number;
+    top?: number;
+    bottom?: number;
     minWidth: number;
   } | null>(null);
   const allowMenuRef = useRef<HTMLDivElement>(null);
@@ -62,14 +65,18 @@ const ApprovalRequestRow: React.FC<{
         setAllowMenuOpen(false);
       }
     };
+    // Capture phase, so Esc closes only this menu and not, say, round focus.
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setAllowMenuOpen(false);
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setAllowMenuOpen(false);
     };
     document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [allowMenuOpen]);
 
@@ -83,11 +90,13 @@ const ApprovalRequestRow: React.FC<{
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
       const gap = 4;
-      setAllowMenuPosition({
-        left: Math.max(8, rect.left),
-        top: rect.bottom + gap,
-        minWidth: rect.width + 8,
-      });
+      const right = Math.max(8, window.innerWidth - rect.right);
+      const minWidth = rect.width + 8;
+      setAllowMenuPosition(
+        window.innerHeight - rect.bottom < 96
+          ? { right, bottom: window.innerHeight - rect.top + gap, minWidth }
+          : { right, top: rect.bottom + gap, minWidth },
+      );
     };
     updatePosition();
     window.addEventListener('resize', updatePosition);
@@ -185,9 +194,11 @@ const ApprovalRequestRow: React.FC<{
                         ref={allowMenuPopupRef}
                         role="menu"
                         style={{
-                          left: allowMenuPosition.left,
+                          right: allowMenuPosition.right,
                           top: allowMenuPosition.top,
+                          bottom: allowMenuPosition.bottom,
                           minWidth: allowMenuPosition.minWidth,
+                          maxWidth: 'calc(100vw - 16px)',
                         }}
                         className="fixed z-[100] rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-1"
                       >

@@ -27,6 +27,12 @@ function ApprovalRulesList() {
   const [rules, setRules] = useState<ApprovalRule[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  // An armed "clear all" disarms itself if not confirmed.
+  useEffect(() => {
+    if (!confirmClear) return;
+    const timer = window.setTimeout(() => setConfirmClear(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -88,6 +94,11 @@ function ApprovalRulesList() {
             </button>
           )}
         </div>
+        {rules === null && !error && (
+          <p className="border-t border-[var(--hairline)] px-4 py-3 text-xs text-[var(--ink-subtle)]">
+            {translate('settings.approvalRules.loading', 'Loading…')}
+          </p>
+        )}
         {rules && rules.length === 0 && (
           <p className="border-t border-[var(--hairline)] px-4 py-3 text-xs text-[var(--ink-subtle)]">
             {translate('settings.approvalRules.empty', 'No remembered approvals.')}
@@ -107,9 +118,11 @@ function ApprovalRulesList() {
                     ? translate('settings.approvalRules.scopeProject', 'Project: {name}', {
                         name: folderName(rule.workspace_root),
                       })
-                    : translate('settings.approvalRules.scopeSession', 'This chat: {name}', {
-                        name: rule.session_title ?? '',
-                      }),
+                    : rule.session_title?.trim()
+                      ? translate('settings.approvalRules.scopeSession', 'This chat: {name}', {
+                          name: rule.session_title.trim(),
+                        })
+                      : translate('settings.approvalRules.scopeSessionUntitled', 'This chat'),
                   translate('settings.approvalRules.used', 'Used {count} times', { count: rule.use_count }),
                   formatTime(rule.last_used_at),
                 ].join(' · ')}

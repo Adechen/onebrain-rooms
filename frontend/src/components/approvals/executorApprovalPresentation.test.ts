@@ -176,12 +176,15 @@ assert.ok(
 );
 assert.ok(
   approvalTraySource.includes('const trigger = allowMenuRef.current;') &&
-    approvalTraySource.includes('left: Math.max(8, rect.left)') &&
-    approvalTraySource.includes('minWidth: rect.width + 8') &&
+    approvalTraySource.includes(
+      'const right = Math.max(8, window.innerWidth - rect.right);',
+    ) &&
+    approvalTraySource.includes('window.innerHeight - rect.bottom < 96') &&
+    approvalTraySource.includes('const minWidth = rect.width + 8;') &&
     approvalTraySource.includes('minWidth: allowMenuPosition.minWidth') &&
     approvalTraySource.includes('whitespace-nowrap rounded-md') &&
     approvalTraySource.includes('pl-1 pr-2.5 text-left'),
-  'always-allow menu stays compact and aligns its label with the primary allow action',
+  'allow menu stays compact, anchors to the button\'s right edge and opens upward near the bottom',
 );
 
 console.log('executor approval presentation tests passed');
