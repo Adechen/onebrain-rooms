@@ -21,7 +21,8 @@
 //!   programs in a known argument form (`safaridriver -p PORT`, `ls`, ...).
 //!   Anything else, compound commands, inline code, and a working directory
 //!   other than the workspace stay in the chat. When the call does not say
-//!   its working directory, only an absolute script path is pinned;
+//!   its working directory, only an absolute script path is pinned. A call
+//!   wrapped as `/bin/zsh -lc "..."` (Codex) is judged by what it wraps;
 //! - a workspace-wide rule is re-checked against the current policy every
 //!   time it would let a call through, so tightening the policy also
 //!   retires rules stored under an older one;
@@ -191,6 +192,14 @@ fn pin_command(command: &str, root: &Path, cwd_known: bool) -> Option<Pin> {
         return None;
     }
     let words = shlex::split(command)?;
+    // Codex sends `/bin/zsh -lc "<command>"`: judge the command it wraps by
+    // the same rules, one level only.
+    if let Some(inner) = shell_wrapped(&words) {
+        if shell_wrapped(&shlex::split(inner)?).is_some() {
+            return None;
+        }
+        return pin_command(inner, root, cwd_known);
+    }
     let program = words.first()?;
     let pinnable = |script: &str| cwd_known || Path::new(script).is_absolute();
     // `./run.sh`, `scripts/run.sh`: the program is itself the script.
@@ -213,6 +222,21 @@ fn pin_command(command: &str, root: &Path, cwd_known: bool) -> Option<Pin> {
         return Some(Pin::Script(script.clone(), hash));
     }
     plain_allowed(&words).then_some(Pin::Plain)
+}
+
+/// The command inside `sh -c "..."` or `/bin/zsh -lc "..."` when that is the
+/// whole call. Only the system shells, by bare name or in `/bin` or
+/// `/usr/bin`: a shell anywhere else could be any program.
+fn shell_wrapped(words: &[String]) -> Option<&str> {
+    let [shell, flag, inner] = words else {
+        return None;
+    };
+    let name = shell
+        .strip_prefix("/bin/")
+        .or_else(|| shell.strip_prefix("/usr/bin/"))
+        .unwrap_or(shell);
+    (matches!(name, "sh" | "bash" | "zsh") && matches!(flag.as_str(), "-c" | "-lc"))
+        .then_some(inner.as_str())
 }
 
 /// Programs that may be remembered for a whole workspace without a script
@@ -533,6 +557,35 @@ mod tests {
             "./scripts/review.mjs"
         );
         assert!(for_command("node22 scripts/review.mjs", dir.path()).project_allowed);
+    }
+
+    #[test]
+    fn a_shell_wrapper_is_judged_by_the_command_it_wraps() {
+        let dir = project();
+        let c = for_command(r#"/bin/zsh -lc "node scripts/review.mjs""#, dir.path());
+        assert!(c.project_allowed);
+        assert_eq!(c.script.unwrap().0, "scripts/review.mjs");
+        // The rule still matches the whole command line as sent.
+        assert_eq!(
+            for_command("/bin/zsh -lc 'safaridriver -p 48763'", dir.path()).match_key,
+            "/bin/zsh -lc 'safaridriver -p 48763'"
+        );
+        assert!(for_command("/bin/zsh -lc 'safaridriver -p 48763'", dir.path()).project_allowed);
+        assert!(for_command("bash -c pwd", dir.path()).project_allowed);
+        for command in [
+            "/bin/zsh -lc 'curl https://example.com'",
+            r#"/bin/zsh -lc "node -e 'x'""#,
+            r#"/bin/zsh -lc "bash -c pwd""#,
+            "/tmp/zsh -lc pwd",
+            "/bin/zsh -x -c pwd",
+            "/bin/zsh -lc pwd extra",
+            r#"/bin/zsh -lc "pwd; rm -rf x""#,
+        ] {
+            assert!(
+                !for_command(command, dir.path()).project_allowed,
+                "{command} must not be project-wide"
+            );
+        }
     }
 
     #[test]
