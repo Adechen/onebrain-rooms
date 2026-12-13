@@ -431,7 +431,20 @@ fn image_bytes_match(content_type: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Enough of a file's start to check what it is (see `image_bytes_match`).
+const WORKSPACE_IMAGE_HEAD_BYTES: u64 = 4096;
+
 fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>, String> {
+    read_workspace_image_bytes(root, relative, false)
+}
+
+/// The file's bytes, or with `head_only` just its start: a HEAD request
+/// checks a file without reading all of it.
+fn read_workspace_image_bytes(
+    root: &Path,
+    relative: &Path,
+    head_only: bool,
+) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let file = open_beneath(root, relative).map_err(|_| "Could not open the file".to_string())?;
     let metadata = file.metadata().map_err(|err| err.to_string())?;
@@ -442,6 +455,12 @@ fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>
         return Err("The file is too large to preview".to_string());
     }
     let mut bytes = Vec::new();
+    if head_only {
+        file.take(WORKSPACE_IMAGE_HEAD_BYTES)
+            .read_to_end(&mut bytes)
+            .map_err(|err| err.to_string())?;
+        return Ok(bytes);
+    }
     file.take(WORKSPACE_IMAGE_PREVIEW_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
@@ -455,10 +474,12 @@ fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>
 /// and with the sandboxed headers used for every user or agent file.
 pub async fn read_workspace_image(
     State(deployment): State<DeploymentImpl>,
+    method: axum::http::Method,
     Query(query): Query<WorkspaceFileQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::{http::StatusCode, response::IntoResponse};
     let refuse = |status: StatusCode, message: String| (status, message).into_response();
+    let head_only = method == axum::http::Method::HEAD;
     let Some(content_type) = workspace_image_type(Path::new(&query.path)) else {
         return Ok(refuse(
             StatusCode::BAD_REQUEST,
@@ -473,10 +494,11 @@ pub async fn read_workspace_image(
         .file_name()
         .map(|name| name.to_string_lossy().replace(['"', '\\', '\r', '\n'], "_"))
         .unwrap_or_else(|| "image".to_string());
-    let bytes =
-        tokio::task::spawn_blocking(move || read_resolved_workspace_image(&root, &relative))
-            .await
-            .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    let bytes = tokio::task::spawn_blocking(move || {
+        read_workspace_image_bytes(&root, &relative, head_only)
+    })
+    .await
+    .map_err(|err| ApiError::BadRequest(err.to_string()))?;
     let bytes = match bytes {
         Ok(bytes) => bytes,
         Err(message) => return Ok(refuse(StatusCode::UNPROCESSABLE_ENTITY, message)),
@@ -1395,6 +1417,24 @@ mod tests {
         let big = std::fs::File::create(root.path().join("big.png")).unwrap();
         big.set_len(WORKSPACE_IMAGE_PREVIEW_BYTES + 1).unwrap();
         assert!(read_resolved_workspace_image(root.path(), Path::new("big.png")).is_err());
+    }
+
+    #[test]
+    fn a_head_check_reads_only_the_start_but_keeps_every_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        pdf.resize(1_000_000, b' ');
+        std::fs::write(root.path().join("a.pdf"), &pdf).unwrap();
+        let head = read_workspace_image_bytes(root.path(), Path::new("a.pdf"), true).unwrap();
+        assert_eq!(head.len() as u64, WORKSPACE_IMAGE_HEAD_BYTES);
+        assert!(image_bytes_match(PDF_TYPE, &head));
+        std::fs::write(root.path().join("fake.pdf"), b"<html></html>").unwrap();
+        let fake = read_workspace_image_bytes(root.path(), Path::new("fake.pdf"), true).unwrap();
+        assert!(!image_bytes_match(PDF_TYPE, &fake));
+        let big = std::fs::File::create(root.path().join("big.pdf")).unwrap();
+        big.set_len(WORKSPACE_IMAGE_PREVIEW_BYTES + 1).unwrap();
+        assert!(read_workspace_image_bytes(root.path(), Path::new("big.pdf"), true).is_err());
+        assert!(read_workspace_image_bytes(root.path(), Path::new("../x.pdf"), true).is_err());
     }
 
     #[test]

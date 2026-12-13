@@ -77,6 +77,8 @@ export function WorkspaceFilePreview({
   const [error, setError] = useState<string | null>(null);
   // Fill the whole window instead of the chat column (PDFs and long files).
   const [maximized, setMaximized] = useState(false);
+  /** The server accepted the PDF; only then is it framed. */
+  const [pdfReady, setPdfReady] = useState(false);
   const isImage = isPreviewImagePath(path);
   const isPdf = isPreviewPdfPath(path);
   // Images and PDFs load straight from the server; text is fetched here.
@@ -90,12 +92,19 @@ export function WorkspaceFilePreview({
     setError(null);
     if (isPreviewImagePath(path)) return;
     if (isPreviewPdfPath(path)) {
-      // A frame cannot report a failed load, and would show the server's
-      // plain-text refusal on a white page; ask first and show it here.
+      // Check first (the server reads only the file's start for this), and
+      // show the frame only once that passed: a frame cannot report a
+      // failed load, and would show the server's plain-text refusal on a
+      // white page. The refusal is shown here instead.
+      setPdfReady(false);
       const url = filesystemApi.workspaceImageUrl(sessionId, path, workspacePath);
       fetch(url, { method: "HEAD" })
         .then(async (res) => {
-          if (res.ok || cancelled) return;
+          if (cancelled) return;
+          if (res.ok) {
+            setPdfReady(true);
+            return;
+          }
           const message = await fetch(url).then((r) => r.text()).catch(() => "");
           if (!cancelled) setError(message || `HTTP ${res.status}`);
         })
@@ -247,6 +256,8 @@ export function WorkspaceFilePreview({
           <p className="text-[12px] text-[var(--danger,#c0392b)]">
             {t("filePreview.error")}: {error}
           </p>
+        ) : isPdf && !pdfReady ? (
+          <p className="text-[12px] text-[var(--ink-tertiary)]">{t("filePreview.loading")}</p>
         ) : isPdf && rawUrl ? (
           <iframe
             src={rawUrl}
