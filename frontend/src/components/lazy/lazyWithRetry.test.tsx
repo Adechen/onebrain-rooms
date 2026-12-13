@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { lazyWithRetry } from './lazyWithRetry';
+import { LazyLoadFailed } from './LazyLoadFailed';
 
 const dom = new JSDOM('<!doctype html><div id="root"></div>');
 Object.assign(globalThis, {
@@ -68,6 +69,50 @@ await act(async () => {
 await flush();
 assert.equal(loads, 2);
 assert.equal(document.getElementById('view')?.textContent, 'hello again');
+
+// The file preview's failure message sits where the panel would (over the
+// chat), and its close button closes it.
+let closed = 0;
+const Preview = lazyWithRetry<{ onClose: () => void }>(
+  async () => {
+    throw new Error('chunk failed');
+  },
+  ({ retry, viewProps }) => (
+    <LazyLoadFailed
+      t={(key) => key}
+      retry={retry}
+      onClose={viewProps.onClose}
+      className="absolute inset-3 z-30"
+    />
+  ),
+);
+await act(async () => {
+  root.render(
+    <div className="relative">
+      <div id="chat" className="h-full">chat</div>
+      <Preview onClose={() => (closed += 1)} />
+    </div>,
+  );
+});
+await flush();
+const alert = document.querySelector('[role="alert"]') as HTMLElement;
+assert.ok(alert, 'the failure message is shown');
+assert.match(alert.className, /\babsolute inset-3 z-30\b/);
+assert.doesNotMatch(alert.className, /\bh-full\b/);
+assert.ok(alert.querySelector('[data-lazy-action="retry"]'));
+assert.ok(alert.querySelector('[data-lazy-action="reload"]'));
+await act(async () => {
+  (alert.querySelector('[data-lazy-action="close"]') as HTMLButtonElement).click();
+});
+assert.equal(closed, 1);
+// Without a position it fills its place in the page; without onClose there
+// is no close button.
+await act(async () => {
+  root.render(<LazyLoadFailed t={(key) => key} retry={() => {}} />);
+});
+const inPage = document.querySelector('[role="alert"]') as HTMLElement;
+assert.match(inPage.className, /\bh-full\b/);
+assert.equal(inPage.querySelector('[data-lazy-action="close"]'), null);
 
 await act(async () => root.unmount());
 console.log('lazyWithRetry tests passed');

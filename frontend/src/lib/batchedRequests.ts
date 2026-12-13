@@ -10,21 +10,38 @@ export class BatchItemNotFoundError extends Error {
   }
 }
 
+/** HTTP statuses worth asking again for: a timeout, too busy, a server hiccup. */
+const TRANSIENT_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
 /**
- * Runs `request`, and after a failure that may pass (not a missing item)
- * tries again after each delay in turn.
+ * Whether a failed request may pass if made again: no answer at all (offline,
+ * the connection dropped) or a transient status. A bad request, a missing
+ * login or permission, or a missing item will fail the same way again.
+ */
+export function isTransientRequestError(error: unknown): boolean {
+  if (error instanceof BatchItemNotFoundError) return false;
+  const status = (error as { status?: unknown } | null)?.status;
+  if (typeof status === "number") return TRANSIENT_STATUSES.has(status);
+  // fetch rejects with a TypeError when no answer came back.
+  return error instanceof TypeError;
+}
+
+/**
+ * Runs `request`, and after a failure that may pass tries again after each
+ * delay in turn.
  */
 export async function withRetries<T>(
   request: () => Promise<T>,
   delaysMs: number[],
   wait: (ms: number) => Promise<void> = (ms) =>
     new Promise((resolve) => setTimeout(resolve, ms)),
+  shouldRetry: (error: unknown) => boolean = isTransientRequestError,
 ): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await request();
     } catch (error) {
-      if (error instanceof BatchItemNotFoundError || attempt >= delaysMs.length) {
+      if (!shouldRetry(error) || attempt >= delaysMs.length) {
         throw error;
       }
       await wait(delaysMs[attempt]);

@@ -174,10 +174,17 @@ type AttachmentImagePreview = {
 
 // The file preview carries the code editor; it loads the first time a file
 // is opened instead of with the app.
-const WorkspaceFilePreview = lazyPage(() =>
-  import("@/components/WorkspaceFilePreview").then(
-    (m) => m.WorkspaceFilePreview,
-  ),
+const WorkspaceFilePreview = lazyPage(
+  () =>
+    import("@/components/WorkspaceFilePreview").then(
+      (m) => m.WorkspaceFilePreview,
+    ),
+  {
+    // Over the chat, where the preview panel would be (not below the chat,
+    // out of sight).
+    failedClassName:
+      "absolute inset-3 z-30 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-lg",
+  },
 );
 
 export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({

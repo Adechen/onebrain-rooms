@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { BatchItemNotFoundError, createBatchedRequests, withRetries } from './batchedRequests';
+import { ApiError } from './apiCore';
+import {
+  BatchItemNotFoundError,
+  createBatchedRequests,
+  isTransientRequestError,
+  withRetries,
+} from './batchedRequests';
 
 type Item = { id: string; value: number };
 
@@ -33,7 +39,7 @@ async function main() {
   // A failed batch fails each of its requests.
   const failing = createBatchedRequests<Item>(
     async () => {
-      throw new Error('offline');
+      throw new TypeError('Failed to fetch');
     },
     (item) => item.id,
     { delayMs: 0 },
@@ -65,7 +71,7 @@ async function main() {
   const value = await withRetries(
     async () => {
       attempts += 1;
-      if (attempts < 3) throw new Error('offline');
+      if (attempts < 3) throw new TypeError('Failed to fetch');
       return 'ok';
     },
     [1000, 3000],
@@ -78,7 +84,7 @@ async function main() {
   await assert.rejects(
     withRetries(async () => {
       attempts += 1;
-      throw new Error('offline');
+      throw new TypeError('Failed to fetch');
     }, [10], wait),
   );
   assert.equal(attempts, 2);
@@ -90,6 +96,27 @@ async function main() {
       throw new BatchItemNotFoundError('x');
     }, [10, 10], wait),
     BatchItemNotFoundError,
+  );
+  assert.equal(attempts, 1);
+
+  // Which failures are asked for again.
+  const httpError = (status: number) => new ApiError('failed', status);
+  for (const status of [408, 429, 500, 502, 503, 504]) {
+    assert.equal(isTransientRequestError(httpError(status)), true, String(status));
+  }
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    assert.equal(isTransientRequestError(httpError(status)), false, String(status));
+  }
+  assert.equal(isTransientRequestError(new TypeError('Failed to fetch')), true);
+  assert.equal(isTransientRequestError(new BatchItemNotFoundError('x')), false);
+  assert.equal(isTransientRequestError(new Error('bug')), false);
+  // A permanent failure is not sent again.
+  attempts = 0;
+  await assert.rejects(
+    withRetries(async () => {
+      attempts += 1;
+      throw httpError(403);
+    }, [10, 10], wait),
   );
   assert.equal(attempts, 1);
 
