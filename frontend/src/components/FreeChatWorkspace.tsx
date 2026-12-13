@@ -64,6 +64,7 @@ import {
 } from "lucide-react";
 import { ResourceStateNotice } from "@/components/ResourceState";
 import { ScrollArea } from "@/components/ScrollArea";
+import { lazyPage } from "@/components/lazy/lazyPage";
 import { AgentMessageContent } from "@/components/AgentMessageContent";
 import { SessionSourceControlPanel } from "@/components/source-control/SessionSourceControlPanel";
 import {
@@ -173,10 +174,10 @@ type AttachmentImagePreview = {
 
 // The file preview carries the code editor; it loads the first time a file
 // is opened instead of with the app.
-const WorkspaceFilePreview = React.lazy(() =>
-  import("@/components/WorkspaceFilePreview").then((m) => ({
-    default: m.WorkspaceFilePreview,
-  })),
+const WorkspaceFilePreview = lazyPage(() =>
+  import("@/components/WorkspaceFilePreview").then(
+    (m) => m.WorkspaceFilePreview,
+  ),
 );
 
 export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
@@ -2829,7 +2830,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           {previewFile &&
             activeSessionId &&
             previewFile.sessionId === activeSessionId && (
-            <React.Suspense fallback={null}>
             <WorkspaceFilePreview
               sessionId={activeSessionId}
               path={previewFile.path}
@@ -2849,7 +2849,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 showToast(ok ? t("filePreview.copied") : t("filePreview.copyFailed"))
               }
             />
-            </React.Suspense>
           )}
           {overviewOpen && activeSessionId && (
             <SessionOverviewDrawer

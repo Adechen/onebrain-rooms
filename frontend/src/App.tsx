@@ -123,30 +123,31 @@ import type {
   SourceControlDiffArea,
 } from "@/types";
 import { monogramFromName } from "@/lib/mappers";
+import { lazyPage } from "@/components/lazy/lazyPage";
 
 // Pages and views opened later load on first use, which keeps the main
 // bundle (parsed at every launch, and fetched over the network on phones)
 // smaller.
-const BrainPage = React.lazy(() =>
-  import("@/components/BrainPage").then((m) => ({ default: m.BrainPage })),
+const BrainPage = lazyPage(() =>
+  import("@/components/BrainPage").then((m) => m.BrainPage),
 );
-const DiffViewTab = React.lazy(() =>
-  import("@/components/DiffViewTab").then((m) => ({ default: m.DiffViewTab })),
+const DiffViewTab = lazyPage(() =>
+  import("@/components/DiffViewTab").then((m) => m.DiffViewTab),
 );
-const WorktreeMergeConflictsSection = React.lazy(() =>
-  import("@/pages/worktree/WorktreeMergeConflictsSection").then((m) => ({ default: m.WorktreeMergeConflictsSection })),
+const WorktreeMergeConflictsSection = lazyPage(() =>
+  import("@/pages/worktree/WorktreeMergeConflictsSection").then((m) => m.WorktreeMergeConflictsSection),
 );
-const VersionUpdatePage = React.lazy(() =>
-  import("@/components/version-update/VersionUpdatePage").then((m) => ({ default: m.VersionUpdatePage })),
+const VersionUpdatePage = lazyPage(() =>
+  import("@/components/version-update/VersionUpdatePage").then((m) => m.VersionUpdatePage),
 );
-const SettingsPage = React.lazy(() =>
-  import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+const SettingsPage = lazyPage(() =>
+  import("@/pages/SettingsPage").then((m) => m.SettingsPage),
 );
-const BuildStatsPage = React.lazy(() =>
-  import("@/pages/BuildStatsPage").then((m) => ({ default: m.BuildStatsPage })),
+const BuildStatsPage = lazyPage(() =>
+  import("@/pages/BuildStatsPage").then((m) => m.BuildStatsPage),
 );
-const AgentsPage = React.lazy(() =>
-  import("@/pages/AgentsPage").then((m) => ({ default: m.AgentsPage })),
+const AgentsPage = lazyPage(() =>
+  import("@/pages/AgentsPage").then((m) => m.AgentsPage),
 );
 
 type WorkspaceTab =
@@ -2357,7 +2358,6 @@ function WorkspaceLayout() {
       />
 
       {onboardingOverlay?.mode === "upgrade" && (
-        <React.Suspense fallback={null}>
         <VersionUpdatePage
           currentVersion={currentUpgradeVersion}
           theme={theme === 'paper' ? (paperScheme === 'dark' ? 'dark' : 'light') : theme}
@@ -2373,7 +2373,6 @@ function WorkspaceLayout() {
           onOpenManualFallback={versionUpdate.openManualFallback}
           manualFallbackAvailable={versionUpdate.manualFallbackAvailable}
         />
-        </React.Suspense>
       )}
       {showCommandPaletteHint && onboardingOverlay === null && (
         <CommandPaletteHintCard
@@ -2500,7 +2499,7 @@ function WorkspaceLayout() {
                 : "overflow-y-auto p-4 md:p-6"
             }`}
           >
-            <React.Suspense fallback={null}>{renderActivePage()}</React.Suspense>
+            {renderActivePage()}
           </main>
         </section>
       </div>
