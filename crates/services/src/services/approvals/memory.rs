@@ -223,9 +223,22 @@ fn plain_allowed(words: &[String]) -> bool {
     match (words[0].as_str(), &words[1..]) {
         ("safaridriver", [flag, port]) => matches!(flag.as_str(), "-p" | "--port") && is_port(port),
         ("pwd" | "whoami" | "date", []) => true,
-        ("ls", args) => args.iter().all(|arg| !arg.contains("..")),
+        ("ls", args) => args.iter().all(|arg| ls_arg_allowed(arg)),
         _ => false,
     }
+}
+
+/// `ls` stays project-wide only with short letter flags (`-la`) and paths
+/// relative to the workspace that don't climb out of it or expand anything.
+fn ls_arg_allowed(arg: &str) -> bool {
+    if let Some(flags) = arg.strip_prefix('-') {
+        return !flags.is_empty() && flags.chars().all(|c| c.is_ascii_alphabetic());
+    }
+    !arg.is_empty()
+        && !arg.starts_with('/')
+        && !arg.starts_with('~')
+        && !arg.contains("..")
+        && !arg.contains(['$', '`', '*', '?', '[', '{', '\\'])
 }
 
 /// `python3.12`, `node22` and the like count as their interpreter.
@@ -434,6 +447,7 @@ mod tests {
         assert_eq!(plain.kind, KIND_COMMAND);
         assert!(plain.script.is_none());
         assert!(for_command("ls -la", dir.path()).project_allowed);
+        assert!(for_command("ls -la src", dir.path()).project_allowed);
         // Plain programs do not depend on the working directory.
         assert!(without_cwd("safaridriver --port 4444", dir.path()).project_allowed);
     }
@@ -448,6 +462,10 @@ mod tests {
             "some-tool --flag",
             "curl https://example.com",
             "ls ../..",
+            "ls /etc",
+            "ls ~",
+            "ls --color=always",
+            "ls src/*",
             "date -s 2020-01-01",
         ] {
             assert!(
