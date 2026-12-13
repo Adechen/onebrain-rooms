@@ -502,7 +502,7 @@ check(
     source.includes("msg.agentSourceMessage.summary") &&
     source.includes('className="truncate"') &&
     source.includes("handleJumpToMessage(msg.agentSourceMessage!.id)") &&
-    source.includes("requestScrollToMessage(messageId)") &&
+    source.includes("requestScrollToMessage(target.id)") &&
     source.includes('getElementById(`chat-message-${targetId}`)') &&
     source.includes('scrollIntoView({ behavior: "smooth", block: "center" })'),
   source,

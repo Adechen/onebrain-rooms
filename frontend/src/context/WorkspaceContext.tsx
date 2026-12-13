@@ -55,10 +55,13 @@ import {
   resolveMessageReferences,
 } from '@/lib/messageReferences';
 import {
+  MAX_EMPTY_PAGES_IN_A_ROW,
+  createPagingGenerations,
   MESSAGE_PAGE_SIZE,
   mergeLatestPage,
   mergeSincePage,
   prependEarlierPage,
+  readBackMovedOn,
 } from '@/lib/messagePages';
 import {
   beginLoad,
@@ -899,17 +902,28 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [],
   );
 
-  // Whether older messages exist before the first loaded one, per chat: a
-  // long chat loads its latest page first and reads back on demand.
-  const messagesHasMoreRef = useRef<Record<string, boolean>>({});
+  // Per chat: whether older messages exist and where reading back continues
+  // (a long chat loads its latest page first and reads back on demand), and
+  // a generation that clearing the history bumps, so answers to requests
+  // made before it are dropped.
+  const messagesPagingRef = useRef<
+    Record<string, { hasMore: boolean; before: string | null }>
+  >({});
+  const pagingGenerationsRef = useRef(createPagingGenerations());
   const [messagesHasMoreBySession, setMessagesHasMoreBySession] = useState<
     Record<string, boolean>
   >({});
-  const setSessionHasMore = useCallback((sid: string, hasMore: boolean) => {
-    if (messagesHasMoreRef.current[sid] === hasMore) return;
-    messagesHasMoreRef.current = { ...messagesHasMoreRef.current, [sid]: hasMore };
-    setMessagesHasMoreBySession(messagesHasMoreRef.current);
-  }, []);
+  const setSessionPaging = useCallback(
+    (sid: string, paging: { hasMore: boolean; before: string | null }) => {
+      messagesPagingRef.current = { ...messagesPagingRef.current, [sid]: paging };
+      setMessagesHasMoreBySession((prev) =>
+        prev[sid] === paging.hasMore ? prev : { ...prev, [sid]: paging.hasMore },
+      );
+    },
+    [],
+  );
+  const loadedPaging = (sid: string) =>
+    messagesPagingRef.current[sid] ?? { hasMore: false, before: null };
 
   const refreshMessages = useCallback(async (): Promise<void> => {
     const sid = activeSessionIdRef.current;
@@ -927,6 +941,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     setMessagesAsync(beginLoad);
+    // A history cleared meanwhile makes this answer stale.
+    const generation = pagingGenerationsRef.current.current(sid);
     try {
       const projectId = selectedProjectIdRef.current;
       const requestedAt = Date.now();
@@ -984,6 +1000,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         agentNamesById,
         agentModelsById,
       });
+      if (pagingGenerationsRef.current.current(sid) !== generation) return;
       setAllMessages((prev) => {
         const current = filterMessagesForSession(sid, prev[sid] ?? []);
         // Persisted messages are the truth. Keep only optimistic user
@@ -1008,11 +1025,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
               (message) =>
                 !message.isAgentRunning && !isOptimisticUserMessage(message),
             ),
-            hasMore: messagesHasMoreRef.current[sid] ?? false,
+            ...loadedPaging(sid),
           },
-          { messages: mapped, hasMore: backendPage.has_more },
+          {
+            messages: mapped,
+            hasMore: backendPage.has_more,
+            before: backendPage.next_before,
+          },
         );
-        setSessionHasMore(sid, merged.hasMore);
+        setSessionPaging(sid, { hasMore: merged.hasMore, before: merged.before });
         const next = resolveMessageReferences([...merged.messages, ...carried]);
         if (shouldUpdateActiveMessages()) {
           setMessagesAsync(
@@ -1036,13 +1057,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         setMessagesAsync((prev) => fail(prev, err, mock));
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     applyChatRuntimeSnapshot,
     dispatchChatDeliverySync,
     listAgentsShared,
     listProjectMembersShared,
     listSessionAgentsShared,
-    setSessionHasMore,
+    setSessionPaging,
   ]);
 
   const mapPagedMessages = useCallback(
@@ -1054,78 +1076,114 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [],
   );
 
-  // Reading back: the page before the oldest loaded message. Resolves to
-  // whether anything was read.
+  // Reading back: the page before where reading back stopped. Pages holding
+  // only hidden messages are passed over (a few in a row); it stops when the
+  // backend no longer moves on. Resolves to whether new messages were added.
   const loadingEarlierRef = useRef(new Set<string>());
   const loadEarlierMessages = useCallback(async (): Promise<boolean> => {
     const sid = activeSessionIdRef.current;
     if (!sid || loadingEarlierRef.current.has(sid)) return false;
-    if (!messagesHasMoreRef.current[sid]) return false;
-    const oldest = filterMessagesForSession(
-      sid,
-      allMessagesRef.current[sid] ?? [],
-    ).find(
-      (message) => !message.isAgentRunning && !isOptimisticUserMessage(message),
-    );
-    if (!oldest) return false;
     loadingEarlierRef.current.add(sid);
+    const generation = pagingGenerationsRef.current.current(sid);
     try {
-      const page = await chatMessagesApi.page(sid, {
-        limit: MESSAGE_PAGE_SIZE,
-        before: oldest.id,
-      });
-      const mapped = mapPagedMessages(page.messages);
-      setAllMessages((prev) => {
-        const current = filterMessagesForSession(sid, prev[sid] ?? []);
-        const merged = prependEarlierPage(
-          { messages: current, hasMore: messagesHasMoreRef.current[sid] ?? false },
-          { messages: mapped, hasMore: page.has_more },
-        );
-        setSessionHasMore(sid, merged.hasMore);
-        return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
-      });
-      return mapped.length > 0 || page.has_more;
+      for (let pages = 0; pages < MAX_EMPTY_PAGES_IN_A_ROW; pages += 1) {
+        const paging = loadedPaging(sid);
+        if (!paging.hasMore || !paging.before) return false;
+        const page = await chatMessagesApi.page(sid, {
+          limit: MESSAGE_PAGE_SIZE,
+          before: paging.before,
+        });
+        // Cleared meanwhile, or the reader went to another chat.
+        if (
+          !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+        ) {
+          return false;
+        }
+        const pageLoaded = {
+          messages: mapPagedMessages(page.messages),
+          hasMore: page.has_more,
+          before: page.next_before,
+        };
+        if (!readBackMovedOn(paging.before, pageLoaded)) {
+          setSessionPaging(sid, { hasMore: false, before: paging.before });
+          return false;
+        }
+        setSessionPaging(sid, { hasMore: pageLoaded.hasMore, before: pageLoaded.before });
+        if (pageLoaded.messages.length > 0) {
+          setAllMessages((prev) => {
+            const current = filterMessagesForSession(sid, prev[sid] ?? []);
+            const merged = prependEarlierPage(
+              { messages: current, ...paging },
+              pageLoaded,
+            );
+            return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
+          });
+          return true;
+        }
+      }
+      return false;
     } catch {
       return false;
     } finally {
       loadingEarlierRef.current.delete(sid);
     }
-  }, [allMessagesRef, mapPagedMessages, setAllMessages, setSessionHasMore]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapPagedMessages, setAllMessages, setSessionPaging]);
 
   // Jumping to a message that is not loaded: read it and everything after
-  // it. Resolves to whether it is loaded now.
+  // it. Resolves to the message once loaded, or null.
   const loadMessagesSince = useCallback(
-    async (messageId: string): Promise<boolean> => {
+    async (messageId: string): Promise<Message | null> => {
       const sid = activeSessionIdRef.current;
-      if (!sid) return false;
-      if ((allMessagesRef.current[sid] ?? []).some((m) => m.id === messageId)) {
-        return true;
-      }
+      if (!sid) return null;
+      const loaded = (allMessagesRef.current[sid] ?? []).find(
+        (message) => message.id === messageId,
+      );
+      if (loaded) return loaded;
+      const generation = pagingGenerationsRef.current.current(sid);
       try {
         const page = await chatMessagesApi.page(sid, { since: messageId });
+        if (
+          !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+        ) {
+          return null;
+        }
         const mapped = mapPagedMessages(page.messages);
-        if (activeSessionIdRef.current !== sid) return false;
+        const pageLoaded = {
+          messages: mapped,
+          hasMore: page.has_more,
+          before: page.next_before,
+        };
         setAllMessages((prev) => {
           const current = filterMessagesForSession(sid, prev[sid] ?? []);
           const merged = mergeSincePage(
-            { messages: current, hasMore: messagesHasMoreRef.current[sid] ?? false },
-            { messages: mapped, hasMore: page.has_more },
+            { messages: current, ...loadedPaging(sid) },
+            pageLoaded,
           );
-          setSessionHasMore(sid, merged.hasMore);
+          setSessionPaging(sid, { hasMore: merged.hasMore, before: merged.before });
           return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
         });
-        return mapped.some((message) => message.id === messageId);
+        return mapped.find((message) => message.id === messageId) ?? null;
       } catch {
-        return false;
+        return null;
       }
     },
-    [allMessagesRef, mapPagedMessages, setAllMessages, setSessionHasMore],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allMessagesRef, mapPagedMessages, setAllMessages, setSessionPaging],
   );
 
   const clearSessionHistory = useCallback(
     async (sessionId: string): Promise<void> => {
+      // Answers to page requests made before the clear must not bring the
+      // cleared messages back.
+      const invalidatePaging = () => {
+        pagingGenerationsRef.current.invalidate(sessionId);
+        setSessionPaging(sessionId, { hasMore: false, before: null });
+      };
       try {
+        invalidatePaging();
         await chatSessionsApi.clearHistory(sessionId);
+        invalidatePaging();
         // Nothing is left to hide, so a stale clear point would only confuse.
         setChatClearedAt(sessionId, null);
         if (activeSessionIdRef.current === sessionId) {
@@ -1143,7 +1201,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         throw err;
       }
     },
-    [refreshMessages, setAllMessages],
+    [refreshMessages, setAllMessages, setSessionPaging],
   );
 
   // Mark a session agent as stop-requested without removing its visible

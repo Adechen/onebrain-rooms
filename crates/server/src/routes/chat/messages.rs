@@ -81,6 +81,9 @@ pub struct ChatMessagePageResponse {
     pub messages: Vec<ChatMessage>,
     /// Older messages exist before this page.
     pub has_more: bool,
+    /// Where the page before this one starts (`before=`): the oldest message
+    /// read, even if hidden from the list, so reading back always moves on.
+    pub next_before: Option<Uuid>,
 }
 
 fn message_page(query: &ChatMessagePageQuery) -> Result<MessagePage, ApiError> {
@@ -113,6 +116,7 @@ pub async fn get_message_page(
             "Message not found in this chat".to_string(),
         ));
     };
+    let next_before = messages.first().map(|message| message.id);
     let mut messages = messages
         .into_iter()
         .filter(services::services::chat::should_include_message_in_history)
@@ -121,7 +125,11 @@ pub async fn get_message_page(
         inject_workflow_card_summary_into_message_meta(&mut message.meta.0);
     }
     Ok(ResponseJson(ApiResponse::success(
-        ChatMessagePageResponse { messages, has_more },
+        ChatMessagePageResponse {
+            messages,
+            has_more,
+            next_before,
+        },
     )))
 }
 

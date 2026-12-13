@@ -1451,12 +1451,13 @@ export const chatMessagesApi = {
   /**
    * A page of the chat (oldest first): the latest `limit` messages, those
    * just `before` a message, or a message and everything after it (`since`).
-   * `has_more`: older messages exist before the page.
+   * `has_more`: older messages exist before the page; `next_before`: where
+   * the page before it starts (may be a message hidden from the list).
    */
   page: async (
     sessionId: string,
     opts: { limit?: number; before?: string; since?: string } = {},
-  ): Promise<{ messages: BackendChatMessage[]; has_more: boolean }> => {
+  ): Promise<{ messages: BackendChatMessage[]; has_more: boolean; next_before: string | null }> => {
     const r = await makeRequest(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages/page${qs({
         limit: opts.limit,
@@ -1464,7 +1465,7 @@ export const chatMessagesApi = {
         since: opts.since,
       })}`,
     );
-    return handleApiResponse<{ messages: BackendChatMessage[]; has_more: boolean }>(r);
+    return handleApiResponse<{ messages: BackendChatMessage[]; has_more: boolean; next_before: string | null }>(r);
   },
   send: async (
     sessionId: string,

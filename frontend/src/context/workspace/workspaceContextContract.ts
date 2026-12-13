@@ -115,8 +115,8 @@ export interface WorkspaceContextProps {
   messagesHasMore: boolean;
   /** Read the page before the oldest loaded message; resolves to whether anything was read. */
   loadEarlierMessages: () => Promise<boolean>;
-  /** Read a message that is not loaded and everything after it; resolves to whether it is loaded now. */
-  loadMessagesSince: (messageId: string) => Promise<boolean>;
+  /** Read a message that is not loaded and everything after it; resolves to the message once loaded, or null. */
+  loadMessagesSince: (messageId: string) => Promise<Message | null>;
   markSessionAgentStopped: (sessionAgentId: string) => void;
   refreshMemberQueues: () => Promise<void>;
   deleteQueuedMessage: (sessionId: string, queueId: string) => Promise<void>;

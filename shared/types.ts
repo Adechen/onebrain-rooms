@@ -1027,7 +1027,12 @@ messages: Array<ChatMessage>,
 /**
  * Older messages exist before this page.
  */
-has_more: boolean, };
+has_more: boolean,
+/**
+ * Where the page before this one starts (`before=`): the oldest message
+ * read, even if hidden from the list, so reading back always moves on.
+ */
+next_before: string | null, };
 
 export type ChatWorkItemListQuery = { limit: bigint | null, };
 

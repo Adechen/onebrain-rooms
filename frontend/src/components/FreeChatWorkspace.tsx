@@ -65,7 +65,7 @@ import {
 import { ResourceStateNotice } from "@/components/ResourceState";
 import { ScrollArea } from "@/components/ScrollArea";
 import { lazyPage } from "@/components/lazy/lazyPage";
-import { canLoadEarlier } from "@/lib/messagePages";
+import { canLoadEarlier, hiddenByClear } from "@/lib/messagePages";
 import { AgentMessageContent } from "@/components/AgentMessageContent";
 import { SessionSourceControlPanel } from "@/components/source-control/SessionSourceControlPanel";
 import {
@@ -432,8 +432,14 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   });
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const loadingEarlierRef = useRef(false);
-  // Bumped when a page read back arrives, so it is then revealed.
-  const [earlierPageCount, setEarlierPageCount] = useState(0);
+  // Set when a page read back arrives, so it is then revealed; only in the
+  // view that asked for it.
+  const [earlierPageArrived, setEarlierPageArrived] = useState<{
+    key: string;
+    count: number;
+  }>({ key: "", count: 0 });
+  const renderWindowKeyRef = useRef(renderWindowKey);
+  renderWindowKeyRef.current = renderWindowKey;
   // Pin the window once the chat has messages, so later ones extend it.
   useEffect(() => {
     if (renderWindowStartId || displayedMessageIds.length === 0) return;
@@ -504,9 +510,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     if (loadingEarlierRef.current) return;
     loadingEarlierRef.current = true;
     setLoadingEarlier(true);
+    const key = renderWindowKeyRef.current;
     try {
-      if (await loadEarlierMessages()) {
-        setEarlierPageCount((count) => count + 1);
+      if ((await loadEarlierMessages()) && renderWindowKeyRef.current === key) {
+        setEarlierPageArrived((prev) => ({ key, count: prev.count + 1 }));
       }
     } finally {
       loadingEarlierRef.current = false;
@@ -568,10 +575,11 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // scrolling, once they stop near the top (moving the view mid-scroll
   // leaves WebKit painting blank areas).
   useEffect(() => {
-    if (earlierPageCount === 0) return;
+    if (earlierPageArrived.count === 0) return;
+    if (earlierPageArrived.key !== renderWindowKeyRef.current) return;
     if (readerIsScrolling(readerScrollState())) scheduleShowEarlierCheck();
     else showEarlierMessagesRef.current();
-  }, [earlierPageCount, readerScrollState, scheduleShowEarlierCheck]);
+  }, [earlierPageArrived, readerScrollState, scheduleShowEarlierCheck]);
   useLayoutEffect(() => {
     const anchor = renderAnchorRef.current;
     if (!anchor) return;
@@ -1688,6 +1696,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     }
   };
 
+  const jumpSequenceRef = useRef(0);
   const handleJumpToMessage = useCallback(
     (messageId: string) => {
       chatAutoFollowRef.current = false;
@@ -1703,23 +1712,36 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       if (selectedSidebarMemberId) {
         setSelectedSidebarMemberId(null);
       }
-      if (messages.some((message) => message.id === messageId)) {
-        requestScrollToMessage(messageId);
+      // The latest jump wins over earlier ones still loading.
+      const jump = ++jumpSequenceRef.current;
+      const scrollTo = (target: Message) => {
+        // Cleared from the screen: bring the hidden messages back to show it.
+        if (!focusedRoundId && hiddenByClear(target, chatClearedAt)) {
+          setChatClearedAt(null);
+        }
+        requestScrollToMessage(target.id);
+      };
+      const loaded = messages.find((message) => message.id === messageId);
+      if (loaded) {
+        scrollTo(loaded);
         return;
       }
       // Earlier than what is loaded: read it (and all after it) first.
-      void loadMessagesSince(messageId).then((loaded) => {
-        if (loaded) requestScrollToMessage(messageId);
+      void loadMessagesSince(messageId).then((target) => {
+        if (jump !== jumpSequenceRef.current) return;
+        if (target) scrollTo(target);
         else showToast(t("chat.messageNotFound"));
       });
     },
     [
+      chatClearedAt,
       displayedMessages,
       focusedRoundId,
       loadMessagesSince,
       messages,
       requestScrollToMessage,
       selectedSidebarMemberId,
+      setChatClearedAt,
       showToast,
       t,
     ],
