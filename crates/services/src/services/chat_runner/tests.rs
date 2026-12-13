@@ -6623,6 +6623,11 @@ fn handoffs_are_held_only_when_the_user_spoke_during_the_run() {
 #[test]
 fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
     let started = Utc::now();
+    let members = vec![
+        "claude".to_string(),
+        "codex".to_string(),
+        "antigravity".to_string(),
+    ];
     let mut answered = test_message("@antigravity go ahead", json!({}));
     answered.created_at = started - chrono::Duration::seconds(5);
     answered.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
@@ -6651,9 +6656,52 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
             Some(answered.id),
             "antigravity",
             "codex",
+            &members,
         ),
         0,
-        "user messages routed solely to claude must not block antigravity -> codex handoff"
+        "user messages routed solely to verified claude must not block antigravity -> codex handoff"
+    );
+
+    // Unknown/unresolved @mention must NOT bypass the hold.
+    let mut unknown_only = test_message("@MissingMember stop all work", json!({
+        "mention_statuses": { "MissingMember": "failed" }
+    }));
+    unknown_only.created_at = started + chrono::Duration::seconds(35);
+    unknown_only.mentions = sqlx::types::Json(vec!["MissingMember".to_string()]);
+    let mut with_unknown = unrelated.clone();
+    with_unknown.push(unknown_only);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_unknown,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1,
+        "an unrecognized @mention must conservatively hold the handoff"
+    );
+
+    // Mixed known unrelated + unknown mention must also hold (e.g. typo for codex).
+    let mut mixed_unknown = test_message("@claude @codx hold on", json!({
+        "mention_statuses": { "claude": "completed", "codx": "failed" }
+    }));
+    mixed_unknown.created_at = started + chrono::Duration::seconds(38);
+    mixed_unknown.mentions = sqlx::types::Json(vec!["claude".to_string(), "codx".to_string()]);
+    let mut with_mixed = unrelated.clone();
+    with_mixed.push(mixed_unknown);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_mixed,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1,
+        "a message mixing a known unrelated member and an unknown @mention must hold"
     );
 
     // Addressing the sender holds the handoff.
@@ -6671,6 +6719,7 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
             Some(answered.id),
             "antigravity",
             "codex",
+            &members,
         ),
         1
     );
@@ -6690,6 +6739,7 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
             Some(answered.id),
             "antigravity",
             "@codex",
+            &members,
         ),
         1
     );
@@ -6707,6 +6757,7 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
             Some(answered.id),
             "antigravity",
             "codex",
+            &members,
         ),
         1
     );
@@ -6723,6 +6774,7 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
             Some(answered.id),
             "antigravity",
             "codex",
+            &members,
         ),
         1
     );

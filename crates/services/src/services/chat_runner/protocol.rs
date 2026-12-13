@@ -565,14 +565,16 @@ impl ChatRunner {
     /// Whether a user message posted during a run could invalidate a handoff
     /// between `sender_handle` and `target_handle`.
     ///
-    /// A user message routed exclusively to unrelated members (e.g. chatting
-    /// with `@claude` while `antigravity` finishes work for `codex`) does not
-    /// hold the handoff. Messages directed to either participant, to everyone,
+    /// A user message routed exclusively to verified unrelated session members
+    /// (e.g. chatting with `@claude` while `antigravity` finishes work for
+    /// `codex`) does not hold the handoff. Messages directed to either
+    /// participant, to everyone, containing any unknown/unrecognized `@mention`,
     /// or without resolved targets still hold the handoff.
     fn user_message_affects_handoff(
         message: &ChatMessage,
         sender_norm: &str,
         target_norm: &str,
+        known_members_norm: &std::collections::HashSet<String>,
     ) -> bool {
         let mut routed_handles: Vec<String> = Vec::new();
         for mention in &message.mentions.0 {
@@ -618,8 +620,10 @@ impl ChatRunner {
         routed_handles.iter().any(|handle| {
             super::routing::is_everyone_handle(handle) || {
                 let norm = Self::normalize_handoff_handle(handle);
-                (!sender_norm.is_empty() && norm == sender_norm)
+                norm.is_empty()
+                    || (!sender_norm.is_empty() && norm == sender_norm)
                     || (!target_norm.is_empty() && norm == target_norm)
+                    || !known_members_norm.contains(&norm)
             }
         })
     }
@@ -632,16 +636,33 @@ impl ChatRunner {
         source_message_id: Option<Uuid>,
         sender_handle: &str,
         target_handle: &str,
+        known_members: &[String],
     ) -> usize {
         let sender_norm = Self::normalize_handoff_handle(sender_handle);
         let target_norm = Self::normalize_handoff_handle(target_handle);
+        let mut known_members_norm: std::collections::HashSet<String> = known_members
+            .iter()
+            .map(|member| Self::normalize_handoff_handle(member))
+            .filter(|member| !member.is_empty())
+            .collect();
+        if !sender_norm.is_empty() {
+            known_members_norm.insert(sender_norm.clone());
+        }
+        if !target_norm.is_empty() {
+            known_members_norm.insert(target_norm.clone());
+        }
         messages
             .iter()
             .filter(|message| message.sender_type == ChatSenderType::User)
             .filter(|message| Some(message.id) != source_message_id)
             .filter(|message| message.created_at > since)
             .filter(|message| {
-                Self::user_message_affects_handoff(message, &sender_norm, &target_norm)
+                Self::user_message_affects_handoff(
+                    message,
+                    &sender_norm,
+                    &target_norm,
+                    &known_members_norm,
+                )
             })
             .count()
     }
@@ -1140,6 +1161,14 @@ impl ChatRunner {
         } else {
             Vec::new()
         };
+        let known_member_handles: Vec<String> = if run_started_at.is_some() {
+            ChatSessionAgent::find_all_for_session(&self.db.pool, session_id)
+                .await
+                .map(|members| members.into_iter().map(|m| m.member_name).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         // handle send type message for agents in the current session
         for (index, message) in protocol_messages.into_iter().enumerate() {
@@ -1220,6 +1249,7 @@ impl ChatRunner {
                     Some(source_message_id),
                     agent_name,
                     target,
+                    &known_member_handles,
                 ),
                 _ => 0,
             };

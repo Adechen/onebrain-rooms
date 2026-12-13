@@ -198,10 +198,16 @@ export const handoffHeldFromMeta = (
     typeof held.reason === 'string' && held.reason.trim()
       ? held.reason.trim()
       : 'user_message_during_run';
-  const protocolSend = jsonObject(root?.protocol_send);
+  const protocol = jsonObject(root?.protocol);
+  const protocolTarget =
+    protocol?.type === 'send' &&
+    typeof protocol.to === 'string' &&
+    protocol.to.trim()
+      ? protocol.to.trim()
+      : undefined;
   const rawTarget =
     (typeof held.target === 'string' && held.target.trim()) ||
-    (typeof protocolSend?.to === 'string' && protocolSend.to.trim()) ||
+    protocolTarget ||
     mentions?.find((m) => m.trim())?.trim() ||
     undefined;
   const target = rawTarget ? rawTarget.replace(/^@+/, '') : undefined;

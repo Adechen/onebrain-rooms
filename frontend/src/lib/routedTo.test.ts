@@ -15,11 +15,13 @@ assert.deepEqual(
   }),
   { reason: 'user_message_during_run', target: 'codex', userMessages: 2 },
 );
+// Legacy held messages without `handoff_held.target` and with empty `mentions`
+// fall back to `meta.protocol.to`.
 assert.deepEqual(
   handoffHeldFromMeta(
     {
       handoff_held: { reason: 'user_message_during_run', user_messages: 1 },
-      protocol_send: { to: 'codex' },
+      protocol: { type: 'send', to: 'codex', intent: 'request' },
     },
     [],
   ),
