@@ -492,6 +492,7 @@
   "chat.loadEarlier": "以前のメッセージを読み込む",
   "chat.loadingEarlier": "以前のメッセージを読み込み中…",
   "chat.messageNotFound": "このメッセージが見つかりません。",
+  "chat.messageLoadFailed": "このメッセージを読み込めませんでした。接続を確認して再試行してください。",
   "lazyLoad.failed": "この画面を読み込めませんでした。接続が切れた可能性があります。",
   "lazyLoad.retry": "再試行",
   "lazyLoad.reload": "アプリを再読み込み",

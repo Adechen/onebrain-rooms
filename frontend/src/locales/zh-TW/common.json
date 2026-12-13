@@ -492,6 +492,7 @@
   "chat.loadEarlier": "載入較早的訊息",
   "chat.loadingEarlier": "正在載入較早的訊息…",
   "chat.messageNotFound": "找不到這則訊息。",
+  "chat.messageLoadFailed": "無法載入這則訊息，請檢查連線後再試一次。",
   "lazyLoad.failed": "這個畫面無法載入，可能是網路中斷。",
   "lazyLoad.retry": "重試",
   "lazyLoad.reload": "重新載入 App",

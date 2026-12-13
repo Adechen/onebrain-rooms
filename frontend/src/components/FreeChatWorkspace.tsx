@@ -21,7 +21,7 @@ import {
   useChatClearedAt,
 } from "@/context/workspace/chatScreenClear";
 import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
-import { countUnseen, finishedReplyIds } from "@/lib/unseenReplies";
+import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
 import {
@@ -29,6 +29,7 @@ import {
   checkShowEarlier,
   lastUserScrollAfterRelease,
   SHOW_EARLIER_IDLE_MS,
+  SHOW_EARLIER_THRESHOLD_PX,
   waitBeforeMovingView,
   type ReaderScrollState,
 } from "@/lib/chatScrollPolicy";
@@ -430,8 +431,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     clearedAt: chatClearedAt,
     inRoundView: Boolean(focusedRoundId),
   });
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const loadingEarlierRef = useRef(false);
+  // The view reading back (a chat left meanwhile does not lock the next).
+  const [loadingEarlierKey, setLoadingEarlierKey] = useState<string | null>(null);
+  const loadingEarlier = loadingEarlierKey === renderWindowKey;
+  const loadingEarlierRef = useRef<string | null>(null);
   // Set when a page read back arrives, so it is then revealed; only in the
   // view that asked for it.
   const [earlierPageArrived, setEarlierPageArrived] = useState<{
@@ -507,17 +510,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // At the top of what is loaded: read the page before it from the backend;
   // it is revealed once it arrives (see below).
   const loadEarlierPage = useCallback(async () => {
-    if (loadingEarlierRef.current) return;
-    loadingEarlierRef.current = true;
-    setLoadingEarlier(true);
     const key = renderWindowKeyRef.current;
+    if (loadingEarlierRef.current === key) return;
+    loadingEarlierRef.current = key;
+    setLoadingEarlierKey(key);
     try {
       if ((await loadEarlierMessages()) && renderWindowKeyRef.current === key) {
         setEarlierPageArrived((prev) => ({ key, count: prev.count + 1 }));
       }
     } finally {
-      loadingEarlierRef.current = false;
-      setLoadingEarlier(false);
+      if (loadingEarlierRef.current === key) loadingEarlierRef.current = null;
+      setLoadingEarlierKey((current) => (current === key ? null : current));
     }
   }, [loadEarlierMessages]);
   const showEarlierMessages = useCallback(() => {
@@ -574,12 +577,37 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // A page read back has arrived: reveal it, or, while the reader is
   // scrolling, once they stop near the top (moving the view mid-scroll
   // leaves WebKit painting blank areas).
+  const handledEarlierPageRef = useRef(0);
   useEffect(() => {
-    if (earlierPageArrived.count === 0) return;
-    if (earlierPageArrived.key !== renderWindowKeyRef.current) return;
-    if (readerIsScrolling(readerScrollState())) scheduleShowEarlierCheck();
-    else showEarlierMessagesRef.current();
-  }, [earlierPageArrived, readerScrollState, scheduleShowEarlierCheck]);
+    if (earlierPageArrived.count === handledEarlierPageRef.current) return;
+    handledEarlierPageRef.current = earlierPageArrived.count;
+    if (earlierPageArrived.key !== renderWindowKey) return;
+    // Only reveals what was read; it never asks for the next page by itself
+    // (with a member filter a page may show nothing new; the reader asks).
+    if (!earlierStartId(displayedMessageIds, renderStartIndex)) return;
+    // The reader went back to the latest meanwhile: leave the view alone.
+    if (chatAutoFollowRef.current) return;
+    if (readerIsScrolling(readerScrollState())) {
+      scheduleShowEarlierCheck();
+      return;
+    }
+    const element = chatMessagesScrollRef.current;
+    if (
+      element &&
+      element.scrollTop >=
+        Math.max(SHOW_EARLIER_THRESHOLD_PX, element.clientHeight)
+    ) {
+      return;
+    }
+    showEarlierMessagesRef.current();
+  }, [
+    displayedMessageIds,
+    earlierPageArrived,
+    readerScrollState,
+    renderStartIndex,
+    renderWindowKey,
+    scheduleShowEarlierCheck,
+  ]);
   useLayoutEffect(() => {
     const anchor = renderAnchorRef.current;
     if (!anchor) return;
@@ -1409,7 +1437,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       for (const id of replyIds) seenReplyIdsRef.current.add(id);
       setUnseenReplyCount(0);
     } else {
-      setUnseenReplyCount(countUnseen(replyIds, seenReplyIdsRef.current));
+      // Earlier replies read back are not new.
+      setUnseenReplyCount(
+        countUnseenAfterLastSeen(replyIds, seenReplyIdsRef.current),
+      );
     }
   }, [
     activeSessionId,
@@ -1727,10 +1758,12 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         return;
       }
       // Earlier than what is loaded: read it (and all after it) first.
-      void loadMessagesSince(messageId).then((target) => {
+      void loadMessagesSince(messageId).then((result) => {
         if (jump !== jumpSequenceRef.current) return;
-        if (target) scrollTo(target);
-        else showToast(t("chat.messageNotFound"));
+        if (result.status === "loaded") scrollTo(result.message);
+        else if (result.status === "not-found") showToast(t("chat.messageNotFound"));
+        else if (result.status === "failed") showToast(t("chat.messageLoadFailed"), "error");
+        // Cancelled: the chat changed or was cleared; nothing to say.
       });
     },
     [

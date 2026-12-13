@@ -250,7 +250,10 @@ impl ChatMessage {
                 }
             }
         };
-        const OLDER: &str = "(created_at < ? OR (created_at = ? AND rowid < ?))";
+        // Row values let SQLite use the (session_id, created_at) index for
+        // the range in both directions.
+        const OLDER: &str = "(created_at, rowid) < (?, ?)";
+        const FROM_CURSOR: &str = "(created_at, rowid) >= (?, ?)";
         match page {
             MessagePage::Latest { limit } | MessagePage::Before { limit, .. } => {
                 let limit = limit.max(1);
@@ -266,7 +269,7 @@ impl ChatMessage {
                 );
                 let mut query = sqlx::query_as::<_, ChatMessage>(&sql).bind(session_id);
                 if let Some((created_at, rowid)) = &cursor {
-                    query = query.bind(created_at).bind(created_at).bind(rowid);
+                    query = query.bind(created_at).bind(rowid);
                 }
                 let mut rows = query.bind(limit + 1).fetch_all(pool).await?;
                 let has_more = rows.len() as i64 > limit;
@@ -278,12 +281,11 @@ impl ChatMessage {
                 let (created_at, rowid) = cursor.expect("a since page has a cursor");
                 let sql = format!(
                     "SELECT {LIGHTWEIGHT_COLUMNS} FROM chat_messages \
-                     WHERE session_id = ? AND NOT {OLDER} \
+                     WHERE session_id = ? AND {FROM_CURSOR} \
                      ORDER BY created_at ASC, rowid ASC"
                 );
                 let rows = sqlx::query_as::<_, ChatMessage>(&sql)
                     .bind(session_id)
-                    .bind(&created_at)
                     .bind(&created_at)
                     .bind(rowid)
                     .fetch_all(pool)
@@ -292,7 +294,6 @@ impl ChatMessage {
                     "SELECT 1 FROM chat_messages WHERE session_id = ? AND {OLDER} LIMIT 1"
                 ))
                 .bind(session_id)
-                .bind(&created_at)
                 .bind(&created_at)
                 .bind(rowid)
                 .fetch_optional(pool)
@@ -606,5 +607,40 @@ mod page_tests {
                 .unwrap();
         assert!(empty.is_empty());
         assert!(!has_more);
+    }
+
+    #[tokio::test]
+    async fn page_queries_use_the_session_created_at_index_range() {
+        let (pool, session_id, ids) = session_with_messages(3).await;
+        let (created_at, rowid): (String, i64) =
+            sqlx::query_as("SELECT created_at, rowid FROM chat_messages WHERE id = ?")
+                .bind(ids[1])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        for (filter, expected) in [
+            ("(created_at, rowid) < (?, ?)", "created_at<?"),
+            ("(created_at, rowid) >= (?, ?)", "created_at>?"),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&format!(
+                "EXPLAIN QUERY PLAN SELECT id FROM chat_messages WHERE session_id = ? AND {filter}"
+            ))
+            .bind(session_id)
+            .bind(&created_at)
+            .bind(rowid)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let detail = plan
+                .iter()
+                .map(|row| row.3.clone())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            assert!(
+                detail.contains("idx_chat_messages_session_created_at")
+                    && detail.contains(expected),
+                "{filter}: {detail}"
+            );
+        }
     }
 }

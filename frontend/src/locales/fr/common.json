@@ -492,6 +492,7 @@
   "chat.loadEarlier": "Charger les messages précédents",
   "chat.loadingEarlier": "Chargement des messages précédents…",
   "chat.messageNotFound": "Ce message est introuvable.",
+  "chat.messageLoadFailed": "Impossible de charger ce message. Vérifiez la connexion et réessayez.",
   "lazyLoad.failed": "Impossible de charger cette vue. La connexion a peut-être été interrompue.",
   "lazyLoad.retry": "Réessayer",
   "lazyLoad.reload": "Recharger l’app",

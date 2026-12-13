@@ -49,6 +49,7 @@ import {
   mapSessionAgentsToMembers,
   mapSessions,
 } from '@/lib/mappers';
+import { isTransientRequestError } from '@/lib/batchedRequests';
 import {
   missingReferenceIds,
   rememberReferencedMessages,
@@ -81,7 +82,10 @@ import {
 } from '@/lib/executorApprovalEvents';
 import { useWorkspaceState } from './workspace/useWorkspaceState';
 import { useWorkspaceChatRuntime } from './workspace/useWorkspaceChatRuntime';
-import type { WorkspaceContextProps } from './workspace/workspaceContextContract';
+import type {
+  LoadMessageResult,
+  WorkspaceContextProps,
+} from './workspace/workspaceContextContract';
 import type { ChatStreamEvent } from './workspace/workspaceChatStreamTypes';
 export type { WorkspaceContextProps } from './workspace/workspaceContextContract';
 import {
@@ -1099,6 +1103,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         ) {
           return false;
         }
+        // A jump read further back meanwhile: this page is already covered.
+        if (messagesPagingRef.current[sid] !== paging) return false;
         const pageLoaded = {
           messages: mapPagedMessages(page.messages),
           hasMore: page.has_more,
@@ -1131,42 +1137,48 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [mapPagedMessages, setAllMessages, setSessionPaging]);
 
   // Jumping to a message that is not loaded: read it and everything after
-  // it. Resolves to the message once loaded, or null.
+  // it. Resolves to the message once loaded, or why not.
   const loadMessagesSince = useCallback(
-    async (messageId: string): Promise<Message | null> => {
+    async (messageId: string): Promise<LoadMessageResult> => {
       const sid = activeSessionIdRef.current;
-      if (!sid) return null;
+      if (!sid) return { status: 'cancelled' };
       const loaded = (allMessagesRef.current[sid] ?? []).find(
         (message) => message.id === messageId,
       );
-      if (loaded) return loaded;
+      if (loaded) return { status: 'loaded', message: loaded };
       const generation = pagingGenerationsRef.current.current(sid);
+      let page: Awaited<ReturnType<typeof chatMessagesApi.page>>;
       try {
-        const page = await chatMessagesApi.page(sid, { since: messageId });
-        if (
-          !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
-        ) {
-          return null;
-        }
-        const mapped = mapPagedMessages(page.messages);
-        const pageLoaded = {
-          messages: mapped,
-          hasMore: page.has_more,
-          before: page.next_before,
-        };
-        setAllMessages((prev) => {
-          const current = filterMessagesForSession(sid, prev[sid] ?? []);
-          const merged = mergeSincePage(
-            { messages: current, ...loadedPaging(sid) },
-            pageLoaded,
-          );
-          setSessionPaging(sid, { hasMore: merged.hasMore, before: merged.before });
-          return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
-        });
-        return mapped.find((message) => message.id === messageId) ?? null;
-      } catch {
-        return null;
+        page = await chatMessagesApi.page(sid, { since: messageId });
+      } catch (error) {
+        // The backend answers 400 for a message that is not in this chat.
+        return (error as { status?: number } | null)?.status === 400
+          ? { status: 'not-found' }
+          : { status: 'failed' };
       }
+      if (
+        !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+      ) {
+        return { status: 'cancelled' };
+      }
+      const mapped = mapPagedMessages(page.messages);
+      const pageLoaded = {
+        messages: mapped,
+        hasMore: page.has_more,
+        before: page.next_before,
+      };
+      setAllMessages((prev) => {
+        const current = filterMessagesForSession(sid, prev[sid] ?? []);
+        const merged = mergeSincePage(
+          { messages: current, ...loadedPaging(sid) },
+          pageLoaded,
+        );
+        setSessionPaging(sid, { hasMore: merged.hasMore, before: merged.before });
+        return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
+      });
+      const message = mapped.find((candidate) => candidate.id === messageId);
+      // Read but hidden from the list (a system notice): nothing to show.
+      return message ? { status: 'loaded', message } : { status: 'not-found' };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allMessagesRef, mapPagedMessages, setAllMessages, setSessionPaging],
@@ -1796,6 +1808,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     const sid = activeSessionId;
     void Promise.allSettled(missing.map((id) => chatMessagesApi.get(id))).then(
       (results) => {
+        results.forEach((result, index) => {
+          // A failure that may pass (offline) is tried again later; a
+          // message that is gone is not asked for again.
+          if (result.status === 'rejected' && isTransientRequestError(result.reason)) {
+            referenceFetchesRef.current.delete(missing[index]);
+          }
+        });
+        // Names and models are the open chat's: map only for it.
+        if (activeSessionIdRef.current !== sid) {
+          for (const id of missing) referenceFetchesRef.current.delete(id);
+          return;
+        }
         const found = results.flatMap((result) =>
           result.status === 'fulfilled' ? [result.value] : [],
         );
