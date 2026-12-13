@@ -434,6 +434,7 @@ fn image_bytes_match(content_type: &str, bytes: &[u8]) -> bool {
 /// Enough of a file's start to check what it is (see `image_bytes_match`).
 const WORKSPACE_IMAGE_HEAD_BYTES: u64 = 4096;
 
+#[cfg(test)]
 fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>, String> {
     read_workspace_image_bytes(root, relative, false)
 }
