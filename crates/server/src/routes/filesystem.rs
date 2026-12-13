@@ -245,36 +245,78 @@ fn read_workspace_text_file(
 
 /// The ways a reply could have written this file's path.
 fn mention_candidates(requested: &str, relative: &Path) -> Vec<String> {
+    mention_candidates_in(requested, relative, None)
+}
+
+/// The spellings under which the chat may have mentioned this file: as
+/// requested, without `./`, relative to its workspace, and as an absolute
+/// path inside that workspace.
+fn mention_candidates_in(requested: &str, relative: &Path, root: Option<&Path>) -> Vec<String> {
     let mut candidates = vec![
         requested.trim().to_string(),
         requested.trim().trim_start_matches("./").to_string(),
         relative.to_string_lossy().into_owned(),
     ];
+    if let Some(root) = root {
+        candidates.push(root.join(relative).to_string_lossy().into_owned());
+    }
     candidates.retain(|candidate| !candidate.is_empty());
     candidates.dedup();
     candidates
 }
 
+/// Characters that can continue a path, so a mention of `docs/data.md`
+/// is not a mention of `data.md` or `a.md`, and `.env.example` is not `.env`.
+fn is_path_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\' | '~')
+}
+
+/// Whether `text` names exactly `path`: every occurrence must start and end
+/// at a path boundary. A trailing `.` that ends a sentence still counts.
+fn mentions_exact_path(text: &str, path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    text.match_indices(path).any(|(start, _)| {
+        let before_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_path_char(c));
+        let mut rest = text[start + path.len()..].chars();
+        let after_ok = match rest.next() {
+            None => true,
+            Some('.') => rest.next().is_none_or(|c| !is_path_char(c) || c == '.'),
+            Some(c) => !is_path_char(c),
+        };
+        before_ok && after_ok
+    })
+}
+
 /// Only files the chat itself mentioned (in a message, its metadata, or a
-/// reported artifact) can be previewed,
-/// not every file in its workspaces.
+/// reported artifact) can be previewed, not every file in its workspaces.
+/// The database narrows the rows; each one must then name the path exactly.
 async fn file_mentioned_in_session(
     pool: &sqlx::SqlitePool,
     session_id: Uuid,
     candidates: &[String],
 ) -> Result<bool, sqlx::Error> {
     for candidate in candidates {
-        let found = sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE session_id = ?1 \
-             AND (instr(content, ?2) > 0 OR instr(CAST(meta AS TEXT), ?2) > 0)) \
-             OR EXISTS(SELECT 1 FROM chat_work_items WHERE session_id = ?1 \
-             AND instr(content, ?2) > 0)",
+        let texts = sqlx::query_scalar::<_, String>(
+            "SELECT content FROM chat_messages WHERE session_id = ?1 AND instr(content, ?2) > 0 \
+             UNION ALL \
+             SELECT CAST(meta AS TEXT) FROM chat_messages \
+              WHERE session_id = ?1 AND instr(CAST(meta AS TEXT), ?2) > 0 \
+             UNION ALL \
+             SELECT content FROM chat_work_items WHERE session_id = ?1 AND instr(content, ?2) > 0",
         )
         .bind(session_id)
         .bind(candidate)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await?;
-        if found != 0 {
+        if texts
+            .iter()
+            .any(|text| mentions_exact_path(text, candidate))
+        {
             return Ok(true);
         }
     }
@@ -299,7 +341,7 @@ pub async fn read_workspace_file(
         Ok(found) => found,
         Err(message) => return Ok(ResponseJson(ApiResponse::error(&message))),
     };
-    let candidates = mention_candidates(&query.path, &relative);
+    let candidates = mention_candidates_in(&query.path, &relative, Some(&root));
     if !file_mentioned_in_session(pool, query.session_id, &candidates)
         .await
         .map_err(|err| ApiError::BadRequest(err.to_string()))?
@@ -1081,6 +1123,43 @@ mod tests {
                 .await
                 .unwrap()
         );
+        // A longer name that merely contains the path is not a mention.
+        sqlx::query("INSERT INTO chat_messages VALUES (?1, ?2, '{}')")
+            .bind(session)
+            .bind("see docs/data.md and config/.env.example")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for unmentioned in ["a.md", "data.md", ".env", "config/.env"] {
+            assert!(
+                !file_mentioned_in_session(&pool, session, &seen(unmentioned))
+                    .await
+                    .unwrap(),
+                "{unmentioned}"
+            );
+        }
+        assert!(
+            file_mentioned_in_session(&pool, session, &seen("docs/data.md"))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn exact_path_mentions_respect_boundaries() {
+        assert!(mentions_exact_path("see `docs/a.md`.", "docs/a.md"));
+        assert!(mentions_exact_path("docs/a.md:12 has it", "docs/a.md"));
+        assert!(mentions_exact_path(r#"["docs/a.md"]"#, "docs/a.md"));
+        assert!(mentions_exact_path("(docs/a.md)", "docs/a.md"));
+        assert!(!mentions_exact_path("docs/a.md.bak", "docs/a.md"));
+        assert!(!mentions_exact_path("old/docs/a.md", "docs/a.md"));
+        assert!(!mentions_exact_path("mydocs/a.md", "docs/a.md"));
+        assert!(!mentions_exact_path(".env.local", ".env"));
+        assert!(mentions_exact_path(
+            "old/docs/a.md and docs/a.md",
+            "docs/a.md"
+        ));
+        assert!(!mentions_exact_path("anything", ""));
     }
 
     #[test]
