@@ -2383,24 +2383,28 @@ impl ChatRunner {
 
                                     let error_desc =
                                         detail.as_deref().unwrap_or("Invalid JSON output");
-                                    let retry_content = format!(
-                                        "Your previous response did not follow the message protocol.\n\
-                                     Error: {error_desc}\n\n\
-                                     Retry the same input message below and respond with ONLY a JSON array matching the protocol format.\n\n\
-                                     Previous input message:\n\
-                                     <BEGIN_INPUT_MESSAGE>\n\
-                                     {source_message_content}\n\
-                                     <END_INPUT_MESSAGE>"
-                                    );
-                                    let retry_meta = sqlx::types::Json(serde_json::json!({
-                                        "protocol_retry": {
-                                            "attempt": protocol_retry_attempt + 1,
-                                            "previous_run_id": run_id,
-                                            "error_code": format!("{:?}", code),
-                                        },
-                                        "chain_depth": chain_depth,
-                                        "mentions": [agent_name],
-                                    }));
+                                    // Every retry quotes the original input and keeps its
+                                    // mode, so a second retry neither nests the first
+                                    // retry's prompt nor loses the workflow schema.
+                                    let original = ChatMessage::find_by_id(
+                                        &runner.db.pool,
+                                        source_message_id,
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    let (retry_content, retry_meta) =
+                                        ChatRunner::protocol_retry_input(
+                                            original.as_ref(),
+                                            &source_message_content,
+                                            error_desc,
+                                            protocol_retry_attempt + 1,
+                                            run_id,
+                                            &format!("{:?}", code),
+                                            chain_depth,
+                                            &agent_name,
+                                        );
+                                    let retry_meta = sqlx::types::Json(retry_meta);
                                     let retry_message = ChatMessage {
                                         client_op_key: None,
                                         id: source_message_id,

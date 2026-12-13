@@ -2890,13 +2890,81 @@ fn parse_agent_protocol_messages_rejects_missing_send_target() {
 }
 
 #[test]
-fn parse_agent_protocol_messages_drops_an_unknown_send_intent() {
-    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"},{"type":"conclusion","content":"done"}]"#;
+fn parse_agent_protocol_messages_replaces_an_unknown_send_intent() {
+    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"},{"type":"send","to":"you","intent":"review_request","content":"done"}]"#;
     let messages = ChatRunner::parse_agent_protocol_messages(content).expect("parsed");
     assert_eq!(messages.len(), 2);
+    // To a member it becomes `request`, which still routes the handoff.
     assert_eq!(messages[0].to.as_deref(), Some("backend"));
-    assert_eq!(messages[0].intent, None);
+    assert_eq!(messages[0].intent.as_deref(), Some("request"));
     assert_eq!(messages[0].content, "hello");
+    assert_eq!(
+        crate::services::chat::parse_agent_send_mentions(&json!({
+            "protocol": { "type": "send", "to": "backend", "intent": messages[0].intent }
+        })),
+        vec!["backend".to_string()]
+    );
+    // To the user it is dropped.
+    assert_eq!(messages[1].intent, None);
+}
+
+#[test]
+fn protocol_retry_input_quotes_the_original_and_keeps_its_mode() {
+    let original = ChatMessage {
+        client_op_key: None,
+        id: Uuid::new_v4(),
+        session_id: Uuid::new_v4(),
+        sender_type: ChatSenderType::User,
+        sender_id: None,
+        sender_session_agent_id: None,
+        content: "@lead plan the release".to_string(),
+        mentions: sqlx::types::Json(vec!["lead".to_string()]),
+        meta: sqlx::types::Json(json!({ "chat_input_mode": "workflow" })),
+        created_at: chrono::Utc::now(),
+    };
+    let run_id = Uuid::new_v4();
+    // A second retry is built from the original, not from the first retry's prompt.
+    let (content, meta) = ChatRunner::protocol_retry_input(
+        Some(&original),
+        "Your previous response did not follow the message protocol. (first retry)",
+        "Protocol error: send target 'x' is not available in this chat; available targets: you.",
+        2,
+        run_id,
+        "InvalidSendTarget",
+        0,
+        "lead",
+    );
+    assert!(content.contains("<BEGIN_INPUT_MESSAGE>\n@lead plan the release\n<END_INPUT_MESSAGE>"));
+    assert!(!content.contains("(first retry)"));
+    assert!(content.contains("available targets: you"));
+    assert!(content.contains("do not repeat actions that already succeeded"));
+    assert_eq!(meta["chat_input_mode"], json!("workflow"));
+    assert_eq!(meta["protocol_retry"]["attempt"], json!(2));
+
+    let (fallback, meta) =
+        ChatRunner::protocol_retry_input(None, "plain input", "bad", 1, run_id, "InvalidJson", 0, "lead");
+    assert!(fallback.contains("plain input"));
+    assert!(meta.get("chat_input_mode").is_none());
+}
+
+#[test]
+fn an_unavailable_target_is_named_once_with_the_available_ones() {
+    let failure = crate::services::output_validation::validate_chat_protocol_context(
+        &ChatRunner::parse_agent_protocol_messages(
+            r#"[{"type":"send","to":"ghost","intent":"request","content":"hi"}]"#,
+        )
+        .expect("parsed"),
+        &["codex".to_string(), "you".to_string()],
+        false,
+    )
+    .expect_err("ghost is not in this chat");
+    let error =
+        crate::services::output_validation::chat_validation_failure_as_protocol_error(failure);
+    assert_eq!(error.code, ChatProtocolNoticeCode::InvalidSendTarget);
+    assert_eq!(error.target.as_deref(), Some("ghost"));
+    let reason = ChatRunner::protocol_notice_reason(&error);
+    assert_eq!(reason.matches("ghost").count(), 1, "{reason}");
+    assert!(reason.contains("available targets: codex, you"), "{reason}");
 }
 
 #[test]
