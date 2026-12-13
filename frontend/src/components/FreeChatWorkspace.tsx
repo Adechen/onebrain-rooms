@@ -26,6 +26,13 @@ import { countUnseen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
 import {
+  readerIsScrolling,
+  shouldShowEarlierAutomatically,
+  SHOW_EARLIER_IDLE_MS,
+  waitBeforeMovingView,
+  type ReaderScrollState,
+} from "@/lib/chatScrollPolicy";
+import {
   earlierStartId,
   renderWindowInitial,
   renderWindowStart,
@@ -129,9 +136,6 @@ import {
   RELATED_FILES_MAX_WIDTH,
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
   CHAT_TO_LATEST_THRESHOLD_PX,
-  CHAT_SHOW_EARLIER_THRESHOLD_PX,
-  CHAT_SHOW_EARLIER_IDLE_MS,
-  CHAT_USER_SCROLL_SETTLE_MS,
   RELATED_FILES_MIN_CENTER_WIDTH,
   RELATED_FILES_SEPARATOR_WIDTH,
   getVisibleSidebarMemberCount,
@@ -433,14 +437,31 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const userScrolledAtRef = useRef(0);
   const chatPointerHeldRef = useRef(false);
   const showEarlierTimerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (showEarlierTimerRef.current !== null) {
-        window.clearTimeout(showEarlierTimerRef.current);
-      }
-    },
+  const followTimerRef = useRef<number | null>(null);
+  const readerScrollState = useCallback(
+    (): ReaderScrollState => ({
+      now: Date.now(),
+      lastUserScrollAt: userScrolledAtRef.current,
+      pointerHeld: chatPointerHeldRef.current,
+    }),
     [],
   );
+  const clearScrollTimers = useCallback(() => {
+    if (showEarlierTimerRef.current !== null) {
+      window.clearTimeout(showEarlierTimerRef.current);
+      showEarlierTimerRef.current = null;
+    }
+    if (followTimerRef.current !== null) {
+      window.clearTimeout(followTimerRef.current);
+      followTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => clearScrollTimers, [clearScrollTimers]);
+  // Another chat or view: pending moves and the last chat's scrolling end.
+  useEffect(() => {
+    clearScrollTimers();
+    userScrolledAtRef.current = 0;
+  }, [renderWindowKey, clearScrollTimers]);
   const showEarlierMessages = useCallback(() => {
     if (renderAnchorRef.current) return;
     const startId = earlierStartId(displayedMessageIds, renderStartIndex);
@@ -455,6 +476,28 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   }, [displayedMessageIds, renderStartIndex, renderWindowKey]);
   const showEarlierMessagesRef = useRef(showEarlierMessages);
   showEarlierMessagesRef.current = showEarlierMessages;
+  // Near the top of what is rendered, earlier messages join once the scroll
+  // comes to rest (checked again when a held scrollbar is let go).
+  const scheduleShowEarlierCheck = useCallback(() => {
+    if (showEarlierTimerRef.current !== null) {
+      window.clearTimeout(showEarlierTimerRef.current);
+    }
+    showEarlierTimerRef.current = window.setTimeout(() => {
+      showEarlierTimerRef.current = null;
+      const element = chatMessagesScrollRef.current;
+      if (
+        element &&
+        shouldShowEarlierAutomatically({
+          ...readerScrollState(),
+          scrollTop: element.scrollTop,
+          viewHeight: element.clientHeight,
+          jumpUntil: messageJumpUntilRef.current,
+        })
+      ) {
+        showEarlierMessagesRef.current();
+      }
+    }, SHOW_EARLIER_IDLE_MS);
+  }, [readerScrollState]);
   useLayoutEffect(() => {
     const anchor = renderAnchorRef.current;
     if (!anchor) return;
@@ -1067,6 +1110,28 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     );
   }, []);
 
+  // Follows the latest message (when following), but never moves the view
+  // while the reader is scrolling: it waits until they stop, then catches up.
+  // Shared by new messages and by content growing (ResizeObserver).
+  const followLatest = useCallback(() => {
+    if (followTimerRef.current !== null) {
+      window.clearTimeout(followTimerRef.current);
+      followTimerRef.current = null;
+    }
+    const wait = waitBeforeMovingView(readerScrollState());
+    if (wait > 0) {
+      followTimerRef.current = window.setTimeout(() => {
+        followTimerRef.current = null;
+        followLatestRef.current();
+      }, wait);
+      return;
+    }
+    if (chatAutoFollowRef.current) scrollChatToBottom();
+    updateAwayFromBottom();
+  }, [readerScrollState, scrollChatToBottom, updateAwayFromBottom]);
+  const followLatestRef = useRef(followLatest);
+  followLatestRef.current = followLatest;
+
   const handleChatScroll = useCallback(() => {
     const atBottom = isChatScrolledToBottom();
     if (jumpingToLatestRef.current && !atBottom) {
@@ -1081,36 +1146,21 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     // the bottom and the event) must not, or the next reply stays below.
     if (atBottom) {
       chatAutoFollowRef.current = true;
-    } else if (
-      chatPointerHeldRef.current ||
-      Date.now() - userScrolledAtRef.current < CHAT_USER_SCROLL_SETTLE_MS
-    ) {
+    } else if (readerIsScrolling(readerScrollState())) {
       chatAutoFollowRef.current = false;
     }
     if (atBottom) markRepliesSeen();
     updateAwayFromBottom();
-    // Within a screen of the top of what is rendered: add the earlier
-    // messages once the scroll comes to rest. Moving the content during a
-    // momentum scroll left WebKit painting blank areas.
-    if (showEarlierTimerRef.current !== null) {
-      window.clearTimeout(showEarlierTimerRef.current);
-    }
-    showEarlierTimerRef.current = window.setTimeout(() => {
-      showEarlierTimerRef.current = null;
-      const element = chatMessagesScrollRef.current;
-      if (
-        element &&
-        element.scrollTop <
-          Math.max(CHAT_SHOW_EARLIER_THRESHOLD_PX, element.clientHeight) &&
-        Date.now() > messageJumpUntilRef.current &&
-        Date.now() - userScrolledAtRef.current >= CHAT_SHOW_EARLIER_IDLE_MS &&
-        // Only after the reader scrolled: never while a chat lays out.
-        Date.now() - userScrolledAtRef.current < 2000
-      ) {
-        showEarlierMessagesRef.current();
-      }
-    }, CHAT_SHOW_EARLIER_IDLE_MS);
-  }, [isChatScrolledToBottom, markRepliesSeen, updateAwayFromBottom]);
+    scheduleShowEarlierCheck();
+  }, [
+    isChatScrolledToBottom,
+    markRepliesSeen,
+    readerScrollState,
+    scheduleShowEarlierCheck,
+    updateAwayFromBottom,
+  ]);
+  const scheduleShowEarlierRef = useRef(scheduleShowEarlierCheck);
+  scheduleShowEarlierRef.current = scheduleShowEarlierCheck;
   const handleChatScrollRef = useRef(handleChatScroll);
   handleChatScrollRef.current = handleChatScroll;
 
@@ -1208,6 +1258,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       if (!chatPointerHeldRef.current) return;
       chatPointerHeldRef.current = false;
       userScrolledAtRef.current = Date.now();
+      // What waited for the drag to end runs now (after the settle time).
+      followLatestRef.current();
+      scheduleShowEarlierRef.current();
     };
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
@@ -1252,13 +1305,21 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     }
 
     if (chatAutoFollowRef.current) {
-      scrollChatToBottom();
+      // Before paint when the reader is idle; while they scroll, once done.
+      if (readerIsScrolling(readerScrollState())) followLatestRef.current();
+      else scrollChatToBottom();
       for (const id of replyIds) seenReplyIdsRef.current.add(id);
       setUnseenReplyCount(0);
     } else {
       setUnseenReplyCount(countUnseen(replyIds, seenReplyIdsRef.current));
     }
-  }, [activeSessionId, messages, replyIds, scrollChatToBottom]);
+  }, [
+    activeSessionId,
+    messages,
+    replyIds,
+    readerScrollState,
+    scrollChatToBottom,
+  ]);
 
   // A live reply grows word by word without changing the message list, so
   // follow its height too while the reader is at the bottom.
@@ -1266,33 +1327,16 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     const content = chatContentRef.current;
     if (!content || typeof ResizeObserver === "undefined") return;
     // While the reader is scrolling, following waits until they stop.
-    let followTimer: number | null = null;
-    const follow = () => {
-      followTimer = null;
-      const sinceUserScroll = Date.now() - userScrolledAtRef.current;
-      if (sinceUserScroll < CHAT_USER_SCROLL_SETTLE_MS) {
-        followTimer = window.setTimeout(
-          follow,
-          CHAT_USER_SCROLL_SETTLE_MS - sinceUserScroll,
-        );
-        return;
-      }
-      if (chatAutoFollowRef.current) scrollChatToBottom();
-      updateAwayFromBottom();
-    };
     const observer = new ResizeObserver(() => {
-      if (followTimer === null) follow();
+      if (followTimerRef.current === null) followLatestRef.current();
     });
     observer.observe(content);
     // The view itself resizing (the window laid out after start, the
     // composer growing) must keep the latest message in view too.
     const view = chatMessagesScrollRef.current;
     if (view) observer.observe(view);
-    return () => {
-      observer.disconnect();
-      if (followTimer !== null) window.clearTimeout(followTimer);
-    };
-  }, [activeSessionId, scrollChatToBottom, updateAwayFromBottom]);
+    return () => observer.disconnect();
+  }, [activeSessionId]);
 
   useEffect(
     () => () => {
