@@ -7,7 +7,6 @@
 export const USER_SCROLL_SETTLE_MS = 200;
 /** Earlier messages are added this long after the scroll comes to rest. */
 export const SHOW_EARLIER_IDLE_MS = 150;
-/** ...and only this soon after the reader scrolled, never while a chat lays out. */
 export const SHOW_EARLIER_RECENT_MS = 2000;
 /** Closer to the top than this (or one screen, if larger) adds earlier messages. */
 export const SHOW_EARLIER_THRESHOLD_PX = 200;
@@ -37,19 +36,41 @@ export function waitBeforeMovingView(
   return Math.max(0, settleMs - (state.now - state.lastUserScrollAt));
 }
 
-/** Whether earlier messages should be added without the reader asking. */
-export function shouldShowEarlierAutomatically(
+export type ShowEarlierCheck = "show" | "no" | { retryInMs: number };
+
+/**
+ * Whether earlier messages should be added without the reader asking: near
+ * the top, after the reader scrolled this view, once the scroll has rested.
+ * While not yet rested (or the scrollbar is held), check again later.
+ */
+export function checkShowEarlier(
   state: ReaderScrollState & {
     scrollTop: number;
     viewHeight: number;
     /** A jump to a message scrolls until this time. */
     jumpUntil: number;
   },
-): boolean {
-  if (state.pointerHeld || state.now <= state.jumpUntil) return false;
-  const sinceScroll = state.now - state.lastUserScrollAt;
-  if (sinceScroll < SHOW_EARLIER_IDLE_MS || sinceScroll >= SHOW_EARLIER_RECENT_MS) {
-    return false;
+): ShowEarlierCheck {
+  // No scroll by the reader in this view: a chat opening or laying out.
+  if (state.lastUserScrollAt === 0) return "no";
+  if (state.now <= state.jumpUntil) return "no";
+  if (state.scrollTop >= Math.max(SHOW_EARLIER_THRESHOLD_PX, state.viewHeight)) {
+    return "no";
   }
-  return state.scrollTop < Math.max(SHOW_EARLIER_THRESHOLD_PX, state.viewHeight);
+  if (state.pointerHeld) return { retryInMs: SHOW_EARLIER_IDLE_MS };
+  const sinceScroll = state.now - state.lastUserScrollAt;
+  if (sinceScroll < SHOW_EARLIER_IDLE_MS) {
+    return { retryInMs: SHOW_EARLIER_IDLE_MS - sinceScroll };
+  }
+  return "show";
+}
+
+/**
+ * The reader's last scroll time once the pointer is let go: a drag that
+ * scrolled the view ends now; a plain click scrolled nothing.
+ */
+export function lastUserScrollAfterRelease(
+  state: { now: number; lastUserScrollAt: number; scrolledWhileHeld: boolean },
+): number {
+  return state.scrolledWhileHeld ? state.now : state.lastUserScrollAt;
 }

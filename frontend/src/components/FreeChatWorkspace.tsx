@@ -27,7 +27,8 @@ import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
 import {
   readerIsScrolling,
-  shouldShowEarlierAutomatically,
+  checkShowEarlier,
+  lastUserScrollAfterRelease,
   SHOW_EARLIER_IDLE_MS,
   waitBeforeMovingView,
   type ReaderScrollState,
@@ -427,7 +428,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // Showing earlier messages keeps the first visible message where it was.
   // The rows are added above, so the reader stays put when the view moves
   // down by exactly the height they added.
-  const renderAnchorRef = useRef<{ scrollHeight: number } | null>(null);
+  const renderAnchorRef = useRef<{ key: string; scrollHeight: number } | null>(
+    null,
+  );
   // While a jump scrolls to a message, reaching the top must not add rows:
   // moving the content would leave the smooth scroll at the wrong place.
   const messageJumpUntilRef = useRef(0);
@@ -436,6 +439,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // showing a blank area until the next scroll.
   const userScrolledAtRef = useRef(0);
   const chatPointerHeldRef = useRef(false);
+  /** The view scrolled while the pointer was held (a drag, not a click). */
+  const pointerScrolledRef = useRef(false);
   const showEarlierTimerRef = useRef<number | null>(null);
   const followTimerRef = useRef<number | null>(null);
   const readerScrollState = useCallback(
@@ -467,7 +472,12 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     const startId = earlierStartId(displayedMessageIds, renderStartIndex);
     if (!startId) return;
     const view = chatMessagesScrollRef.current;
-    if (view) renderAnchorRef.current = { scrollHeight: view.scrollHeight };
+    if (view) {
+      renderAnchorRef.current = {
+        key: renderWindowKey,
+        scrollHeight: view.scrollHeight,
+      };
+    }
     // The reader is reading back: the taller content must not pull the view
     // to the bottom (a short window may still count as at the bottom).
     chatAutoFollowRef.current = false;
@@ -477,32 +487,35 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const showEarlierMessagesRef = useRef(showEarlierMessages);
   showEarlierMessagesRef.current = showEarlierMessages;
   // Near the top of what is rendered, earlier messages join once the scroll
-  // comes to rest (checked again when a held scrollbar is let go).
+  // comes to rest; while it has not (or the scrollbar is held), check again.
   const scheduleShowEarlierCheck = useCallback(() => {
-    if (showEarlierTimerRef.current !== null) {
-      window.clearTimeout(showEarlierTimerRef.current);
-    }
-    showEarlierTimerRef.current = window.setTimeout(() => {
-      showEarlierTimerRef.current = null;
-      const element = chatMessagesScrollRef.current;
-      if (
-        element &&
-        shouldShowEarlierAutomatically({
+    const run = (delay: number) => {
+      if (showEarlierTimerRef.current !== null) {
+        window.clearTimeout(showEarlierTimerRef.current);
+      }
+      showEarlierTimerRef.current = window.setTimeout(() => {
+        showEarlierTimerRef.current = null;
+        const element = chatMessagesScrollRef.current;
+        if (!element) return;
+        const result = checkShowEarlier({
           ...readerScrollState(),
           scrollTop: element.scrollTop,
           viewHeight: element.clientHeight,
           jumpUntil: messageJumpUntilRef.current,
-        })
-      ) {
-        showEarlierMessagesRef.current();
-      }
-    }, SHOW_EARLIER_IDLE_MS);
+        });
+        if (result === "show") showEarlierMessagesRef.current();
+        else if (result !== "no") run(result.retryInMs);
+      }, delay);
+    };
+    run(SHOW_EARLIER_IDLE_MS);
   }, [readerScrollState]);
   useLayoutEffect(() => {
     const anchor = renderAnchorRef.current;
     if (!anchor) return;
     renderAnchorRef.current = null;
     const view = chatMessagesScrollRef.current;
+    // Only in the view it was taken in: another chat has its own position.
+    if (anchor.key !== renderWindowKey) return;
     const added = view ? view.scrollHeight - anchor.scrollHeight : 0;
     if (view && added > 0) view.scrollTop += added;
     // Runs on every new pin or view as well, so an anchor never lingers and
@@ -1133,6 +1146,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   followLatestRef.current = followLatest;
 
   const handleChatScroll = useCallback(() => {
+    if (chatPointerHeldRef.current) pointerScrolledRef.current = true;
     const atBottom = isChatScrolledToBottom();
     if (jumpingToLatestRef.current && !atBottom) {
       // Our own smooth scroll on its way down: keep following, and leave
@@ -1205,11 +1219,11 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     roundReturnRef.current = null;
     if (saved?.follow) {
       chatAutoFollowRef.current = true;
-      chatEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+      scrollChatToBottom();
     } else if (element && saved) {
       element.scrollTop = saved.scrollTop;
     }
-  }, [focusedRoundId]);
+  }, [focusedRoundId, scrollChatToBottom]);
   // Escape leaves the round view, unless the reader is typing.
   useEffect(() => {
     if (!focusedRoundId) return;
@@ -1249,18 +1263,27 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   }, []);
   // Dragging the scrollbar sends no wheel events; it counts as the reader
   // scrolling for as long as the pointer is held.
+  // A plain click does not count: only a drag that scrolled the view.
   const handleChatPointerDown = useCallback(() => {
     chatPointerHeldRef.current = true;
-    stopJumpToLatest();
-  }, [stopJumpToLatest]);
+    pointerScrolledRef.current = false;
+    jumpingToLatestRef.current = false;
+  }, []);
   useEffect(() => {
     const release = () => {
       if (!chatPointerHeldRef.current) return;
       chatPointerHeldRef.current = false;
-      userScrolledAtRef.current = Date.now();
-      // What waited for the drag to end runs now (after the settle time).
+      const scrolled = pointerScrolledRef.current;
+      pointerScrolledRef.current = false;
+      userScrolledAtRef.current = lastUserScrollAfterRelease({
+        now: Date.now(),
+        lastUserScrollAt: userScrolledAtRef.current,
+        scrolledWhileHeld: scrolled,
+      });
+      // Following that waited for the drag catches up (after the settle
+      // time); earlier messages are checked only after an actual drag.
       followLatestRef.current();
-      scheduleShowEarlierRef.current();
+      if (scrolled) scheduleShowEarlierRef.current();
     };
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
@@ -1270,6 +1293,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     };
   }, []);
 
+  // Touching only stops a jump; moving the finger counts as scrolling.
+  const stopJumpToLatestOnly = useCallback(() => {
+    jumpingToLatestRef.current = false;
+  }, []);
   const markUserScrolling = useCallback(() => {
     userScrolledAtRef.current = Date.now();
   }, []);
@@ -2182,7 +2209,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             className="paper-chat-messages h-full pr-1"
             onScroll={handleChatScroll}
             onWheel={handleChatWheel}
-            onTouchStart={stopJumpToLatest}
+            onTouchStart={stopJumpToLatestOnly}
             onTouchMove={markUserScrolling}
             onPointerDown={handleChatPointerDown}
             onKeyDown={stopJumpToLatest}
