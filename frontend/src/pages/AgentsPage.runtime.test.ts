@@ -27,6 +27,12 @@ const kiroCliSchema = JSON.parse(
     'utf8',
   ),
 ) as { properties?: Record<string, { properties?: Record<string, unknown> }> };
+const ompSchema = JSON.parse(
+  readFileSync(
+    new URL('../../../shared/schemas/omp.json', import.meta.url),
+    'utf8',
+  ),
+) as { properties?: Record<string, { properties?: Record<string, unknown> }> };
 
 assert.match(source, /useEffect\(\(\) => \{[\s\S]*?agentRuntimeApi[\s\S]*?\.getDiagnostics\(runner\.runner_type, \{ workspacePath \}\)[\s\S]*?\}, \[refreshRevision, runner\.runner_type, runner\.run_mode, workspacePath\]\);/u);
 assert.doesNotMatch(source, /diagnosticsRefreshKey|refreshKey/iu);
@@ -170,6 +176,22 @@ assert.deepEqual(Object.keys(kiroCliSchema.properties ?? {}).sort(), [
   'base_command_override',
   'env',
   'model',
+]);
+assert.match(
+  source,
+  /import ompSchema from "..\/..\/..\/shared\/schemas\/omp\.json";/u,
+);
+assert.match(source, /OMP: ompSchema,/u);
+assert.match(source, /OMP: \{ title: "Oh My Pi", text: "OMP" \},/u);
+assert.match(sharedBrandSource, /OMP: \{ title: "Oh My Pi", text: "OMP" \},/u);
+assert.deepEqual(Object.keys(ompSchema.properties ?? {}).sort(), [
+  'acp',
+  'additional_params',
+  'append_prompt',
+  'base_command_override',
+  'env',
+  'model',
+  'thinking_effort',
 ]);
 // Capability limits (auth method selection, additional directories, session
 // resume) must be consumed from the backend ACP probe through the shared

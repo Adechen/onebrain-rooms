@@ -62,6 +62,7 @@ const guidedRunners: BaseCodingAgent[] = [
   "HERMES",
   "KIMI_CODE",
   "KIRO_CLI",
+  "OMP",
   "OPENCODE",
   "PI",
   "QODER_CLI",

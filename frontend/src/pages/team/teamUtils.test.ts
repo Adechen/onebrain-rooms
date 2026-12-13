@@ -113,6 +113,8 @@ assert.deepEqual(
 assert.equal(normalizeRunnerType("PI"), "PI");
 assert.equal(normalizeRunnerType("pi"), "PI");
 assert.equal(normalizeRunnerType("Pi"), "PI");
+assert.equal(normalizeRunnerType("OMP"), "OMP");
+assert.equal(normalizeRunnerType("omp"), "OMP");
 
 // --- Kiro CLI runner registration -----------------------------------------
 
@@ -168,6 +170,7 @@ const acpRunners = [
   "KIRO_CLI",
   "QODER_CLI",
   "PI",
+  "OMP",
 ];
 const nonAcpRunners = [
   "CLAUDE_CODE",

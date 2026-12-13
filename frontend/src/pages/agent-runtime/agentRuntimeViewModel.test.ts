@@ -250,6 +250,10 @@ check(
   getRunnerLabel("ANTIGRAVITY") === "Antigravity",
 );
 check(
+  "getRunnerLabel renders OMP",
+  getRunnerLabel("OMP") === "OMP",
+);
+check(
   "getRunnerLabel renders Hermes",
   getRunnerLabel("HERMES") === "Hermes",
 );

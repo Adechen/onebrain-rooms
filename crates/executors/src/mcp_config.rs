@@ -702,7 +702,8 @@ impl CodingAgent {
             | CodingAgent::Hermes(_)
             | CodingAgent::KiroCli(_)
             | CodingAgent::DeepseekHarness(_)
-            | CodingAgent::Antigravity(_) => Passthrough,
+            | CodingAgent::Antigravity(_)
+            | CodingAgent::Omp(_) => Passthrough,
             #[cfg(feature = "qa-mode")]
             CodingAgent::QaMock(_) | CodingAgent::AcpQa(_) => Passthrough,
         };
