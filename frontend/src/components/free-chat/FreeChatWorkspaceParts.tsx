@@ -182,6 +182,8 @@ export const CHAT_TO_LATEST_THRESHOLD_PX = 150;
 export const CHAT_SHOW_EARLIER_THRESHOLD_PX = 200;
 /** Earlier messages are added this long after the scroll comes to rest. */
 export const CHAT_SHOW_EARLIER_IDLE_MS = 150;
+/** Following the latest message waits this long after the reader scrolls. */
+export const CHAT_USER_SCROLL_SETTLE_MS = 200;
 export const RELATED_FILES_MIN_CENTER_WIDTH = 540;
 export const RELATED_FILES_SEPARATOR_WIDTH = 6;
 export const SIDEBAR_MEMBER_AVATAR_WIDTH = 28;

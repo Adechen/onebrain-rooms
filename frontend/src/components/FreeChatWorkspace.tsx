@@ -131,6 +131,7 @@ import {
   CHAT_TO_LATEST_THRESHOLD_PX,
   CHAT_SHOW_EARLIER_THRESHOLD_PX,
   CHAT_SHOW_EARLIER_IDLE_MS,
+  CHAT_USER_SCROLL_SETTLE_MS,
   RELATED_FILES_MIN_CENTER_WIDTH,
   RELATED_FILES_SEPARATOR_WIDTH,
   getVisibleSidebarMemberCount,
@@ -426,6 +427,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // While a jump scrolls to a message, reaching the top must not add rows:
   // moving the content would leave the smooth scroll at the wrong place.
   const messageJumpUntilRef = useRef(0);
+  // When the reader last moved the view themselves (wheel and momentum
+  // events, touch). Moving it from code while they scroll leaves WebKit
+  // showing a blank area until the next scroll.
+  const userScrolledAtRef = useRef(0);
   const showEarlierTimerRef = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -1086,7 +1091,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         element &&
         element.scrollTop <
           Math.max(CHAT_SHOW_EARLIER_THRESHOLD_PX, element.clientHeight) &&
-        Date.now() > messageJumpUntilRef.current
+        Date.now() > messageJumpUntilRef.current &&
+        Date.now() - userScrolledAtRef.current >= CHAT_SHOW_EARLIER_IDLE_MS
       ) {
         showEarlierMessagesRef.current();
       }
@@ -1178,8 +1184,12 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     jumpingToLatestRef.current = false;
   }, []);
 
+  const markUserScrolling = useCallback(() => {
+    userScrolledAtRef.current = Date.now();
+  }, []);
   const handleChatWheel = useCallback(
     (event: React.WheelEvent<HTMLDivElement>) => {
+      userScrolledAtRef.current = Date.now();
       if (event.deltaY < 0) {
         jumpingToLatestRef.current = false;
         chatAutoFollowRef.current = false;
@@ -1222,16 +1232,33 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   useEffect(() => {
     const content = chatContentRef.current;
     if (!content || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    // While the reader is scrolling, following waits until they stop.
+    let followTimer: number | null = null;
+    const follow = () => {
+      followTimer = null;
+      const sinceUserScroll = Date.now() - userScrolledAtRef.current;
+      if (sinceUserScroll < CHAT_USER_SCROLL_SETTLE_MS) {
+        followTimer = window.setTimeout(
+          follow,
+          CHAT_USER_SCROLL_SETTLE_MS - sinceUserScroll,
+        );
+        return;
+      }
       if (chatAutoFollowRef.current) scrollChatToBottom();
       updateAwayFromBottom();
+    };
+    const observer = new ResizeObserver(() => {
+      if (followTimer === null) follow();
     });
     observer.observe(content);
     // The view itself resizing (the window laid out after start, the
     // composer growing) must keep the latest message in view too.
     const view = chatMessagesScrollRef.current;
     if (view) observer.observe(view);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (followTimer !== null) window.clearTimeout(followTimer);
+    };
   }, [activeSessionId, scrollChatToBottom, updateAwayFromBottom]);
 
   useEffect(
@@ -2079,6 +2106,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             onScroll={handleChatScroll}
             onWheel={handleChatWheel}
             onTouchStart={stopJumpToLatest}
+            onTouchMove={markUserScrolling}
             onPointerDown={stopJumpToLatest}
             onKeyDown={stopJumpToLatest}
           >
