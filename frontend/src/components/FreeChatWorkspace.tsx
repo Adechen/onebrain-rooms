@@ -1707,7 +1707,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
 
   const displayMentionForUserMessage = (message: Message) => {
     if (extractMentionHandles(message.text).length > 0) return null;
-    const routedMention = message.mentions?.[0];
+    // Show who it really went to: an unmentioned message is routed
+    // automatically, often to whoever spoke last rather than the lead.
+    const routedMention = message.mentions?.[0] ?? message.routedTo?.[0];
     if (routedMention) {
       const normalized = normalizeMentionHandle(routedMention);
       return (

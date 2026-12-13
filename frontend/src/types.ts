@@ -104,6 +104,8 @@ export interface Message {
   requestedModel?: string;
   clientMessageId?: string;
   mentions?: string[];
+  /** Members a message was actually delivered to, including automatic routing. */
+  routedTo?: string[];
   quotedMessage?: QuotedMessageReference;
   referenceMessageId?: string;
   attachments?: ChatAttachment[];

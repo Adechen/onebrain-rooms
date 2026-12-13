@@ -204,6 +204,13 @@ const clientMessageIdFromMeta = (
   return typeof clientMessageId === 'string' ? clientMessageId : undefined;
 };
 
+/** Who the message went to, from the per-member delivery statuses. */
+export const routedToFromMeta = (meta: JsonValue | undefined): string[] | undefined => {
+  const statuses = jsonObject(jsonObject(meta)?.mention_statuses);
+  const names = statuses ? Object.keys(statuses).filter((name) => name.trim()) : [];
+  return names.length > 0 ? names : undefined;
+};
+
 const nonEmptyString = (value: JsonValue | undefined): string | undefined =>
   typeof value === 'string' && value.trim() ? value : undefined;
 
@@ -390,6 +397,7 @@ export const mapMessage = (
     requestedModel,
     clientMessageId: clientMessageIdFromMeta(backend.meta),
     mentions: backend.mentions,
+    routedTo: routedToFromMeta(backend.meta),
     referenceMessageId: referenceMessageIdFromMeta(backend.meta),
     attachments: attachmentsFromMeta(backend.meta),
     isAgent: backend.sender_type === 'agent' || undefined,
