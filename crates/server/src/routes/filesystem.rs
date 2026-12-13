@@ -244,6 +244,7 @@ fn read_workspace_text_file(
 }
 
 /// The ways a reply could have written this file's path.
+#[cfg(test)]
 fn mention_candidates(requested: &str, relative: &Path) -> Vec<String> {
     mention_candidates_in(requested, relative, None)
 }
@@ -438,14 +439,14 @@ fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>
         return Err("Path is not a file".to_string());
     }
     if metadata.len() > WORKSPACE_IMAGE_PREVIEW_BYTES {
-        return Err("The image is too large to preview".to_string());
+        return Err("The file is too large to preview".to_string());
     }
     let mut bytes = Vec::new();
     file.take(WORKSPACE_IMAGE_PREVIEW_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
     if bytes.len() as u64 > WORKSPACE_IMAGE_PREVIEW_BYTES {
-        return Err("The image is too large to preview".to_string());
+        return Err("The file is too large to preview".to_string());
     }
     Ok(bytes)
 }
@@ -459,7 +460,10 @@ pub async fn read_workspace_image(
     use axum::{http::StatusCode, response::IntoResponse};
     let refuse = |status: StatusCode, message: String| (status, message).into_response();
     let Some(content_type) = workspace_image_type(Path::new(&query.path)) else {
-        return Ok(refuse(StatusCode::BAD_REQUEST, "Not an image".to_string()));
+        return Ok(refuse(
+            StatusCode::BAD_REQUEST,
+            "Not an image or PDF".to_string(),
+        ));
     };
     let (root, relative) = match authorize_workspace_file(&deployment.db().pool, &query).await? {
         Ok(found) => found,
@@ -480,7 +484,7 @@ pub async fn read_workspace_image(
     if !image_bytes_match(content_type, &bytes) {
         return Ok(refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "The file is not the image its name says".to_string(),
+            "The file content does not match its extension".to_string(),
         ));
     }
     pdf_or_image_response(content_type, &name, bytes)

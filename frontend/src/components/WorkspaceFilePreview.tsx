@@ -76,7 +76,24 @@ export function WorkspaceFilePreview({
     let cancelled = false;
     setFile(null);
     setError(null);
-    if (isPreviewImagePath(path) || isPreviewPdfPath(path)) return;
+    if (isPreviewImagePath(path)) return;
+    if (isPreviewPdfPath(path)) {
+      // A frame cannot report a failed load, and would show the server's
+      // plain-text refusal on a white page; ask first and show it here.
+      const url = filesystemApi.workspaceImageUrl(sessionId, path, workspacePath);
+      fetch(url, { method: "HEAD" })
+        .then(async (res) => {
+          if (res.ok || cancelled) return;
+          const message = await fetch(url).then((r) => r.text()).catch(() => "");
+          if (!cancelled) setError(message || `HTTP ${res.status}`);
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     filesystemApi
       .readWorkspaceFile(sessionId, path, workspacePath)
       .then((result) => {
@@ -103,23 +120,29 @@ export function WorkspaceFilePreview({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [onClose]);
 
-  const download = () => {
-    if (rawUrl) {
-      const link = document.createElement("a");
-      link.href = rawUrl;
-      link.download = fileName(path);
-      link.click();
-      return;
-    }
-    if (!file) return;
-    const url = URL.createObjectURL(
-      new Blob([file.content], { type: "text/plain;charset=utf-8" }),
-    );
+  const saveBlob = (blob: Blob) => {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
     link.download = fileName(path);
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const download = () => {
+    if (rawUrl) {
+      // Through a blob: a link straight to an inline response may open it
+      // in place of the app in the desktop web view instead of saving it.
+      fetch(rawUrl)
+        .then(async (res) => {
+          if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+          saveBlob(await res.blob());
+        })
+        .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      return;
+    }
+    if (!file) return;
+    saveBlob(new Blob([file.content], { type: "text/plain;charset=utf-8" }));
   };
 
   const iconButton =

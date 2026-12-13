@@ -179,11 +179,12 @@ assert.ok(
     approvalTraySource.includes(
       'const right = Math.max(8, window.innerWidth - rect.right);',
     ) &&
-    approvalTraySource.includes('window.innerHeight - rect.bottom < 96') &&
+    approvalTraySource.includes('const menuHeight = menuItemCount * 28 + 20;') &&
+    approvalTraySource.includes('window.innerHeight - rect.bottom < menuHeight + 8') &&
     approvalTraySource.includes('const minWidth = rect.width + 8;') &&
     approvalTraySource.includes('minWidth: allowMenuPosition.minWidth') &&
-    approvalTraySource.includes('whitespace-nowrap rounded-md') &&
-    approvalTraySource.includes('pl-1 pr-2.5 text-left'),
+    approvalTraySource.includes('items-center rounded-md bg-transparent px-2.5 text-left') &&
+    approvalTraySource.includes('<span className="min-w-0 truncate">'),
   'allow menu stays compact, anchors to the button\'s right edge and opens upward near the bottom',
 );
 

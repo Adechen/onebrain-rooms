@@ -50,6 +50,7 @@ const ApprovalRequestRow: React.FC<{
   const { allowOnce, moreAllow, otherOptions } = partitionApprovalOptions(
     visibleApprovalOptions(request.options, isLocalDesktopOrigin()),
   );
+  const menuItemCount = moreAllow.length;
   const command = approvalCommand(request);
   const displayedAction = command ?? request.tool_name;
   const risk = request.risk?.dangerous ? request.risk : null;
@@ -92,8 +93,10 @@ const ApprovalRequestRow: React.FC<{
       const gap = 4;
       const right = Math.max(8, window.innerWidth - rect.right);
       const minWidth = rect.width + 8;
+      // Rows are h-7 (28px); p-1, the border and the gap add about 20px.
+      const menuHeight = menuItemCount * 28 + 20;
       setAllowMenuPosition(
-        window.innerHeight - rect.bottom < 96
+        window.innerHeight - rect.bottom < menuHeight + 8
           ? { right, bottom: window.innerHeight - rect.top + gap, minWidth }
           : { right, top: rect.bottom + gap, minWidth },
       );
@@ -105,7 +108,7 @@ const ApprovalRequestRow: React.FC<{
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [allowMenuOpen]);
+  }, [allowMenuOpen, menuItemCount]);
 
   useEffect(() => {
     if (disabled) setAllowMenuOpen(false);
@@ -200,7 +203,7 @@ const ApprovalRequestRow: React.FC<{
                           minWidth: allowMenuPosition.minWidth,
                           maxWidth: 'calc(100vw - 16px)',
                         }}
-                        className="fixed z-[100] rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-1"
+                        className="fixed z-[100] rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-1 shadow-md"
                       >
                         {moreAllow.map((option) => (
                           <button
@@ -209,9 +212,11 @@ const ApprovalRequestRow: React.FC<{
                             role="menuitem"
                             disabled={disabled}
                             onClick={() => resolveOption(option.option_id)}
-                            className="flex h-7 w-full items-center whitespace-nowrap rounded-md bg-transparent pl-1 pr-2.5 text-left text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-focus)] disabled:opacity-50"
+                            className="flex h-7 w-full items-center rounded-md bg-transparent px-2.5 text-left text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-focus)] disabled:opacity-50"
                           >
-                            {approvalOptionLabel(option, translate)}
+                            <span className="min-w-0 truncate">
+                              {approvalOptionLabel(option, translate)}
+                            </span>
                           </button>
                         ))}
                       </div>,
