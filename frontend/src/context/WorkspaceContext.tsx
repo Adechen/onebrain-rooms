@@ -1165,6 +1165,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       try {
         page = await chatMessagesApi.page(sid, { since: messageId });
       } catch (error) {
+        // A clear or a chat switch during the request makes its failure moot.
+        if (
+          !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+        ) {
+          return { status: 'cancelled' };
+        }
         // The backend answers 400 for a message that is not in this chat.
         return (error as { status?: number } | null)?.status === 400
           ? { status: 'not-found' }
