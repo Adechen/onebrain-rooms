@@ -237,7 +237,7 @@ check(
     source.includes(
       "normalizeMentionHandle(selectedSidebarMember.name)",
     ) &&
-    source.includes("{displayedMessages.map((msg) => (") &&
+    source.includes("{renderedMessages.map((msg) => (") &&
     source.includes("key={msg.id}") &&
     !source.includes("key={msg.clientMessageId ?? msg.id}") &&
     source.includes(
@@ -376,7 +376,8 @@ check(
     markdownSource.includes("@[\\p{L}\\p{N}_-]+(?=\\s|$)") &&
     markdownSource.includes("ReactMarkdown") &&
     markdownSource.includes("remarkGfm") &&
-    markdownSource.includes("remarkPlugins={[remarkGfm]}") &&
+    markdownSource.includes("const REMARK_PLUGINS = [remarkGfm];") &&
+    markdownSource.includes("remarkPlugins={REMARK_PLUGINS}") &&
     markdownSource.includes("data-agent-mention") &&
     markdownSource.includes("parts.markdown") &&
     markdownSource.includes(
@@ -501,7 +502,8 @@ check(
     source.includes("msg.agentSourceMessage.summary") &&
     source.includes('className="truncate"') &&
     source.includes("handleJumpToMessage(msg.agentSourceMessage!.id)") &&
-    source.includes('getElementById(`chat-message-${messageId}`)') &&
+    source.includes("requestScrollToMessage(messageId)") &&
+    source.includes('getElementById(`chat-message-${targetId}`)') &&
     source.includes('scrollIntoView({ behavior: "smooth", block: "center" })'),
   source,
 );

@@ -488,6 +488,7 @@
   "chat.screenClear.action": "Limpiar pantalla",
   "chat.screenClear.restore": "Mostrar mensajes anteriores",
   "chat.screenClear.hidden": "{count} mensajes anteriores ocultos",
+  "chat.showEarlier": "Mostrar {count} mensajes anteriores",
   "chat.newReplies": "{count} respuestas nuevas",
   "chat.toLatest": "Ir a lo más reciente",
   "message.forward": "Reenviar a un miembro",

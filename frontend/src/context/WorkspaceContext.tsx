@@ -1,6 +1,7 @@
 import { resolveUserMessageMentions } from "@/lib/userMessageRouting";
 import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
+import { createSameTickRequests } from '@/lib/sameTickRequests';
 import { useDispatchAcknowledgements } from './workspace/useWorkspaceChatRuntime';
 import React, {
   createContext,
@@ -863,6 +864,31 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [refreshSessionLists],
   );
 
+  // refreshMessages and refreshMembers start together when a chat opens and
+  // ask for the same three lists; requests of the same tick share one fetch.
+  const shareSameTickRef = useRef(createSameTickRequests());
+  const listAgentsShared = useCallback(
+    (projectId: string | null | undefined) =>
+      shareSameTickRef.current(`agents:${projectId ?? ''}`, () =>
+        chatAgentsApi.list(projectId ? { projectId } : undefined),
+      ),
+    [],
+  );
+  const listSessionAgentsShared = useCallback(
+    (sessionId: string) =>
+      shareSameTickRef.current(`session-agents:${sessionId}`, () =>
+        sessionAgentsApi.list(sessionId),
+      ),
+    [],
+  );
+  const listProjectMembersShared = useCallback(
+    (projectId: string) =>
+      shareSameTickRef.current(`project-members:${projectId}`, () =>
+        projectApi.listMembers(projectId),
+      ),
+    [],
+  );
+
   const refreshMessages = useCallback(async (): Promise<void> => {
     const sid = activeSessionIdRef.current;
     const requestId = messagesRequestIdRef.current + 1;
@@ -891,11 +917,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       ] =
         await Promise.all([
           chatMessagesApi.list(sid),
-          chatAgentsApi
-            .list(projectId ? { projectId } : undefined)
-            .catch(() => []),
-          sessionAgentsApi.list(sid).catch(() => []),
-          projectId ? projectApi.listMembers(projectId).catch(() => []) : [],
+          listAgentsShared(projectId).catch(() => []),
+          listSessionAgentsShared(sid).catch(() => []),
+          projectId ? listProjectMembersShared(projectId).catch(() => []) : [],
           chatRuntimeApi.getSnapshot(sid).catch(() => null),
         ]);
       // A failed runtime fetch must preserve the current run projection
@@ -978,7 +1002,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         setMessagesAsync((prev) => fail(prev, err, mock));
       }
     }
-  }, [applyChatRuntimeSnapshot, dispatchChatDeliverySync]);
+  }, [
+    applyChatRuntimeSnapshot,
+    dispatchChatDeliverySync,
+    listAgentsShared,
+    listProjectMembersShared,
+    listSessionAgentsShared,
+  ]);
 
   const clearSessionHistory = useCallback(
     async (sessionId: string): Promise<void> => {
@@ -1136,10 +1166,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         optimisticallyStoppedSessionAgentIdsRef.current,
       );
       const [agents, sessionAgents, projectMembers] = await Promise.all([
-        chatAgentsApi.list(projectId ? { projectId } : undefined),
+        listAgentsShared(projectId),
         // A failure here is an error, not a chat without members.
-        sessionAgentsApi.list(sid),
-        projectId ? projectApi.listMembers(projectId).catch(() => []) : [],
+        listSessionAgentsShared(sid),
+        projectId ? listProjectMembersShared(projectId).catch(() => []) : [],
       ]);
       if (stale()) return;
       setSessionRunningIndicator(
@@ -1208,7 +1238,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         fail(prev, err, mockBootstrapRef.current?.members ?? []),
       );
     }
-  }, [setSessionRunningIndicator, syncSessionLeadAgent]);
+  }, [
+    listAgentsShared,
+    listProjectMembersShared,
+    listSessionAgentsShared,
+    setSessionRunningIndicator,
+    syncSessionLeadAgent,
+  ]);
 
   const refreshProviders = useCallback(async (): Promise<void> => {
     setProvidersAsync(beginLoad);

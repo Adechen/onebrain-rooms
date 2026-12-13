@@ -178,6 +178,8 @@ export const RELATED_FILES_MAX_WIDTH = 360;
 export const CHAT_SCROLL_BOTTOM_THRESHOLD_PX = 8;
 /** How far above the latest message the "jump to latest" button appears. */
 export const CHAT_TO_LATEST_THRESHOLD_PX = 150;
+/** Scrolled this close to the top, earlier messages are added. */
+export const CHAT_SHOW_EARLIER_THRESHOLD_PX = 200;
 export const RELATED_FILES_MIN_CENTER_WIDTH = 540;
 export const RELATED_FILES_SEPARATOR_WIDTH = 6;
 export const SIDEBAR_MEMBER_AVATAR_WIDTH = 28;

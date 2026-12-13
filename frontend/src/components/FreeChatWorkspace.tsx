@@ -25,6 +25,11 @@ import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
 import { countUnseen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
+import {
+  earlierStartId,
+  renderWindowStart,
+  startIdRevealing,
+} from "@/lib/renderWindow";
 import { copyPlainText } from "@/lib/clipboard";
 import { useAppScale } from "@/context/AppScaleContext";
 import {
@@ -123,6 +128,7 @@ import {
   RELATED_FILES_MAX_WIDTH,
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
   CHAT_TO_LATEST_THRESHOLD_PX,
+  CHAT_SHOW_EARLIER_THRESHOLD_PX,
   RELATED_FILES_MIN_CENTER_WIDTH,
   RELATED_FILES_SEPARATOR_WIDTH,
   getVisibleSidebarMemberCount,
@@ -360,6 +366,108 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     () => buildCompareReplyGroups(displayedMessages),
     [displayedMessages],
   );
+  // Only the latest messages are rendered when a chat opens; earlier ones
+  // join as the reader scrolls up or jumps to one. The window is pinned by
+  // its first message id and starts over whenever the view changes.
+  const displayedMessageIds = useMemo(
+    () => displayedMessages.map((message) => message.id),
+    [displayedMessages],
+  );
+  const renderWindowKey = `${activeSessionId ?? ""}|${focusedRoundId ?? ""}|${
+    selectedSidebarMemberId ?? ""
+  }|${chatClearedAt ?? ""}`;
+  const [renderWindowPin, setRenderWindowPin] = useState<{
+    key: string;
+    startId: string | null;
+  }>({ key: renderWindowKey, startId: null });
+  const renderWindowStartId =
+    renderWindowPin.key === renderWindowKey ? renderWindowPin.startId : null;
+  const renderStartIndex = renderWindowStart(
+    displayedMessageIds,
+    renderWindowStartId,
+  );
+  const renderedMessages = useMemo(
+    () =>
+      renderStartIndex > 0
+        ? displayedMessages.slice(renderStartIndex)
+        : displayedMessages,
+    [displayedMessages, renderStartIndex],
+  );
+  const earlierMessageCount = renderStartIndex;
+  // Pin the window once the chat has messages, so later ones extend it.
+  useEffect(() => {
+    if (renderWindowStartId || displayedMessageIds.length === 0) return;
+    const startId = displayedMessageIds[renderStartIndex];
+    if (startId) setRenderWindowPin({ key: renderWindowKey, startId });
+  }, [
+    displayedMessageIds,
+    renderStartIndex,
+    renderWindowKey,
+    renderWindowStartId,
+  ]);
+
+  // Showing earlier messages keeps the first visible message where it was.
+  const renderAnchorRef = useRef<{ id: string; offsetTop: number } | null>(
+    null,
+  );
+  // While a jump scrolls to a message, reaching the top must not add rows:
+  // moving the content would leave the smooth scroll at the wrong place.
+  const messageJumpUntilRef = useRef(0);
+  const showEarlierMessages = useCallback(() => {
+    if (renderAnchorRef.current) return;
+    const startId = earlierStartId(displayedMessageIds, renderStartIndex);
+    if (!startId) return;
+    const firstId = displayedMessageIds[renderStartIndex];
+    const first = firstId
+      ? document.getElementById(`chat-message-${firstId}`)
+      : null;
+    if (first && firstId) {
+      renderAnchorRef.current = { id: firstId, offsetTop: first.offsetTop };
+    }
+    setRenderWindowPin({ key: renderWindowKey, startId });
+  }, [displayedMessageIds, renderStartIndex, renderWindowKey]);
+  const showEarlierMessagesRef = useRef(showEarlierMessages);
+  showEarlierMessagesRef.current = showEarlierMessages;
+  useLayoutEffect(() => {
+    const anchor = renderAnchorRef.current;
+    if (!anchor) return;
+    renderAnchorRef.current = null;
+    const element = document.getElementById(`chat-message-${anchor.id}`);
+    const view = chatMessagesScrollRef.current;
+    if (element && view) {
+      view.scrollTop += element.offsetTop - anchor.offsetTop;
+    }
+  }, [renderStartIndex]);
+
+  // Jumping to a message renders it first if it is above the window (or the
+  // view had to change to show it), then scrolls to it.
+  const scrollTargetIdRef = useRef<string | null>(null);
+  const [scrollRequest, setScrollRequest] = useState(0);
+  const requestScrollToMessage = useCallback((messageId: string) => {
+    scrollTargetIdRef.current = messageId;
+    setScrollRequest((count) => count + 1);
+  }, []);
+  useLayoutEffect(() => {
+    const targetId = scrollTargetIdRef.current;
+    if (!targetId) return;
+    const startId = startIdRevealing(
+      displayedMessageIds,
+      renderStartIndex,
+      targetId,
+    );
+    if (startId) {
+      setRenderWindowPin({ key: renderWindowKey, startId });
+      return;
+    }
+    scrollTargetIdRef.current = null;
+    messageJumpUntilRef.current = Date.now() + 1000;
+    window.requestAnimationFrame(() =>
+      document
+        .getElementById(`chat-message-${targetId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" }),
+    );
+  }, [scrollRequest, displayedMessageIds, renderStartIndex, renderWindowKey]);
+
   const toggleCompareGroup = useCallback((sourceMessageId: string) => {
     setExpandedCompareIds((prev) => {
       const next = new Set(prev);
@@ -513,18 +621,13 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const jumpToUnfinishedWorkflowCard = useCallback(() => {
     if (!unfinishedWorkflowCardMessageId) return;
     chatAutoFollowRef.current = false;
-    const scrollToCard = () =>
-      document
-        .getElementById(`chat-message-${unfinishedWorkflowCardMessageId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
-
-    if (selectedSidebarMemberId) {
-      setSelectedSidebarMemberId(null);
-      window.requestAnimationFrame(scrollToCard);
-      return;
-    }
-    scrollToCard();
-  }, [selectedSidebarMemberId, unfinishedWorkflowCardMessageId]);
+    if (selectedSidebarMemberId) setSelectedSidebarMemberId(null);
+    requestScrollToMessage(unfinishedWorkflowCardMessageId);
+  }, [
+    requestScrollToMessage,
+    selectedSidebarMemberId,
+    unfinishedWorkflowCardMessageId,
+  ]);
 
   const messagesById = useMemo(
     () =>
@@ -944,6 +1047,15 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     chatAutoFollowRef.current = atBottom;
     if (atBottom) markRepliesSeen();
     updateAwayFromBottom();
+    // Near the top of what is rendered: add the earlier messages.
+    const element = chatMessagesScrollRef.current;
+    if (
+      element &&
+      element.scrollTop < CHAT_SHOW_EARLIER_THRESHOLD_PX &&
+      Date.now() > messageJumpUntilRef.current
+    ) {
+      showEarlierMessagesRef.current();
+    }
   }, [isChatScrolledToBottom, markRepliesSeen, updateAwayFromBottom]);
   const handleChatScrollRef = useRef(handleChatScroll);
   handleChatScrollRef.current = handleChatScroll;
@@ -1345,11 +1457,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const handleJumpToMessage = useCallback(
     (messageId: string) => {
       chatAutoFollowRef.current = false;
-      const scrollToMessage = () =>
-        document
-          .getElementById(`chat-message-${messageId}`)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" });
-
       // A message outside the round view: leave it to show the message.
       if (
         focusedRoundId &&
@@ -1357,17 +1464,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       ) {
         roundReturnRef.current = null;
         setFocusedRoundId(null);
-        window.requestAnimationFrame(scrollToMessage);
-        return;
-      }
-      if (selectedSidebarMemberId) {
+      } else if (selectedSidebarMemberId) {
         setSelectedSidebarMemberId(null);
-        window.requestAnimationFrame(scrollToMessage);
-        return;
       }
-      scrollToMessage();
+      requestScrollToMessage(messageId);
     },
-    [displayedMessages, focusedRoundId, selectedSidebarMemberId],
+    [
+      displayedMessages,
+      focusedRoundId,
+      requestScrollToMessage,
+      selectedSidebarMemberId,
+    ],
   );
 
   // Set when the last undo found files edited after the run; the next click forces it.
@@ -1972,6 +2079,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 </button>
               </div>
             )}
+            {earlierMessageCount > 0 && (
+              <div className="paper-chat-earlier flex items-center justify-center py-2 text-[12px]">
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)]"
+                  onClick={showEarlierMessages}
+                >
+                  {t("chat.showEarlier", { count: earlierMessageCount })}
+                </button>
+              </div>
+            )}
             {displayedMessages.length === 0 && hiddenMessageCount === 0 && activeSessionId && sessionsAsync.source === "api" && (
               <EmptyChatExamples
                 sessionId={activeSessionId}
@@ -1980,7 +2098,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 onPick={notifyChatInputPrefill}
               />
             )}
-            {displayedMessages.map((msg) => (
+            {renderedMessages.map((msg) => (
               <div
                 key={msg.id}
                 id={`chat-message-${msg.id}`}

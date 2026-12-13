@@ -488,6 +488,7 @@
   "chat.screenClear.action": "Clear screen",
   "chat.screenClear.restore": "Show earlier messages",
   "chat.screenClear.hidden": "{count} earlier messages hidden",
+  "chat.showEarlier": "Show {count} earlier messages",
   "chat.newReplies": "{count} new replies",
   "chat.toLatest": "Jump to latest",
   "message.forward": "Forward to a member",

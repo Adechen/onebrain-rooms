@@ -62,12 +62,14 @@ interface AgentMessageContentProps {
   onOpenArtifact?: (file: AgentFileRow) => void;
 }
 
-export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
+// Memoized so a parent re-render does not re-render every reply in a long
+// chat; a reply re-renders when its message or the handlers change.
+export const AgentMessageContent = React.memo(function AgentMessageContent({
   message,
   t,
   messageFontSize,
   onOpenArtifact,
-}) => {
+}: AgentMessageContentProps) {
   const isRunning = Boolean(message.isAgentRunning || message.isThinking);
   const [expanded, setExpanded] = useState(isRunning);
   const wasRunningRef = useRef(isRunning);
@@ -339,4 +341,4 @@ export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
       )}
     </div>
   );
-};
+});
