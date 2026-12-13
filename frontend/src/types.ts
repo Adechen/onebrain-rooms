@@ -120,6 +120,12 @@ export interface Message {
   sourceMessageId?: string;
   /** "Invalid reply, retrying" notice the runner posts before a protocol retry. */
   protocolRetryNotice?: boolean;
+  /** Set when the backend posted an agent-to-agent handoff without waking the target. */
+  handoffHeld?: {
+    reason: string;
+    target?: string;
+    userMessages?: number;
+  };
   i18nKey?: string;
   i18nParams?: Record<string, string | number>;
   workflowCard?: WorkflowCardMessageReference;

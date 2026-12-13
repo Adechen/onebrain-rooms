@@ -2643,6 +2643,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                       onOpenArtifact={handleOpenArtifact}
                     />
                   )}
+                  {msg.handoffHeld && (
+                    <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2 py-1 text-[11px] text-[var(--ink-tertiary)]">
+                      <span>
+                        {msg.handoffHeld.target
+                          ? t("chat.handoffHeldTarget", {
+                              target: `@${msg.handoffHeld.target}`,
+                            })
+                          : t("chat.handoffHeld")}
+                      </span>
+                    </div>
+                  )}
 
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="mt-2 flex flex-col gap-2">

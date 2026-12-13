@@ -6620,6 +6620,114 @@ fn handoffs_are_held_only_when_the_user_spoke_during_the_run() {
     );
 }
 
+#[test]
+fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
+    let started = Utc::now();
+    let mut answered = test_message("@antigravity go ahead", json!({}));
+    answered.created_at = started - chrono::Duration::seconds(5);
+    answered.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
+
+    // User chats with @claude explicitly while antigravity works.
+    let mut explicit_claude = test_message("@claude any feature ideas?", json!({
+        "mention_statuses": { "claude": "completed" }
+    }));
+    explicit_claude.created_at = started + chrono::Duration::seconds(15);
+    explicit_claude.mentions = sqlx::types::Json(vec!["claude".to_string()]);
+
+    // User replies to claude without @mention (routed via quote / last speaker).
+    let mut implicit_claude = test_message("I do not have amp installed either", json!({
+        "mention_statuses": { "claude": "completed" },
+        "mention_targets": {
+            "sa-claude": { "member_name": "claude", "status": "completed" }
+        }
+    }));
+    implicit_claude.created_at = started + chrono::Duration::seconds(30);
+
+    let unrelated = vec![answered.clone(), explicit_claude, implicit_claude];
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &unrelated,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+        ),
+        0,
+        "user messages routed solely to claude must not block antigravity -> codex handoff"
+    );
+
+    // Addressing the sender holds the handoff.
+    let mut to_sender = test_message("@antigravity wait, pause omp", json!({
+        "mention_statuses": { "antigravity": "queued" }
+    }));
+    to_sender.created_at = started + chrono::Duration::seconds(40);
+    to_sender.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
+    let mut with_sender = unrelated.clone();
+    with_sender.push(to_sender);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_sender,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+        ),
+        1
+    );
+
+    // Addressing the handoff target holds the handoff.
+    let mut to_target = test_message("@codex hold on", json!({
+        "mention_statuses": { "codex": "queued" }
+    }));
+    to_target.created_at = started + chrono::Duration::seconds(45);
+    to_target.mentions = sqlx::types::Json(vec!["codex".to_string()]);
+    let mut with_target = unrelated.clone();
+    with_target.push(to_target);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_target,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "@codex",
+        ),
+        1
+    );
+
+    // Addressing everyone (@all / @全體) holds the handoff.
+    let mut to_all = test_message("@全體 先暫停一下", json!({}));
+    to_all.created_at = started + chrono::Duration::seconds(50);
+    to_all.mentions = sqlx::types::Json(vec!["全體".to_string()]);
+    let mut with_all = unrelated.clone();
+    with_all.push(to_all);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_all,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+        ),
+        1
+    );
+
+    // Unrouted user message (no mentions or mention_statuses) conservatively holds.
+    let mut unrouted = test_message("stop everything", json!({}));
+    unrouted.created_at = started + chrono::Duration::seconds(55);
+    let mut with_unrouted = unrelated;
+    with_unrouted.push(unrouted);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_unrouted,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+        ),
+        1
+    );
+}
+
 #[tokio::test]
 async fn quota_failover_learns_limit_and_picks_healthy_fallback_from_db() {
     use db::models::{

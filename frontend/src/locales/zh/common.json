@@ -493,6 +493,8 @@
   "chat.loadingEarlier": "正在加载较早的消息…",
   "chat.messageNotFound": "找不到这则消息。",
   "chat.messageLoadFailed": "无法加载这则消息，请检查连接后重试。",
+  "chat.handoffHeld": "未自动唤醒对方：此回复执行期间你发送了相关新消息。",
+  "chat.handoffHeldTarget": "未自动唤醒 {target}：此回复执行期间你发送了相关新消息。",
   "lazyLoad.failed": "此画面无法加载，可能是网络中断。",
   "lazyLoad.retry": "重试",
   "lazyLoad.reload": "重新加载应用",

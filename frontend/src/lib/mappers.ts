@@ -187,6 +187,31 @@ const isProtocolRetryNoticeMeta = (meta: JsonValue | undefined): boolean => {
   return protocol?.mode === 'protocol_retry';
 };
 
+export const handoffHeldFromMeta = (
+  meta: JsonValue | undefined,
+  mentions?: readonly string[],
+): Message['handoffHeld'] => {
+  const root = jsonObject(meta);
+  const held = jsonObject(root?.handoff_held);
+  if (!held) return undefined;
+  const reason =
+    typeof held.reason === 'string' && held.reason.trim()
+      ? held.reason.trim()
+      : 'user_message_during_run';
+  const protocolSend = jsonObject(root?.protocol_send);
+  const rawTarget =
+    (typeof held.target === 'string' && held.target.trim()) ||
+    (typeof protocolSend?.to === 'string' && protocolSend.to.trim()) ||
+    mentions?.find((m) => m.trim())?.trim() ||
+    undefined;
+  const target = rawTarget ? rawTarget.replace(/^@+/, '') : undefined;
+  const userMessages =
+    typeof held.user_messages === 'number' && Number.isFinite(held.user_messages)
+      ? held.user_messages
+      : undefined;
+  return { reason, target, userMessages };
+};
+
 const referenceMessageIdFromMeta = (
   meta: JsonValue | undefined,
 ): string | undefined => {
@@ -412,6 +437,7 @@ export const mapMessage = (
     sessionAgentId: sessionAgentIdFromMeta(backend.meta),
     sourceMessageId: sourceMessageIdFromMeta(backend.meta),
     protocolRetryNotice: isProtocolRetryNoticeMeta(backend.meta) || undefined,
+    handoffHeld: handoffHeldFromMeta(backend.meta, backend.mentions),
     i18nKey: i18n?.key,
     i18nParams: i18n?.params,
     workflowCard: workflowCardType
