@@ -431,6 +431,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // events, touch). Moving it from code while they scroll leaves WebKit
   // showing a blank area until the next scroll.
   const userScrolledAtRef = useRef(0);
+  const chatPointerHeldRef = useRef(false);
   const showEarlierTimerRef = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -1075,7 +1076,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       return;
     }
     jumpingToLatestRef.current = false;
-    chatAutoFollowRef.current = atBottom;
+    // Only the reader stops following the latest message. A scroll event
+    // the code or the layout caused (content growing between our scroll to
+    // the bottom and the event) must not, or the next reply stays below.
+    if (atBottom) {
+      chatAutoFollowRef.current = true;
+    } else if (
+      chatPointerHeldRef.current ||
+      Date.now() - userScrolledAtRef.current < CHAT_USER_SCROLL_SETTLE_MS
+    ) {
+      chatAutoFollowRef.current = false;
+    }
     if (atBottom) markRepliesSeen();
     updateAwayFromBottom();
     // Within a screen of the top of what is rendered: add the earlier
@@ -1092,7 +1103,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         element.scrollTop <
           Math.max(CHAT_SHOW_EARLIER_THRESHOLD_PX, element.clientHeight) &&
         Date.now() > messageJumpUntilRef.current &&
-        Date.now() - userScrolledAtRef.current >= CHAT_SHOW_EARLIER_IDLE_MS
+        Date.now() - userScrolledAtRef.current >= CHAT_SHOW_EARLIER_IDLE_MS &&
+        // Only after the reader scrolled: never while a chat lays out.
+        Date.now() - userScrolledAtRef.current < 2000
       ) {
         showEarlierMessagesRef.current();
       }
@@ -1182,6 +1195,26 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // The reader scrolling or touching takes over from a jump in progress.
   const stopJumpToLatest = useCallback(() => {
     jumpingToLatestRef.current = false;
+    userScrolledAtRef.current = Date.now();
+  }, []);
+  // Dragging the scrollbar sends no wheel events; it counts as the reader
+  // scrolling for as long as the pointer is held.
+  const handleChatPointerDown = useCallback(() => {
+    chatPointerHeldRef.current = true;
+    stopJumpToLatest();
+  }, [stopJumpToLatest]);
+  useEffect(() => {
+    const release = () => {
+      if (!chatPointerHeldRef.current) return;
+      chatPointerHeldRef.current = false;
+      userScrolledAtRef.current = Date.now();
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
   }, []);
 
   const markUserScrolling = useCallback(() => {
@@ -2107,7 +2140,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             onWheel={handleChatWheel}
             onTouchStart={stopJumpToLatest}
             onTouchMove={markUserScrolling}
-            onPointerDown={stopJumpToLatest}
+            onPointerDown={handleChatPointerDown}
             onKeyDown={stopJumpToLatest}
           >
             {/* The content, watched for growing (the view keeps its height). */}
