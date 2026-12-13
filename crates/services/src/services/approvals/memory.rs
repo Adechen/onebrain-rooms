@@ -258,7 +258,9 @@ fn plain_allowed(words: &[String], root: &Path, cwd_known: bool) -> bool {
 /// symlinks followed, to something inside it.
 fn ls_arg_allowed(arg: &str, root: &Path, cwd_known: bool) -> bool {
     if let Some(flags) = arg.strip_prefix('-') {
-        return !flags.is_empty() && flags.chars().all(|c| c.is_ascii_alphabetic());
+        // Display flags only: no -R (walks the tree) or -L/-H (follows
+        // symlinks, possibly out of the workspace).
+        return !flags.is_empty() && flags.chars().all(|c| "aAlhtrSdFGp1".contains(c));
     }
     cwd_known
         && !arg.is_empty()
@@ -496,6 +498,13 @@ mod tests {
             assert!(!for_command("ls out", dir.path()).project_allowed);
             assert!(!for_command("ls -la out", dir.path()).project_allowed);
         }
+        for command in ["ls -R", "ls -laR", "ls -L scripts", "ls -H"] {
+            assert!(
+                !for_command(command, dir.path()).project_allowed,
+                "{command} must not be project-wide"
+            );
+        }
+        assert!(for_command("ls -lah1", dir.path()).project_allowed);
     }
 
     #[test]
