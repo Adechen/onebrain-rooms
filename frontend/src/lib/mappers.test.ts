@@ -364,6 +364,33 @@ eq(
   '••••••••••••',
 );
 
+// ---- Protocol errors keep the raw output ----------------------------------
+const protocolErrorMsg: BackendChatMessage = {
+  ...userMsg,
+  id: 'm-protocol',
+  sender_type: 'system',
+  content: 'Agent "claude" returned output that could not be processed by the message protocol.',
+  meta: { protocol_error: { code: 'invalid_send_target', raw_output: '[{"type":"send"}]' } },
+};
+eq(
+  'protocol error keeps the raw output',
+  mapMessage(protocolErrorMsg, { now }).protocolRawOutput,
+  '[{"type":"send"}]',
+);
+eq(
+  'raw output only on system messages',
+  mapMessage({ ...protocolErrorMsg, sender_type: 'agent' }, { now }).protocolRawOutput,
+  undefined,
+);
+eq(
+  'blank raw output is not shown',
+  mapMessage(
+    { ...protocolErrorMsg, meta: { protocol_error: { raw_output: '  ' } } },
+    { now },
+  ).protocolRawOutput,
+  undefined,
+);
+
 // ---- Result ----------------------------------------------------------------
 if (failures > 0) {
   // eslint-disable-next-line no-console

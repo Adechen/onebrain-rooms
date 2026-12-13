@@ -2890,10 +2890,13 @@ fn parse_agent_protocol_messages_rejects_missing_send_target() {
 }
 
 #[test]
-fn parse_agent_protocol_messages_rejects_invalid_send_intent() {
-    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"}]"#;
-    let err = ChatRunner::parse_agent_protocol_messages(content).expect_err("error");
-    assert_eq!(err.code, ChatProtocolNoticeCode::InvalidSendIntent);
+fn parse_agent_protocol_messages_drops_an_unknown_send_intent() {
+    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"},{"type":"conclusion","content":"done"}]"#;
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("parsed");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].to.as_deref(), Some("backend"));
+    assert_eq!(messages[0].intent, None);
+    assert_eq!(messages[0].content, "hello");
 }
 
 #[test]
@@ -3723,7 +3726,7 @@ fn parse_agent_protocol_messages_repairs_unescaped_quotes_from_run_0005() {
 }
 
 #[test]
-fn should_handle_protocol_error_as_raw_output_only_for_json_shape_errors() {
+fn should_handle_protocol_error_as_raw_output_for_shape_and_target_errors() {
     let invalid_json = AgentProtocolError {
         code: ChatProtocolNoticeCode::InvalidJson,
         target: None,
@@ -3754,9 +3757,18 @@ fn should_handle_protocol_error_as_raw_output_only_for_json_shape_errors() {
     assert!(!ChatRunner::should_handle_protocol_error_as_raw_output(
         &empty_message
     ));
-    assert!(!ChatRunner::should_handle_protocol_error_as_raw_output(
+    assert!(ChatRunner::should_handle_protocol_error_as_raw_output(
         &missing_target
     ));
+    let invalid_target = AgentProtocolError {
+        code: ChatProtocolNoticeCode::InvalidSendTarget,
+        target: Some("code x".to_string()),
+        detail: None,
+    };
+    assert!(ChatRunner::should_handle_protocol_error_as_raw_output(
+        &invalid_target
+    ));
+    assert!(ChatRunner::protocol_notice_reason(&invalid_target).contains("'code x'"));
 }
 
 #[tokio::test]
@@ -3805,6 +3817,50 @@ async fn process_agent_protocol_output_requests_retry_for_first_json_shape_failu
         .await
         .expect("list messages");
     assert!(messages.is_empty());
+}
+
+#[tokio::test]
+async fn process_agent_protocol_output_retries_an_invalid_target_and_names_it() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+
+    let result = runner
+        .process_agent_protocol_output(
+            session_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "coder",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            None,
+            0,
+            ResolvedPromptLanguage {
+                setting: "english",
+                code: "en",
+                instruction: "You MUST respond in English.",
+            },
+            r#"[{"type":"send","to":"the reviewer","content":"please check"}]"#,
+            None,
+            None,
+            RunCompletionStatus::Succeeded,
+            false,
+            None,
+            None,
+            0,
+            None,
+        )
+        .await
+        .expect("process protocol output");
+
+    match result {
+        super::ProtocolProcessResult::RetryableParseFailure { code, detail } => {
+            assert_eq!(code, ChatProtocolNoticeCode::InvalidSendTarget);
+            assert!(detail.expect("detail").contains("'the reviewer'"));
+        }
+        other => panic!("expected retryable parse failure, got {other:?}"),
+    }
 }
 
 #[tokio::test]

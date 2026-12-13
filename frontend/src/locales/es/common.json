@@ -489,6 +489,7 @@
   "chat.screenClear.restore": "Mostrar mensajes anteriores",
   "chat.screenClear.hidden": "{count} mensajes anteriores ocultos",
   "chat.showEarlier": "Mostrar {count} mensajes anteriores",
+  "chat.protocolRawOutput": "Ver la respuesta original del agente",
   "chat.loadEarlier": "Cargar mensajes anteriores",
   "chat.loadingEarlier": "Cargando mensajes anteriores…",
   "chat.messageNotFound": "No se encontró ese mensaje.",

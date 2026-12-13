@@ -2049,18 +2049,17 @@ impl ChatRunner {
                     };
                     let intent = match message.intent.as_deref() {
                         Some(raw_intent) if !raw_intent.trim().is_empty() => {
-                            let Some(intent) = Self::normalize_protocol_send_intent(raw_intent)
-                            else {
-                                return Err(AgentProtocolError {
-                                    code: ChatProtocolNoticeCode::InvalidSendIntent,
-                                    target: Some(raw_intent.trim().to_string()),
-                                    detail: Some(format!(
-                                        "Allowed values: {}.",
-                                        PROTOCOL_SEND_INTENT_VALUES.join(", ")
-                                    )),
-                                });
-                            };
-                            Some(intent)
+                            // The intent is optional: an unknown one is dropped
+                            // rather than throwing away the whole reply.
+                            let intent = Self::normalize_protocol_send_intent(raw_intent);
+                            if intent.is_none() {
+                                tracing::warn!(
+                                    intent = raw_intent.trim(),
+                                    allowed = %PROTOCOL_SEND_INTENT_VALUES.join(", "),
+                                    "dropping an unknown send intent"
+                                );
+                            }
+                            intent
                         }
                         _ => None,
                     };

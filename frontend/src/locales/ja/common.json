@@ -489,6 +489,7 @@
   "chat.screenClear.restore": "以前のメッセージを表示",
   "chat.screenClear.hidden": "以前のメッセージ {count} 件を非表示",
   "chat.showEarlier": "以前のメッセージ {count} 件を表示",
+  "chat.protocolRawOutput": "エージェントの出力をそのまま表示",
   "chat.loadEarlier": "以前のメッセージを読み込む",
   "chat.loadingEarlier": "以前のメッセージを読み込み中…",
   "chat.messageNotFound": "このメッセージが見つかりません。",

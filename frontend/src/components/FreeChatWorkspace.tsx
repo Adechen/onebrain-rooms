@@ -2644,6 +2644,18 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                     />
                   )}
 
+                  {msg.protocolRawOutput && (
+                    // The reply could not be processed; its text stays readable.
+                    <details className="mt-2 rounded border border-[var(--hairline)] px-2 py-1 text-[12px]">
+                      <summary className="cursor-pointer text-[var(--ink-muted)]">
+                        {t("chat.protocolRawOutput")}
+                      </summary>
+                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--ink)]">
+                        {msg.protocolRawOutput}
+                      </pre>
+                    </details>
+                  )}
+
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="mt-2 flex flex-col gap-2">
                       {msg.attachments.map((attachment) => {

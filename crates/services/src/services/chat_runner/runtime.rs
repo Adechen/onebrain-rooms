@@ -2384,7 +2384,7 @@ impl ChatRunner {
                                     let error_desc =
                                         detail.as_deref().unwrap_or("Invalid JSON output");
                                     let retry_content = format!(
-                                        "Your previous response was not a valid JSON array.\n\
+                                        "Your previous response did not follow the message protocol.\n\
                                      Error: {error_desc}\n\n\
                                      Retry the same input message below and respond with ONLY a JSON array matching the protocol format.\n\n\
                                      Previous input message:\n\

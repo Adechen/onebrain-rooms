@@ -489,6 +489,7 @@
   "chat.screenClear.restore": "이전 메시지 보기",
   "chat.screenClear.hidden": "이전 메시지 {count}개 숨김",
   "chat.showEarlier": "이전 메시지 {count}개 보기",
+  "chat.protocolRawOutput": "에이전트 원본 출력 보기",
   "chat.loadEarlier": "이전 메시지 불러오기",
   "chat.loadingEarlier": "이전 메시지를 불러오는 중…",
   "chat.messageNotFound": "이 메시지를 찾을 수 없습니다.",

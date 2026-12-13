@@ -187,6 +187,14 @@ const isProtocolRetryNoticeMeta = (meta: JsonValue | undefined): boolean => {
   return protocol?.mode === 'protocol_retry';
 };
 
+/** The raw output kept on a "could not be processed" system message. */
+export const protocolRawOutputFromMeta = (
+  meta: JsonValue | undefined,
+): string | undefined => {
+  const raw = jsonObject(jsonObject(meta)?.protocol_error)?.raw_output;
+  return typeof raw === 'string' && raw.trim() ? raw : undefined;
+};
+
 const referenceMessageIdFromMeta = (
   meta: JsonValue | undefined,
 ): string | undefined => {
@@ -412,6 +420,8 @@ export const mapMessage = (
     sessionAgentId: sessionAgentIdFromMeta(backend.meta),
     sourceMessageId: sourceMessageIdFromMeta(backend.meta),
     protocolRetryNotice: isProtocolRetryNoticeMeta(backend.meta) || undefined,
+    protocolRawOutput:
+      backend.sender_type === 'system' ? protocolRawOutputFromMeta(backend.meta) : undefined,
     i18nKey: i18n?.key,
     i18nParams: i18n?.params,
     workflowCard: workflowCardType

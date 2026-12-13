@@ -489,6 +489,7 @@
   "chat.screenClear.restore": "Afficher les messages précédents",
   "chat.screenClear.hidden": "{count} messages précédents masqués",
   "chat.showEarlier": "Afficher {count} messages précédents",
+  "chat.protocolRawOutput": "Afficher la réponse brute de l’agent",
   "chat.loadEarlier": "Charger les messages précédents",
   "chat.loadingEarlier": "Chargement des messages précédents…",
   "chat.messageNotFound": "Ce message est introuvable.",

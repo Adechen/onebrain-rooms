@@ -149,7 +149,8 @@ impl ChatRunner {
                 "Protocol error: send messages must include a 'to' field.".to_string()
             }
             ChatProtocolNoticeCode::InvalidSendTarget => format!(
-                "Protocol error: invalid send target '{}'.",
+                "Protocol error: invalid send target '{}'. Use a group member name or \"you\", \
+                 written with letters, digits, '_' or '-' only.",
                 error.target.as_deref().unwrap_or_default()
             ),
             ChatProtocolNoticeCode::InvalidSendIntent => match error.detail.as_deref() {
@@ -169,7 +170,10 @@ impl ChatRunner {
     pub(super) fn should_handle_protocol_error_as_raw_output(error: &AgentProtocolError) -> bool {
         matches!(
             error.code,
-            ChatProtocolNoticeCode::InvalidJson | ChatProtocolNoticeCode::NotJsonArray
+            ChatProtocolNoticeCode::InvalidJson
+                | ChatProtocolNoticeCode::NotJsonArray
+                | ChatProtocolNoticeCode::MissingSendTarget
+                | ChatProtocolNoticeCode::InvalidSendTarget
         )
     }
 
@@ -897,9 +901,11 @@ impl ChatRunner {
                             max_retries = MAX_PROTOCOL_PARSE_RETRIES,
                             "retryable protocol parse failure; signaling retry"
                         );
+                        // The retry prompt tells the agent exactly what was wrong.
+                        let detail = Some(Self::protocol_notice_reason(&err));
                         return Ok(ProtocolProcessResult::RetryableParseFailure {
                             code: err.code,
-                            detail: err.detail,
+                            detail,
                         });
                     }
 
