@@ -406,6 +406,16 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     renderWindowStartId,
   ]);
 
+  // Entering the round view starts at its question; leaving it returns to
+  // where the reader was (with the same rows rendered), following new
+  // messages again if they were.
+  const roundReturnRef = useRef<{
+    scrollTop: number;
+    follow: boolean;
+    windowKey: string;
+    windowStartId: string | null;
+  } | null>(null);
+
   // Showing earlier messages keeps the first visible message where it was.
   const renderAnchorRef = useRef<{ id: string; offsetTop: number } | null>(
     null,
@@ -424,6 +434,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     if (first && firstId) {
       renderAnchorRef.current = { id: firstId, offsetTop: first.offsetTop };
     }
+    // The reader is reading back: the taller content must not pull the view
+    // to the bottom (a short window may still count as at the bottom).
+    chatAutoFollowRef.current = false;
+    jumpingToLatestRef.current = false;
     setRenderWindowPin({ key: renderWindowKey, startId });
   }, [displayedMessageIds, renderStartIndex, renderWindowKey]);
   const showEarlierMessagesRef = useRef(showEarlierMessages);
@@ -437,7 +451,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     if (element && view) {
       view.scrollTop += element.offsetTop - anchor.offsetTop;
     }
-  }, [renderStartIndex]);
+    // Runs on every new pin or view as well, so an anchor never lingers and
+    // blocks the next "show earlier".
+  }, [renderStartIndex, renderWindowPin, renderWindowKey]);
 
   // Jumping to a message renders it first if it is above the window (or the
   // view had to change to show it), then scrolls to it.
@@ -621,9 +637,14 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const jumpToUnfinishedWorkflowCard = useCallback(() => {
     if (!unfinishedWorkflowCardMessageId) return;
     chatAutoFollowRef.current = false;
+    if (focusedRoundId) {
+      roundReturnRef.current = null;
+      setFocusedRoundId(null);
+    }
     if (selectedSidebarMemberId) setSelectedSidebarMemberId(null);
     requestScrollToMessage(unfinishedWorkflowCardMessageId);
   }, [
+    focusedRoundId,
     requestScrollToMessage,
     selectedSidebarMemberId,
     unfinishedWorkflowCardMessageId,
@@ -1060,11 +1081,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const handleChatScrollRef = useRef(handleChatScroll);
   handleChatScrollRef.current = handleChatScroll;
 
-  // Entering the round view starts at its question; leaving it returns to
-  // where the reader was, following new messages again if they were.
-  const roundReturnRef = useRef<{ scrollTop: number; follow: boolean } | null>(
-    null,
-  );
   const roundScrollPendingRef = useRef<"enter" | "exit" | null>(null);
   const enterRoundFocus = useCallback((messageId: string) => {
     const element = chatMessagesScrollRef.current;
@@ -1072,15 +1088,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       roundReturnRef.current = {
         scrollTop: element?.scrollTop ?? 0,
         follow: chatAutoFollowRef.current,
+        windowKey: renderWindowKey,
+        windowStartId: renderWindowStartId,
       };
     }
     chatAutoFollowRef.current = false;
     roundScrollPendingRef.current = "enter";
     setFocusedRoundId(messageId);
-  }, []);
+  }, [renderWindowKey, renderWindowStartId]);
   const exitRoundFocus = useCallback(() => {
     chatAutoFollowRef.current = false;
     roundScrollPendingRef.current = "exit";
+    // The saved scroll position only fits the rows rendered back then.
+    const saved = roundReturnRef.current;
+    if (saved?.windowStartId) {
+      setRenderWindowPin({
+        key: saved.windowKey,
+        startId: saved.windowStartId,
+      });
+    }
     setFocusedRoundId(null);
   }, []);
   useLayoutEffect(() => {
@@ -1464,7 +1490,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       ) {
         roundReturnRef.current = null;
         setFocusedRoundId(null);
-      } else if (selectedSidebarMemberId) {
+      }
+      // The member filter may hide it too, also after leaving a round.
+      if (selectedSidebarMemberId) {
         setSelectedSidebarMemberId(null);
       }
       requestScrollToMessage(messageId);
