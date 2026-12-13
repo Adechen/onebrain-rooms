@@ -957,7 +957,7 @@ export type ChatAuditEvent = { id: string, session_id: string, session_agent_id:
 
 export enum ChatAuditKind { approval_requested = "approval_requested", approval_resolved = "approval_resolved", run_undone = "run_undone" }
 
-export type ApprovalRule = { id: string, scope: ApprovalRuleScope, session_id: string | null, workspace_root: string | null, agent_id: string, runner: string, tool_name: string, match_key: string, script_path: string | null, script_sha256: string | null, use_count: number, last_used_at: string | null, created_at: string,
+export type ApprovalRule = { id: string, scope: ApprovalRuleScope, session_id: string | null, workspace_root: string | null, agent_id: string, runner: string, request_kind: string, tool_name: string, match_key: string, cwd: string | null, script_path: string | null, script_sha256: string | null, use_count: number, last_used_at: string | null, created_at: string,
 /**
  * Filled in from the agent and chat, for the settings list.
  */

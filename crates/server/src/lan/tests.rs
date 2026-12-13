@@ -640,6 +640,9 @@ async fn paired_devices_cannot_list_or_resume_terminal_conversations() {
             Method::POST,
             "/api/chat/sessions/1/agents/2/resume-cli-session",
         ),
+        (Method::GET, "/api/approval-rules"),
+        (Method::DELETE, "/api/approval-rules"),
+        (Method::DELETE, "/api/approval-rules/1"),
     ] {
         let response = app
             .clone()

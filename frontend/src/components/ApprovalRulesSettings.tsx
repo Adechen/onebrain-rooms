@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { approvalRulesApi } from '@/lib/api';
+import { isLocalDesktopOrigin } from '@/lib/lanApi';
 import { ApprovalRuleScope, type ApprovalRule } from '../../../shared/types';
 
 const folderName = (path: string | null) =>
   path ? path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path : '';
 
-/** Approvals a person chose to remember: see them, revoke one, or clear all. */
+/**
+ * Approvals a person chose to remember: see them, revoke one, or clear all.
+ * On the Mac only; a paired phone cannot read or change them.
+ */
 export function ApprovalRulesSettings() {
+  return isLocalDesktopOrigin() ? <ApprovalRulesList /> : null;
+}
+
+function ApprovalRulesList() {
   const { t, locale } = useWorkspace();
   const translate = useCallback(
     (key: string, fallback: string, replacements?: Record<string, string | number>) => {

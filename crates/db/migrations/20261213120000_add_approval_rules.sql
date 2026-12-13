@@ -10,9 +10,13 @@ CREATE TABLE IF NOT EXISTS approval_rules (
     workspace_root  TEXT,
     agent_id        BLOB NOT NULL,
     runner          TEXT NOT NULL,
+    -- 'command' or 'file'.
+    request_kind    TEXT NOT NULL,
     tool_name       TEXT NOT NULL,
     -- The whole command, or the file path for a non-shell tool.
     match_key       TEXT NOT NULL,
+    -- The working directory the call named, if any; must be the same.
+    cwd             TEXT,
     -- A script the command runs, pinned by content: an edited script asks again.
     script_path     TEXT,
     script_sha256   TEXT,

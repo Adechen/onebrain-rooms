@@ -276,9 +276,11 @@ impl ExecutorApprovalBridge {
         if request.options.is_empty() {
             return Err(ExecutorApprovalError::Cancelled);
         }
+        // Judge the same command the card shows and a rule would match, wherever
+        // the agent put it (top level, metadata, ACP raw input, argv array).
         let risk = super::risk::assess(
             &request.tool_name,
-            &request.tool_input,
+            &normalize_display_input(request.tool_input.clone()),
             self.scope.workspace_root.as_deref(),
         );
         let remembered = if risk.dangerous {
@@ -290,6 +292,7 @@ impl ExecutorApprovalBridge {
             if let Some(rule) = memory::matching_rule(
                 &self.db.pool,
                 remembered.agent_id,
+                &self.scope.runner,
                 self.scope.session_id,
                 self.scope.workspace_root.as_deref(),
                 &remembered.candidate,
@@ -300,6 +303,10 @@ impl ExecutorApprovalBridge {
                 return Ok(remembered.allow_option_id.clone());
             }
             request.options = memory::offered_options(&request.options, &remembered.candidate);
+        } else {
+            // An agent's own "always allow" lives in its cache, out of reach of
+            // revoking; OneBrain's remembered choices replace it.
+            request.options = memory::without_native_always(&request.options);
         }
         let selected = self.ask(request, risk, cancel).await?;
         match &remembered {
@@ -317,7 +324,9 @@ impl ExecutorApprovalBridge {
             .find(|option| option.kind == "allow_once")?
             .option_id
             .clone();
-        let command = display_input_command(&request.tool_input);
+        // Only the call's own command field: a display hint such as an
+        // OpenCode permission pattern may not be everything that runs.
+        let command = direct_command(&request.tool_input);
         let candidate = memory::candidate(
             &request.tool_name,
             command.as_deref(),
@@ -703,34 +712,7 @@ async fn restore_agent_if_no_pending(
 /// The command of a tool call, for display. A string, or an argv array such
 /// as Codex's `["bash", "-lc", "..."]`, joined back into one shell line.
 fn display_input_command(value: &Value) -> Option<String> {
-    let as_command = |command: &Value| -> Option<String> {
-        let text = match command {
-            Value::String(text) => text.clone(),
-            Value::Array(parts) => {
-                let words: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
-                if words.len() != parts.len() {
-                    return None;
-                }
-                shlex::try_join(words.iter().copied()).unwrap_or_else(|_| words.join(" "))
-            }
-            _ => return None,
-        };
-        let text = text.trim();
-        (!text.is_empty()).then(|| text.to_string())
-    };
-    let direct = [
-        "/command",
-        "/metadata/command",
-        "/tool_call/rawInput/command",
-        "/tool_call/raw_input/command",
-        "/toolCall/rawInput/command",
-        "/toolCall/raw_input/command",
-        "/tool_call/command",
-        "/toolCall/command",
-    ]
-    .into_iter()
-    .find_map(|pointer| value.pointer(pointer).and_then(as_command));
-    direct.or_else(|| {
+    direct_command(value).or_else(|| {
         let permission = value
             .pointer("/permission")
             .and_then(Value::as_str)
@@ -748,6 +730,37 @@ fn display_input_command(value: &Value) -> Option<String> {
             .filter(|command| !command.is_empty())
             .map(str::to_string)
     })
+}
+
+/// The command from the call's own command field, wherever the agent puts it.
+fn direct_command(value: &Value) -> Option<String> {
+    let as_command = |command: &Value| -> Option<String> {
+        let text = match command {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => {
+                let words: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+                if words.len() != parts.len() {
+                    return None;
+                }
+                shlex::try_join(words.iter().copied()).unwrap_or_else(|_| words.join(" "))
+            }
+            _ => return None,
+        };
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    [
+        "/command",
+        "/metadata/command",
+        "/tool_call/rawInput/command",
+        "/tool_call/raw_input/command",
+        "/toolCall/rawInput/command",
+        "/toolCall/raw_input/command",
+        "/tool_call/command",
+        "/toolCall/command",
+    ]
+    .into_iter()
+    .find_map(|pointer| value.pointer(pointer).and_then(as_command))
 }
 
 fn normalize_display_input(mut value: Value) -> Value {
@@ -1033,6 +1046,50 @@ mod approval_flow_tests {
             }
             sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    async fn offered_kinds(input: serde_json::Value, call: &str) -> (Vec<String>, bool) {
+        let (db, scope) = setup_bridge().await;
+        let bridge = ExecutorApprovalBridge::new(db.clone(), scope.clone());
+        let mut request = command_request("unused", call);
+        request.tool_input = input;
+        let asking = tokio::spawn(async move {
+            bridge
+                .request_acp_tool_approval(request, CancellationToken::new())
+                .await
+        });
+        let pending = next_pending(&db, scope.session_id).await;
+        asking.abort();
+        let kinds = pending
+            .options
+            .0
+            .iter()
+            .map(|option| option.kind.clone())
+            .collect();
+        let dangerous = pending.risk.as_ref().is_some_and(|risk| risk.dangerous);
+        (kinds, dangerous)
+    }
+
+    #[tokio::test]
+    async fn the_risk_check_reads_the_command_wherever_the_agent_put_it() {
+        // An OpenCode-style metadata command is judged like a top-level one,
+        // so a dangerous call gets no remembered choice.
+        let (kinds, dangerous) =
+            offered_kinds(json!({"metadata": {"command": "shutdown -h now"}}), "meta").await;
+        assert!(dangerous);
+        assert_eq!(kinds, ["allow_once", "reject_once"]);
+    }
+
+    #[tokio::test]
+    async fn a_permission_pattern_alone_is_not_remembered() {
+        // A pattern may not be everything that runs: allow once only, and the
+        // agent's own "always" is not offered either.
+        let (kinds, _) = offered_kinds(
+            json!({"permission": "bash", "patterns": ["ls", "rm -rf build"]}),
+            "pattern",
+        )
+        .await;
+        assert_eq!(kinds, ["allow_once", "reject_once"]);
     }
 
     #[tokio::test]

@@ -7,13 +7,20 @@
 //! one-time allow. So every agent behaves the same, revoking a rule works at
 //! once, and every call that went through is in the activity log.
 //!
-//! What a rule matches is deliberately narrow:
-//! - a shell command matches only the exact same command line, never a
-//!   prefix, so `node a.mjs && rm -rf ~` does not ride on `node a.mjs`;
-//! - a workspace-wide rule is not offered for a compound command (`;`, `&&`,
-//!   `|`, `$(`, backticks, redirects) or for inline code (`node -e`);
-//! - a command that runs a script pins the script's SHA-256, so an edited
-//!   script, by a person or an agent, is asked about again;
+//! What a rule matches is deliberately narrow. When OneBrain cannot tell
+//! exactly what a call runs, it offers no remembered choice at all:
+//! - a shell command matches only the exact same command line, from the
+//!   same agent and runner, in the same working directory; never a prefix;
+//! - the command must be the call's own command field, not a display hint
+//!   such as a permission pattern;
+//! - network access, extra sandbox permissions, and commands that look like
+//!   they carry a credential are never remembered;
+//! - a workspace-wide rule needs a command whose effect is pinned: a script
+//!   run as `interpreter script` or `./script`, pinned by SHA-256 so an
+//!   edited script is asked about again, or a plain program that is not a
+//!   launcher, package manager or build tool (those run code the command
+//!   line does not show). Compound commands, inline code, and a working
+//!   directory other than the workspace stay in the chat;
 //! - a file tool matches its path, and only for the rest of the chat;
 //! - a dangerous call is never remembered and never let through by a rule.
 
@@ -31,6 +38,10 @@ pub const REMEMBER_PROJECT_OPTION_ID: &str = "onebrain:remember_project";
 pub const REMEMBER_SESSION_KIND: &str = "remember_session";
 pub const REMEMBER_PROJECT_KIND: &str = "remember_project";
 
+pub const KIND_COMMAND: &str = "command";
+pub const KIND_FILE: &str = "file";
+
+/// Programs that run a script named on the command line.
 const INTERPRETERS: &[&str] = &[
     "node",
     "python",
@@ -41,19 +52,43 @@ const INTERPRETERS: &[&str] = &[
     "osascript",
     "ruby",
     "perl",
+    "php",
     "bun",
     "deno",
     "tsx",
     "ts-node",
 ];
-const INLINE_CODE_FLAGS: &[&str] = &["-e", "-c", "-p", "--eval", "--print", "-"];
+/// Programs that run code the command line does not show: other programs,
+/// package scripts, build files, hooks or aliases. Never workspace-wide.
+const LAUNCHERS: &[&str] = &[
+    "env", "sudo", "doas", "su", "xargs", "nohup", "time", "timeout", "nice", "exec", "command",
+    "eval", "source", ".", "watch", "npx", "pnpx", "bunx", "npm", "pnpm", "yarn", "corepack", "uv",
+    "uvx", "pip", "pip3", "pipx", "poetry", "make", "just", "cargo", "go", "gradle", "gradlew",
+    "mvn", "rake", "bundle", "docker", "podman", "ssh", "scp", "rsync", "open", "git", "fish",
+    "dash", "ksh", "csh", "tcsh",
+];
+const SECRET_HINTS: &[&str] = &[
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "api_key",
+    "apikey",
+    "api-key",
+    "authorization",
+    "bearer ",
+    "private_key",
+];
 const MAX_SCRIPT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What a remembered rule for one call would match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
+    pub kind: &'static str,
     pub tool_name: String,
     pub match_key: String,
+    /// The working directory the call names, when it names one.
+    pub cwd: Option<String>,
     /// Whether "remember for this project" may be offered.
     pub project_allowed: bool,
     /// The script the command runs, and its content hash.
@@ -61,23 +96,35 @@ pub struct Candidate {
 }
 
 /// The rule a call could be remembered as, or `None` when it cannot be
-/// remembered at all (no command and no file path to pin it to).
+/// remembered at all. `command` must be the call's own command field.
 pub fn candidate(
     tool_name: &str,
     command: Option<&str>,
     input: &Value,
     root: Option<&Path>,
 ) -> Option<Candidate> {
+    if widens_access(input) {
+        return None;
+    }
+    let cwd = call_cwd(input);
     if let Some(command) = command.map(str::trim).filter(|c| !c.is_empty()) {
-        let pinned = root.and_then(|root| pin_command(command, root));
+        let lower = command.to_ascii_lowercase();
+        if SECRET_HINTS.iter().any(|hint| lower.contains(hint)) {
+            return None;
+        }
+        let pinned = root
+            .filter(|root| cwd.as_deref().is_none_or(|cwd| same_dir(cwd, root)))
+            .and_then(|root| pin_command(command, root));
         let (project_allowed, script) = match pinned {
             Some(Pin::Plain) => (true, None),
             Some(Pin::Script(path, hash)) => (true, Some((path, hash))),
             None => (false, None),
         };
         return Some(Candidate {
+            kind: KIND_COMMAND,
             tool_name: tool_name.to_string(),
             match_key: command.to_string(),
+            cwd,
             project_allowed,
             script,
         });
@@ -88,15 +135,48 @@ pub fn candidate(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(|path| Candidate {
+            kind: KIND_FILE,
             tool_name: tool_name.to_string(),
             match_key: path.to_string(),
+            cwd,
             project_allowed: false,
             script: None,
         })
 }
 
+/// Network access and extra sandbox permissions are granted wider than the
+/// command they come with, so they are asked about every time.
+fn widens_access(input: &Value) -> bool {
+    let present = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
+    [input, input.get("params").unwrap_or(&Value::Null)]
+        .into_iter()
+        .any(|level| {
+            present(level.get("networkApprovalContext"))
+                || present(level.get("network_approval_context"))
+                || present(level.get("additionalPermissions"))
+                || present(level.get("additional_permissions"))
+        })
+}
+
+fn call_cwd(input: &Value) -> Option<String> {
+    [input.get("cwd"), input.pointer("/params/cwd")]
+        .into_iter()
+        .flatten()
+        .find_map(Value::as_str)
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+        .map(str::to_string)
+}
+
+fn same_dir(cwd: &str, root: &Path) -> bool {
+    match (Path::new(cwd).canonicalize(), root.canonicalize()) {
+        (Ok(cwd), Ok(root)) => cwd == root,
+        _ => false,
+    }
+}
+
 enum Pin {
-    /// A single program with arguments; nothing on disk to pin.
+    /// A single program that is not a launcher; nothing on disk to pin.
     Plain,
     /// Runs this script (path as written, SHA-256 of its content).
     Script(String, String),
@@ -114,26 +194,29 @@ fn pin_command(command: &str, root: &Path) -> Option<Pin> {
     }
     let words = shlex::split(command)?;
     let program = words.first()?;
-    let name = Path::new(program).file_name()?.to_str()?;
-    if INTERPRETERS.contains(&name) {
-        let mut rest = words[1..].iter();
-        let script = loop {
-            let word = rest.next()?;
-            if INLINE_CODE_FLAGS.contains(&word.as_str()) {
-                return None;
-            }
-            if !word.starts_with('-') {
-                break word;
-            }
-        };
-        let hash = script_hash(root, script)?;
-        return Some(Pin::Script(script.clone(), hash));
-    }
+    // `./run.sh`, `scripts/run.sh`: the program is itself the script.
     if program.contains('/') {
         let hash = script_hash(root, program)?;
         return Some(Pin::Script(program.clone(), hash));
     }
+    let name = program.as_str();
+    if is_interpreter(name) {
+        // Only `interpreter script ...`: a flag before the script may load
+        // other code (`-r`, `--require`, `-m`) or run inline code (`-e`).
+        let script = words.get(1).filter(|word| !word.starts_with('-'))?;
+        let hash = script_hash(root, script)?;
+        return Some(Pin::Script(script.clone(), hash));
+    }
+    if LAUNCHERS.contains(&name) {
+        return None;
+    }
     Some(Pin::Plain)
+}
+
+/// `python3.12`, `node22` and the like count as their interpreter.
+fn is_interpreter(name: &str) -> bool {
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    INTERPRETERS.contains(&name) || INTERPRETERS.contains(&base)
 }
 
 /// SHA-256 of a script inside the workspace, or `None` when it is not a
@@ -166,6 +249,7 @@ pub fn workspace_key(root: Option<&Path>) -> Option<String> {
 pub async fn matching_rule(
     pool: &SqlitePool,
     agent_id: Uuid,
+    runner: &str,
     session_id: Uuid,
     root: Option<&Path>,
     candidate: &Candidate,
@@ -173,11 +257,16 @@ pub async fn matching_rule(
     let workspace = workspace_key(root);
     let rules = ApprovalRule::find_matching(
         pool,
-        agent_id,
+        &db::models::approval_rule::RuleKey {
+            agent_id,
+            runner,
+            request_kind: candidate.kind,
+            tool_name: &candidate.tool_name,
+            match_key: &candidate.match_key,
+            cwd: candidate.cwd.as_deref(),
+        },
         session_id,
         workspace.as_deref(),
-        &candidate.tool_name,
-        &candidate.match_key,
     )
     .await
     .ok()?;
@@ -194,17 +283,31 @@ pub async fn matching_rule(
         })
 }
 
-/// The options to show: the agent's own, with its "always" choices replaced
-/// by OneBrain's remembered ones, which come right after its one-time allow.
+fn is_native_always(option: &ExecutorApprovalOption) -> bool {
+    option.kind.starts_with("allow") && option.kind.contains("always")
+}
+
+/// The agent's own options without its "always allow" ones, which the agent
+/// would keep in its own cache where OneBrain cannot revoke them. Left as is
+/// when "always allow" is the only way to allow.
+pub fn without_native_always(options: &[ExecutorApprovalOption]) -> Vec<ExecutorApprovalOption> {
+    if !options.iter().any(|option| option.kind == "allow_once") {
+        return options.to_vec();
+    }
+    options
+        .iter()
+        .filter(|option| !is_native_always(option))
+        .cloned()
+        .collect()
+}
+
+/// The options to show: the agent's own without its "always" choices, plus
+/// OneBrain's remembered ones right after its one-time allow.
 pub fn offered_options(
     options: &[ExecutorApprovalOption],
     candidate: &Candidate,
 ) -> Vec<ExecutorApprovalOption> {
-    let mut offered: Vec<_> = options
-        .iter()
-        .filter(|option| !(option.kind.starts_with("allow") && option.kind.contains("always")))
-        .cloned()
-        .collect();
+    let mut offered = without_native_always(options);
     let at = offered
         .iter()
         .position(|option| option.kind == "allow_once")
@@ -258,8 +361,10 @@ pub fn new_rule(
         workspace_root,
         agent_id,
         runner: runner.to_string(),
+        request_kind: candidate.kind.to_string(),
         tool_name: candidate.tool_name.clone(),
         match_key: candidate.match_key.clone(),
+        cwd: candidate.cwd.clone(),
         script_path,
         script_sha256,
     })
@@ -283,17 +388,17 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_command_can_be_remembered_for_the_project() {
+    fn a_plain_program_can_be_remembered_for_the_project() {
         let dir = project();
-        let plain = for_command("pnpm test", dir.path());
+        let plain = for_command("safaridriver -p 48763", dir.path());
         assert!(plain.project_allowed);
-        assert_eq!(plain.match_key, "pnpm test");
+        assert_eq!(plain.kind, KIND_COMMAND);
         assert!(plain.script.is_none());
-        assert!(for_command("safaridriver -p 48763", dir.path()).project_allowed);
+        assert!(for_command("ls -la", dir.path()).project_allowed);
     }
 
     #[test]
-    fn compound_commands_and_inline_code_stay_in_the_chat() {
+    fn what_the_command_line_does_not_show_stays_in_the_chat() {
         let dir = project();
         for command in [
             "node scripts/review.mjs && rm -rf build",
@@ -303,11 +408,20 @@ mod tests {
             "echo `id`",
             "ls > out.txt",
             "node -e 'process.exit(0)'",
+            "node --require ./hook.js scripts/review.mjs",
+            "python3 -m http.server",
             "osascript -e 'do shell script \"id\"'",
             "python3",
+            "python3.12 -c 'print(1)'",
             "node scripts/missing.mjs",
             "node ../outside.mjs",
             "bash 'unbalanced",
+            "env node scripts/review.mjs",
+            "npx some-tool",
+            "pnpm test",
+            "make deploy",
+            "git status",
+            "sudo ls",
         ] {
             let c = for_command(command, dir.path());
             assert!(!c.project_allowed, "{command} must not be project-wide");
@@ -329,19 +443,64 @@ mod tests {
                 .0,
             "./scripts/review.mjs"
         );
+        assert!(for_command("node22 scripts/review.mjs", dir.path()).project_allowed);
+    }
+
+    #[test]
+    fn another_working_directory_stays_in_the_chat() {
+        let dir = project();
+        let sub = dir.path().join("scripts");
+        let elsewhere = candidate(
+            "bash",
+            Some("ls"),
+            &json!({"params": {"cwd": sub.to_string_lossy()}}),
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert!(!elsewhere.project_allowed);
+        assert_eq!(elsewhere.cwd.as_deref(), Some(&*sub.to_string_lossy()));
+        let at_root = candidate(
+            "bash",
+            Some("ls"),
+            &json!({"cwd": dir.path().to_string_lossy()}),
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert!(at_root.project_allowed);
+    }
+
+    #[test]
+    fn network_extra_permissions_and_credentials_are_never_remembered() {
+        let dir = project();
+        let network = json!({"params": {"networkApprovalContext": {"host": "x.com"}}});
+        assert!(candidate("bash", Some("curl x.com"), &network, Some(dir.path())).is_none());
+        let extra = json!({"params": {"additionalPermissions": {}}});
+        assert!(candidate("bash", Some("ls"), &extra, Some(dir.path())).is_none());
+        let null_extra = json!({"params": {"additionalPermissions": null}});
+        assert!(candidate("bash", Some("ls"), &null_extra, Some(dir.path())).is_some());
+        assert!(
+            candidate(
+                "bash",
+                Some("curl -H 'Authorization: Bearer abc' x"),
+                &json!({}),
+                None
+            )
+            .is_none()
+        );
+        assert!(candidate("bash", Some("export API_KEY=abc"), &json!({}), None).is_none());
     }
 
     #[test]
     fn a_file_tool_is_remembered_by_path_and_only_for_the_chat() {
         let c = candidate("edit", None, &json!({"file_path": "src/a.rs"}), None).unwrap();
+        assert_eq!(c.kind, KIND_FILE);
         assert_eq!(c.match_key, "src/a.rs");
         assert!(!c.project_allowed);
         assert!(candidate("fetch", None, &json!({"url": "https://x"}), None).is_none());
     }
 
-    #[test]
-    fn remembered_options_replace_the_agents_always_choices() {
-        let options = [
+    fn options() -> [ExecutorApprovalOption; 4] {
+        [
             ("allow", "allow_once"),
             ("always", "allow_always"),
             ("never", "reject_always"),
@@ -351,7 +510,12 @@ mod tests {
             option_id: id.to_string(),
             kind: kind.to_string(),
             label: id.to_string(),
-        });
+        })
+    }
+
+    #[test]
+    fn remembered_options_replace_the_agents_always_choices() {
+        let options = options();
         let dir = project();
         let ids = |c: &Candidate| -> Vec<String> {
             offered_options(&options, c)
@@ -360,7 +524,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            ids(&for_command("pnpm test", dir.path())),
+            ids(&for_command("ls -la", dir.path())),
             [
                 "allow",
                 REMEMBER_SESSION_OPTION_ID,
@@ -373,6 +537,21 @@ mod tests {
             ids(&for_command("git status; ls", dir.path())),
             ["allow", REMEMBER_SESSION_OPTION_ID, "never", "deny"]
         );
+    }
+
+    #[test]
+    fn native_always_is_dropped_unless_it_is_the_only_allow() {
+        let ids: Vec<_> = without_native_always(&options())
+            .into_iter()
+            .map(|option| option.option_id)
+            .collect();
+        assert_eq!(ids, ["allow", "never", "deny"]);
+        let only_always = [ExecutorApprovalOption {
+            option_id: "always".to_string(),
+            kind: "allow_always".to_string(),
+            label: "always".to_string(),
+        }];
+        assert_eq!(without_native_always(&only_always).len(), 1);
     }
 
     #[test]
@@ -402,6 +581,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rule.session_id, Some(session));
+        assert_eq!(rule.request_kind, KIND_COMMAND);
         assert!(rule.workspace_root.is_none());
     }
 }

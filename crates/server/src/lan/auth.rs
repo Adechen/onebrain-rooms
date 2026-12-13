@@ -123,6 +123,9 @@ fn blocked(path: &str) -> bool {
         || path.starts_with("/api/lan/")
         || path == "/api/admin"
         || path.starts_with("/api/admin/")
+        // Remembered approvals (and the commands they hold) are managed on the Mac.
+        || path == "/api/approval-rules"
+        || path.starts_with("/api/approval-rules/")
         // Terminal conversations on the Mac list other projects' requests.
         || (path.starts_with("/api/chat/sessions/")
             && (path.ends_with("/cli-sessions") || path.ends_with("/resume-cli-session")))
