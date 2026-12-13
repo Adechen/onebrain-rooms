@@ -150,7 +150,7 @@ export function WorkspaceFilePreview({
 
   return (
     <aside
-      className="paper-file-preview absolute inset-3 z-30 flex flex-col rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface,var(--paper))] shadow-lg"
+      className="paper-file-preview absolute inset-3 z-30 flex flex-col rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-lg"
       aria-label={t("filePreview.title", { name: fileName(path) })}
     >
       <header className="flex items-center gap-2 border-b border-[var(--hairline)] px-3 py-2 text-[13px] text-[var(--ink)]">

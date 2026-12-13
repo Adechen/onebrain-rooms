@@ -1891,7 +1891,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               />
             )}
             {focusedRoundId && (
-              <div className="paper-chat-round sticky top-0 z-10 flex items-center justify-center gap-2 bg-[var(--paper,var(--surface))] py-2 text-[12px] text-[var(--ink-tertiary)]">
+              <div className="paper-chat-round sticky top-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface-1)] py-2 text-[12px] text-[var(--ink-tertiary)]">
                 <Focus className="h-3.5 w-3.5" />
                 <span>{t("chat.round.banner", { count: displayedMessages.length })}</span>
                 <button
@@ -2358,7 +2358,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         {forwardMenuMessageId === msg.id && (
                           <div
                             role="menu"
-                            className="paper-forward-menu absolute right-0 top-7 z-20 min-w-[140px] rounded-md border border-[var(--line)] bg-[var(--surface,var(--paper))] py-1 shadow-md"
+                            className="paper-forward-menu absolute right-0 top-7 z-20 min-w-[140px] rounded-md border border-[var(--line)] bg-[var(--surface-1)] py-1 shadow-md"
                             onClick={(event) => event.stopPropagation()}
                           >
                             {members
@@ -2502,7 +2502,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             />
           )}
           {draftPickIds.size > 0 && markdownDraftText === null && (
-            <div className="paper-draft-bar absolute bottom-3 right-3 z-10 flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface,var(--paper))] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md">
+            <div className="paper-draft-bar absolute bottom-3 right-3 z-10 flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md">
               <FilePlus className="h-3.5 w-3.5 text-[var(--primary)]" />
               <span>{t("draft.picked", { count: draftPickIds.size })}</span>
               <button
@@ -2522,7 +2522,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             </div>
           )}
           {markdownDraftText !== null && (
-            <div className="paper-draft-preview absolute inset-x-3 bottom-3 top-12 z-20 flex flex-col gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface,var(--paper))] p-3 shadow-lg">
+            <div className="paper-draft-preview absolute inset-x-3 bottom-3 top-12 z-20 flex flex-col gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] p-3 shadow-lg">
               <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--ink)]">
                 <FilePlus className="h-3.5 w-3.5" />
                 <span className="flex-1">{t("draft.previewTitle", { count: draftPickIds.size })}</span>
@@ -2575,7 +2575,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           {unseenReplyCount > 0 && (
             <button
               type="button"
-              className="paper-chat-new-replies absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface,var(--paper))] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-hover,var(--paper))]"
+              className="paper-chat-new-replies absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
               onClick={jumpToNewReplies}
             >
               {t("chat.newReplies", { count: unseenReplyCount })}

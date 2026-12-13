@@ -64,7 +64,7 @@ export function SessionOverviewDrawer({
 
   return (
     <aside
-      className="paper-session-overview absolute bottom-3 right-3 top-3 z-20 flex w-[min(420px,calc(100%-1.5rem))] flex-col rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface,var(--paper))] shadow-lg"
+      className="paper-session-overview absolute bottom-3 right-3 top-3 z-20 flex w-[min(420px,calc(100%-1.5rem))] flex-col rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-lg"
       aria-label={t("overview.title")}
     >
       <header className="flex items-center gap-2 border-b border-[var(--hairline)] px-3 py-2 text-[13px] font-semibold text-[var(--ink)]">
