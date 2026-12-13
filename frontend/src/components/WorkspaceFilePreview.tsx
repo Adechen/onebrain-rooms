@@ -6,6 +6,10 @@ import { copyPlainText } from "@/lib/clipboard";
 
 const isMarkdownPath = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
 
+/** Image types the backend serves for preview; keep in step with filesystem.rs. */
+export const isPreviewImagePath = (path: string) =>
+  /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg|heic|heif)$/i.test(path);
+
 const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
 /**
@@ -32,11 +36,17 @@ export function WorkspaceFilePreview({
 }) {
   const [file, setFile] = useState<WorkspaceFileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const isImage = isPreviewImagePath(path);
+  const imageUrl = isImage
+    ? filesystemApi.workspaceImageUrl(sessionId, path, workspacePath)
+    : null;
 
   useEffect(() => {
     let cancelled = false;
     setFile(null);
     setError(null);
+    // Images load straight from their URL; only text is fetched here.
+    if (isPreviewImagePath(path)) return;
     filesystemApi
       .readWorkspaceFile(sessionId, path, workspacePath)
       .then((result) => {
@@ -64,6 +74,13 @@ export function WorkspaceFilePreview({
   }, [onClose]);
 
   const download = () => {
+    if (imageUrl) {
+      const link = document.createElement("a");
+      link.href = imageUrl;
+      link.download = fileName(path);
+      link.click();
+      return;
+    }
     if (!file) return;
     const url = URL.createObjectURL(
       new Blob([file.content], { type: "text/plain;charset=utf-8" }),
@@ -103,7 +120,7 @@ export function WorkspaceFilePreview({
         <button
           type="button"
           className={iconButton}
-          disabled={!file}
+          disabled={!file && !imageUrl}
           onClick={download}
           title={t("filePreview.download")}
           aria-label={t("filePreview.download")}
@@ -136,6 +153,15 @@ export function WorkspaceFilePreview({
           <p className="text-[12px] text-[var(--danger,#c0392b)]">
             {t("filePreview.error")}: {error}
           </p>
+        ) : imageUrl ? (
+          <div className="flex min-h-full items-center justify-center">
+            <img
+              src={imageUrl}
+              alt={fileName(path)}
+              className="max-h-full max-w-full object-contain"
+              onError={() => setError(t("filePreview.imageError"))}
+            />
+          </div>
         ) : file === null ? (
           <p className="text-[12px] text-[var(--ink-tertiary)]">{t("filePreview.loading")}</p>
         ) : (

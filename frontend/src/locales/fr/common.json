@@ -529,6 +529,7 @@
   "filePreview.close": "Fermer",
   "filePreview.loading": "Chargement…",
   "filePreview.error": "Impossible d’ouvrir le fichier",
+  "filePreview.imageError": "Impossible d’afficher l’image. Elle n’a peut-être pas été mentionnée dans cette conversation, dépasse 20 Mo ou utilise un format que ce navigateur ne prend pas en charge.",
   "filePreview.truncated": "Seul le premier Mo est affiché.",
   "filePreview.copied": "Copié",
   "filePreview.copyFailed": "Copie impossible",

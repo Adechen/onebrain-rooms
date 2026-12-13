@@ -323,11 +323,13 @@ async fn file_mentioned_in_session(
     Ok(false)
 }
 
-pub async fn read_workspace_file(
-    State(deployment): State<DeploymentImpl>,
-    Query(query): Query<WorkspaceFileQuery>,
-) -> Result<ResponseJson<ApiResponse<WorkspaceFileContent>>, ApiError> {
-    let pool = &deployment.db().pool;
+/// The checks every preview passes: the file is inside one of the chat's
+/// workspaces and the chat mentioned its exact path. `Ok(Err(..))` is a
+/// refusal to show the user; `Err(..)` is a server error.
+async fn authorize_workspace_file(
+    pool: &sqlx::SqlitePool,
+    query: &WorkspaceFileQuery,
+) -> Result<Result<(PathBuf, PathBuf), String>, ApiError> {
     let workspace_paths = list_open_workspace_paths(pool, query.session_id)
         .await
         .map_err(|err| ApiError::BadRequest(err.to_string()))?;
@@ -339,17 +341,28 @@ pub async fn read_workspace_file(
             .map_err(|err| ApiError::BadRequest(err.to_string()))?;
     let (root, relative) = match resolved {
         Ok(found) => found,
-        Err(message) => return Ok(ResponseJson(ApiResponse::error(&message))),
+        Err(message) => return Ok(Err(message)),
     };
     let candidates = mention_candidates_in(&query.path, &relative, Some(&root));
     if !file_mentioned_in_session(pool, query.session_id, &candidates)
         .await
         .map_err(|err| ApiError::BadRequest(err.to_string()))?
     {
-        return Ok(ResponseJson(ApiResponse::error(
-            "Only files mentioned in this chat can be previewed",
-        )));
+        return Ok(Err(
+            "Only files mentioned in this chat can be previewed".to_string()
+        ));
     }
+    Ok(Ok((root, relative)))
+}
+
+pub async fn read_workspace_file(
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<WorkspaceFileQuery>,
+) -> Result<ResponseJson<ApiResponse<WorkspaceFileContent>>, ApiError> {
+    let (root, relative) = match authorize_workspace_file(&deployment.db().pool, &query).await? {
+        Ok(found) => found,
+        Err(message) => return Ok(ResponseJson(ApiResponse::error(&message))),
+    };
     let result =
         tokio::task::spawn_blocking(move || read_resolved_workspace_file(&root, &relative))
             .await
@@ -358,6 +371,86 @@ pub async fn read_workspace_file(
         Ok(file) => ApiResponse::success(file),
         Err(message) => ApiResponse::error(&message),
     }))
+}
+
+/// Largest image the preview serves.
+const WORKSPACE_IMAGE_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The image type for a preview, from the file name. Anything else is
+/// refused, so this endpoint only ever serves pictures.
+fn workspace_image_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        _ => return None,
+    })
+}
+
+fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let file = open_beneath(root, relative).map_err(|_| "Could not open the file".to_string())?;
+    let metadata = file.metadata().map_err(|err| err.to_string())?;
+    if !metadata.is_file() {
+        return Err("Path is not a file".to_string());
+    }
+    if metadata.len() > WORKSPACE_IMAGE_PREVIEW_BYTES {
+        return Err("The image is too large to preview".to_string());
+    }
+    let mut bytes = Vec::new();
+    file.take(WORKSPACE_IMAGE_PREVIEW_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > WORKSPACE_IMAGE_PREVIEW_BYTES {
+        return Err("The image is too large to preview".to_string());
+    }
+    Ok(bytes)
+}
+
+/// An image a reply mentioned, served under the same checks as text preview
+/// and with the sandboxed headers used for every user or agent file.
+pub async fn read_workspace_image(
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<WorkspaceFileQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let refuse = |status: StatusCode, message: String| (status, message).into_response();
+    let Some(content_type) = workspace_image_type(Path::new(&query.path)) else {
+        return Ok(refuse(StatusCode::BAD_REQUEST, "Not an image".to_string()));
+    };
+    let (root, relative) = match authorize_workspace_file(&deployment.db().pool, &query).await? {
+        Ok(found) => found,
+        Err(message) => return Ok(refuse(StatusCode::FORBIDDEN, message)),
+    };
+    let name = relative
+        .file_name()
+        .map(|name| name.to_string_lossy().replace(['"', '\\', '\r', '\n'], "_"))
+        .unwrap_or_else(|| "image".to_string());
+    let bytes =
+        tokio::task::spawn_blocking(move || read_resolved_workspace_image(&root, &relative))
+            .await
+            .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(message) => return Ok(refuse(StatusCode::UNPROCESSABLE_ENTITY, message)),
+    };
+    let serve = crate::routes::untrusted_file::serve_as(Some(content_type));
+    crate::routes::untrusted_file::apply(axum::response::Response::builder(), &serve)
+        .header(
+            axum::http::header::CONTENT_DISPOSITION,
+            crate::routes::untrusted_file::disposition(&serve, &name),
+        )
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from(bytes))
+        .map_err(|err| ApiError::BadRequest(err.to_string()))
 }
 
 fn filesystem_error_response<T>(
@@ -1014,6 +1107,7 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/filesystem/select-directory", post(select_directory))
         .route("/filesystem/open-in-explorer", post(open_in_explorer))
         .route("/filesystem/workspace-file", get(read_workspace_file))
+        .route("/filesystem/workspace-image", get(read_workspace_image))
 }
 
 #[cfg(test)]
@@ -1143,6 +1237,39 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn only_image_files_are_served_as_images() {
+        assert_eq!(
+            workspace_image_type(Path::new("shots/a.PNG")),
+            Some("image/png")
+        );
+        assert_eq!(
+            workspace_image_type(Path::new("a.jpeg")),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            workspace_image_type(Path::new("logo.svg")),
+            Some("image/svg+xml")
+        );
+        assert_eq!(workspace_image_type(Path::new("page.html")), None);
+        assert_eq!(workspace_image_type(Path::new(".env")), None);
+        assert_eq!(workspace_image_type(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn image_reads_stay_beneath_the_workspace_and_under_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a.png"), [0x89, b'P', b'N', b'G', 0]).unwrap();
+        assert_eq!(
+            read_resolved_workspace_image(root.path(), Path::new("a.png")).unwrap(),
+            vec![0x89, b'P', b'N', b'G', 0]
+        );
+        assert!(read_resolved_workspace_image(root.path(), Path::new("missing.png")).is_err());
+        let big = std::fs::File::create(root.path().join("big.png")).unwrap();
+        big.set_len(WORKSPACE_IMAGE_PREVIEW_BYTES + 1).unwrap();
+        assert!(read_resolved_workspace_image(root.path(), Path::new("big.png")).is_err());
     }
 
     #[test]

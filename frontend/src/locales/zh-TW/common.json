@@ -529,6 +529,7 @@
   "filePreview.close": "關閉",
   "filePreview.loading": "載入中…",
   "filePreview.error": "無法開啟檔案",
+  "filePreview.imageError": "圖片無法顯示：可能不是這個對話提過的檔案、超過 20 MB，或這個瀏覽器不支援該格式。",
   "filePreview.truncated": "只顯示前 1 MB。",
   "filePreview.copied": "已複製",
   "filePreview.copyFailed": "複製失敗",

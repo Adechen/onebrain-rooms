@@ -529,6 +529,7 @@
   "filePreview.close": "Close",
   "filePreview.loading": "Loading…",
   "filePreview.error": "Could not open the file",
+  "filePreview.imageError": "The image could not be shown. It may not be mentioned in this chat, be larger than 20 MB, or use a format this browser cannot display.",
   "filePreview.truncated": "Only the first 1 MB is shown.",
   "filePreview.copied": "Copied",
   "filePreview.copyFailed": "Could not copy",
