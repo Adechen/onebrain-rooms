@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { ResourceStateNotice } from '@/components/ResourceState';
 import {
   DropdownSelect,
@@ -129,7 +130,7 @@ export const DropdownsWorkspace: React.FC = () => {
             options={memberOptions}
             placeholder="Select agents"
             searchPlaceholder={t('agentSearchPlaceholder')}
-            disabled={membersAsync.loading}
+            disabled={isLoadingWithoutData(membersAsync)}
             defaultOpen
             onChange={handleSelectAgents}
             formatValueLabel={(selectedOptions) =>

@@ -3,6 +3,7 @@ import { Brain, Check, Copy, MessagesSquare, RefreshCw, Users } from 'lucide-rea
 import { agentRuntimeApi, chatMessagesApi } from '@/lib/api';
 import { copyPlainText } from '@/lib/clipboard';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { AgentCharacterAvatar } from './AgentCharacterAvatar';
 import { runtimeDisplayName } from './AddAgentSheet';
 
@@ -49,7 +50,7 @@ export function WelcomeGuide({ sessionId, onCreateGroup, onFinish }: {
   const ready = (runtimes ?? []).filter(item => item.ready);
   const agentsDone = sessionId !== null;
   const sendExample = async (example: Example) => {
-    if (!sessionId || !members.length || membersAsync.loading || membersAsync.error || sending || sent) return;
+    if (!sessionId || !members.length || isLoadingWithoutData(membersAsync) || membersAsync.error || sending || sent) return;
     setSending(true);
     setSendError('');
     try {
@@ -163,7 +164,7 @@ export function WelcomeGuide({ sessionId, onCreateGroup, onFinish }: {
               {!sent && <>
                 {examplesFor(members.map(member => member.name.replace(/^@/, '')), locale).map(example => (
                   <button key={example.note} type="button" className="ui-panel ui-empty-chat-example"
-                    disabled={sending || membersAsync.loading || !!membersAsync.error || !members.length}
+                    disabled={sending || isLoadingWithoutData(membersAsync) || !!membersAsync.error || !members.length}
                     onClick={() => void sendExample(example)}>
                     <small>{example.note}</small><span>{example.text}</span>
                   </button>

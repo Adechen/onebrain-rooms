@@ -7,6 +7,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -49,6 +50,7 @@ import {
 } from '@/lib/mappers';
 import { resolveMessageReferences } from '@/lib/messageReferences';
 import { beginLoad, fail, initialAsync, succeed } from '@/lib/asyncResource';
+import { createLatestRequest } from '@/lib/latestRequest';
 import {
   hasRunningWorkflowActivity,
   isWorkflowSidebarRunning,
@@ -1083,6 +1085,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [mergeMemberQueueSnapshot],
   );
 
+  const membersRequestRef = useRef(
+    createLatestRequest(() => activeSessionIdRef.current),
+  );
+  /** The chat whose members `membersAsync` holds. */
+  const membersSidRef = useRef<string | null>(null);
+  const membersAsyncRef = useRef(membersAsync);
+  membersAsyncRef.current = membersAsync;
+
   const continueMemberQueue = useCallback(
     async (sessionId: string, sessionAgentId: string): Promise<void> => {
       const response = await chatQueuesApi.continueMember(
@@ -1096,13 +1106,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const refreshMembers = useCallback(async (): Promise<void> => {
     const sid = activeSessionIdRef.current;
+    // Only the newest request for the chat still open may apply its result:
+    // switching chats (or refreshing again) makes older answers stale.
+    const current = membersRequestRef.current.begin(sid);
+    const stale = () => !current();
     if (!sid) {
+      membersSidRef.current = null;
       setMembersAsync(succeed([]));
       setMainAgentName(null);
       return;
     }
 
-    setMembersAsync(beginLoad);
+    if (membersSidRef.current !== sid) {
+      // Another chat's members must not show while this chat's load.
+      membersSidRef.current = sid;
+      setMembersAsync(beginLoad(initialAsync<Member[]>([])));
+    } else {
+      setMembersAsync(beginLoad);
+    }
     try {
       const projectId = selectedProjectIdRef.current;
       const ignoredSessionAgentIds = new Set(
@@ -1110,9 +1131,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       );
       const [agents, sessionAgents, projectMembers] = await Promise.all([
         chatAgentsApi.list(projectId ? { projectId } : undefined),
-        sessionAgentsApi.list(sid).catch(() => []),
+        // A failure here is an error, not a chat without members.
+        sessionAgentsApi.list(sid),
         projectId ? projectApi.listMembers(projectId).catch(() => []) : [],
       ]);
+      if (stale()) return;
       setSessionRunningIndicator(
         sid,
         hasRunningSessionAgent(sessionAgents, ignoredSessionAgentIds),
@@ -1165,6 +1188,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       );
       setMembersAsync(succeed(mapped));
     } catch (err) {
+      if (stale()) return;
+      // A failed refresh keeps this chat's members already shown; only a
+      // chat with none loaded yet falls back to the local placeholder.
+      if (membersAsyncRef.current.source === 'api') {
+        setMembersAsync((prev) => fail(prev, err));
+        return;
+      }
       workflowRouteAgentIdRef.current = null;
       setMainAgentName(mockBootstrapRef.current?.members[0]?.name ?? null);
       setMembersAsync((prev) =>
