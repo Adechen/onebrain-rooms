@@ -22,7 +22,7 @@ export function LazyLoadFailed({
   return (
     <div
       role="alert"
-      className={`flex flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-[var(--ink-secondary)] ${className}`}
+      className={`flex flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-[var(--ink-muted)] ${className}`}
     >
       <p>{t("lazyLoad.failed")}</p>
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -46,7 +46,7 @@ export function LazyLoadFailed({
           <button
             type="button"
             data-lazy-action="close"
-            className="rounded-md px-3 py-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-2)]"
+            className="rounded-md px-3 py-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-2)]"
             onClick={onClose}
           >
             {t("lazyLoad.close")}
