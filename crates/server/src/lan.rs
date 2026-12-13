@@ -72,6 +72,9 @@ struct AuthState {
     credentials: Mutex<Credentials>,
     /// Where the session is saved so it outlives a restart (`None` in tests).
     store: Option<store::Store>,
+    /// What this access instance saved at start: rebuilt from when a revoke
+    /// had to delete the file and a browser pairs again.
+    saved_base: Option<store::Saved>,
 }
 
 impl AuthState {
@@ -80,7 +83,9 @@ impl AuthState {
     async fn save_session(&self, session: ([u8; 32], DateTime<Utc>)) {
         if let Some(store) = &self.store
             && let Err(err) = store
-                .update(&self.stop, |saved| saved.set_session(Some(session)))
+                .update(&self.stop, self.saved_base.clone(), move |saved| {
+                    saved.set_session(Some(session))
+                })
                 .await
         {
             // Only costs a re-pair after the next restart.
@@ -287,7 +292,25 @@ impl LanController {
         let stop = CancellationToken::new();
         let session_left = session
             .map(|(hash, expires)| (hash, (expires - Utc::now()).to_std().unwrap_or_default()));
+        let saved_base = self.store.as_ref().map(|_| {
+            let mut next = store::Saved {
+                enabled: true,
+                bind_address: match address.ip() {
+                    std::net::IpAddr::V4(ip) => ip,
+                    std::net::IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+                },
+                port: address.port(),
+                cert_der: String::new(),
+                key_der: String::new(),
+                session_hash: None,
+                session_expires_at: None,
+            };
+            next.set_cert(&tls.cert_der, &tls.key_der);
+            next.set_session(session);
+            next
+        });
         let auth = Arc::new(AuthState {
+            saved_base: saved_base.clone(),
             authority: address.to_string(),
             stop: stop.clone(),
             credentials: Mutex::new(Credentials {
@@ -304,25 +327,11 @@ impl LanController {
         if let Some((hash, left)) = session_left {
             expire_session_after(auth.clone(), hash, left);
         }
-        if let Some(store) = &self.store {
-            let mut next = store::Saved {
-                enabled: true,
-                bind_address: match address.ip() {
-                    std::net::IpAddr::V4(ip) => ip,
-                    std::net::IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
-                },
-                port: address.port(),
-                cert_der: String::new(),
-                key_der: String::new(),
-                session_hash: None,
-                session_expires_at: None,
-            };
-            next.set_cert(&tls.cert_der, &tls.key_der);
-            next.set_session(session);
-            if let Err(err) = store.save(next).await {
-                // Access works; it just will not come back after a restart.
-                tracing::warn!(?err, "Could not save LAN access state");
-            }
+        if let (Some(store), Some(next)) = (&self.store, saved_base)
+            && let Err(err) = store.save(next).await
+        {
+            // Access works; it just will not come back after a restart.
+            tracing::warn!(?err, "Could not save LAN access state");
         }
         let app = self
             .app

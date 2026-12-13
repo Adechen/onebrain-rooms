@@ -3,9 +3,9 @@
 //! certificate and key, and the hash of the current session (never the
 //! session itself). Kept in one file readable only by this user.
 //!
-//! Callers persist while holding the lock that guards the state they save
-//! (credentials or the running listener), so writes land in the order the
-//! changes happened; the file work itself runs off the async workers.
+//! Each operation runs whole in one blocking task under the store's lock,
+//! so writes land one after another, and callers persist while holding the
+//! lock that guards the state they save (credentials or the listener).
 
 use std::{
     net::Ipv4Addr,
@@ -68,121 +68,148 @@ impl Saved {
 
 #[derive(Clone)]
 pub(super) struct Store {
-    path: Arc<PathBuf>,
-    /// Every read-change-write and delete holds this, so changes from the
-    /// settings page, pairing and sign-out land one after another.
-    lock: Arc<tokio::sync::Mutex<()>>,
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    path: PathBuf,
+    /// Held by the blocking task that does the file work, from its first
+    /// read to its last write or delete, so changes from the settings page,
+    /// pairing and sign-out land one after another, even when the caller
+    /// stops waiting (its task is cancelled) halfway.
+    lock: std::sync::Mutex<()>,
     /// Tests: make every save fail, as a full or broken disk would.
     #[cfg(test)]
-    fail_writes: Arc<std::sync::atomic::AtomicBool>,
+    fail_writes: std::sync::atomic::AtomicBool,
 }
 
 impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            path: Arc::new(path),
-            lock: Default::default(),
-            #[cfg(test)]
-            fail_writes: Default::default(),
+            inner: Arc::new(Inner {
+                path,
+                lock: std::sync::Mutex::new(()),
+                #[cfg(test)]
+                fail_writes: Default::default(),
+            }),
         }
     }
 
     #[cfg(test)]
     pub fn fail_writes(&self) {
-        self.fail_writes
+        self.inner
+            .fail_writes
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Run one whole operation off the async workers, under the lock.
+    async fn run<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Inner) -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = inner.lock.lock().unwrap_or_else(|e| e.into_inner());
+            op(&inner)
+        })
+        .await
     }
 
     /// The saved state; `Ok(None)` only when there is no file. A file that
     /// cannot be read or parsed is an error, never "nothing saved".
     pub async fn load(&self) -> std::io::Result<Option<Saved>> {
-        let _guard = self.lock.lock().await;
-        self.read().await
+        self.run(Inner::read).await.map_err(std::io::Error::other)?
     }
 
     /// Replace the saved state.
     pub async fn save(&self, saved: Saved) -> std::io::Result<()> {
-        let _guard = self.lock.lock().await;
-        self.write(saved).await
+        self.run(move |inner| inner.write(&saved))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
-    /// Change the saved state, if there is one. `live` is checked under the
-    /// lock: once it is cancelled (access was turned off or restarted) the
-    /// change is dropped, so a late writer cannot undo a disable.
+    /// Change the saved state; with no file, start from `base` (the state
+    /// this access instance started with), so a pairing after a revoke had
+    /// to delete the file still comes back after a restart. `live` is
+    /// checked under the lock: once it is cancelled (access was turned off
+    /// or restarted) the change is dropped, so a late writer cannot undo a
+    /// disable.
     pub async fn update(
         &self,
         live: &tokio_util::sync::CancellationToken,
-        change: impl FnOnce(&mut Saved),
+        base: Option<Saved>,
+        change: impl FnOnce(&mut Saved) + Send + 'static,
     ) -> std::io::Result<()> {
-        let _guard = self.lock.lock().await;
-        if live.is_cancelled() {
-            return Ok(());
-        }
-        match self.read().await? {
-            Some(mut saved) => {
-                change(&mut saved);
-                self.write(saved).await
+        let live = live.clone();
+        self.run(move |inner| {
+            if live.is_cancelled() {
+                return Ok(());
             }
-            None => Ok(()),
-        }
+            let Some(mut saved) = inner.read()?.or(base) else {
+                return Ok(());
+            };
+            change(&mut saved);
+            inner.write(&saved)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// Apply a change that takes access away (sign-out, reset, disable). If
     /// the file cannot be read or rewritten, delete it instead, so the next
     /// start restores nothing; only if that fails too is it an error.
-    pub async fn revoke(&self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
-        let _guard = self.lock.lock().await;
-        let result = match self.read().await {
-            Ok(Some(mut saved)) => {
-                change(&mut saved);
-                self.write(saved).await
+    pub async fn revoke(
+        &self,
+        change: impl FnOnce(&mut Saved) + Send + 'static,
+    ) -> Result<(), String> {
+        self.run(move |inner| {
+            let result = match inner.read() {
+                Ok(Some(mut saved)) => {
+                    change(&mut saved);
+                    inner.write(&saved)
+                }
+                Ok(None) => Ok(()),
+                Err(err) => Err(err),
+            };
+            let Err(err) = result else {
+                return Ok(());
+            };
+            tracing::warn!(
+                ?err,
+                "Could not save revoked LAN access; removing the saved state"
+            );
+            match std::fs::remove_file(&inner.path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(format!(
+                    "Access was revoked now, but the saved LAN state could not be updated or removed ({err}); delete {} before restarting.",
+                    inner.path.display()
+                )),
             }
-            Ok(None) => Ok(()),
-            Err(err) => Err(err),
-        };
-        let Err(err) = result else {
-            return Ok(());
-        };
-        tracing::warn!(
-            ?err,
-            "Could not save revoked LAN access; removing the saved state"
-        );
-        let path = self.path.clone();
-        match tokio::task::spawn_blocking(move || std::fs::remove_file(&*path)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(format!(
-                "Access was revoked now, but the saved LAN state could not be updated or removed ({err}); delete {} before restarting.",
-                self.path.display()
-            )),
-        }
+        })
+        .await
+        .map_err(|e| format!("Could not record revoked LAN access: {e}"))?
     }
+}
 
-    async fn read(&self) -> std::io::Result<Option<Saved>> {
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || match std::fs::read(&*path) {
+impl Inner {
+    fn read(&self) -> std::io::Result<Option<Saved>> {
+        match std::fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map(Some)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
-        })
-        .await
-        .map_err(std::io::Error::other)?
+        }
     }
 
-    async fn write(&self, saved: Saved) -> std::io::Result<()> {
+    fn write(&self, saved: &Saved) -> std::io::Result<()> {
         #[cfg(test)]
         if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(std::io::Error::other("writes fail in this test"));
         }
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || {
-            let bytes = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
-            write_private(&path, &bytes)
-        })
-        .await
-        .map_err(std::io::Error::other)?
+        let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
+        write_private(&self.path, &bytes)
     }
 }
 

@@ -24,6 +24,7 @@ fn fixture() -> (Arc<AuthState>, Router, String) {
             connections: CancellationToken::new(),
         }),
         store: None,
+        saved_base: None,
     });
     let app = Router::new()
         .fallback(|| async { "protected" })
@@ -750,10 +751,11 @@ async fn a_restored_session_still_ends_on_time_and_closes_its_connections() {
     first.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
     first.running.lock().await.take().unwrap().stop.cancel();
     let secret = "c".repeat(64);
+    let secret_hash = hash(&secret);
     store::Store::new(path.clone())
-        .update(&CancellationToken::new(), |saved| {
+        .update(&CancellationToken::new(), None, move |saved| {
             saved.set_session(Some((
-                hash(&secret),
+                secret_hash,
                 Utc::now() + chrono::Duration::milliseconds(800),
             )))
         })
@@ -887,4 +889,96 @@ async fn a_pairing_that_finishes_after_disable_does_not_bring_the_sign_in_back()
     let again = LanController::with_store(Router::new(), path);
     again.restore_with(true).await;
     assert!(!again.status().await.enabled);
+}
+
+#[tokio::test]
+async fn a_session_ends_at_its_wall_clock_expiry_even_if_the_mac_slept() {
+    let (auth, app, secret) = fixture();
+    let response = login(&app, &secret).await;
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    // The monotonic deadline is still ahead (it paused during sleep), but the
+    // date shown to the user has passed.
+    auth.credentials.lock().await.session_expires_at =
+        Some(Utc::now() - chrono::Duration::seconds(1));
+    let response = app
+        .oneshot(
+            request(Method::GET, "/api/events", Some(&cookie), None)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_save_abandoned_halfway_cannot_land_after_disable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    let auth = controller
+        .running
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .auth
+        .clone();
+    let expires = Utc::now() + chrono::Duration::days(1);
+    for _ in 0..20 {
+        // Start a save and stop waiting for it at once (its task cancelled).
+        let save = auth.save_session((hash("abandoned"), expires));
+        let _ = tokio::time::timeout(Duration::ZERO, save).await;
+    }
+    controller.disable().await.unwrap();
+    // Let any file work that was already running finish.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let saved = store::Store::new(path).load().await.unwrap().unwrap();
+    assert!(!saved.enabled);
+    assert!(saved.session().is_none());
+}
+
+#[tokio::test]
+async fn pairing_after_the_saved_file_was_removed_writes_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    let pairing = controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    // As when a reset could not rewrite the file and removed it instead.
+    std::fs::remove_file(&path).unwrap();
+    let auth = controller
+        .running
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .auth
+        .clone();
+    auth.save_session((hash("again"), Utc::now() + chrono::Duration::days(1)))
+        .await;
+    let saved = store::Store::new(path.clone())
+        .load()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.session().map(|(h, _)| h), Some(hash("again")));
+    controller
+        .running
+        .lock()
+        .await
+        .take()
+        .unwrap()
+        .stop
+        .cancel();
+    let again = LanController::with_store(Router::new(), path);
+    again.restore_with(true).await;
+    assert_eq!(again.status().await.url, pairing.status.url);
 }

@@ -74,6 +74,11 @@ pub(super) async fn gate(
         creds
             .session_deadline
             .is_some_and(|deadline| deadline > Instant::now())
+            // `Instant` pauses while the Mac sleeps; the wall-clock expiry
+            // shown to the user is the one that counts.
+            && creds
+                .session_expires_at
+                .is_some_and(|expires| expires > chrono::Utc::now())
             && creds
                 .session_hash
                 .as_ref()
