@@ -1325,36 +1325,32 @@ async fn apply_approval_rules_migration_shim(
         APPROVAL_RULES_MIGRATION_VERSION
     );
 
-    let started = Instant::now();
-    let mut tx = pool.begin().await?;
-    sqlx::raw_sql("DROP TABLE approval_rules")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(&migration.sql).execute(&mut *tx).await?;
-    sqlx::query(
-        r#"
-        INSERT INTO _sqlx_migrations (
-            version,
-            description,
-            success,
-            checksum,
-            execution_time
-        )
-        VALUES (?1, ?2, 1, ?3, ?4)
-        ON CONFLICT(version) DO UPDATE SET
-            description = excluded.description,
-            success = excluded.success,
-            checksum = excluded.checksum,
-            execution_time = excluded.execution_time
-        "#,
-    )
-    .bind(migration.version)
-    .bind(migration.description.clone())
-    .bind(&*migration.checksum)
-    .bind(started.elapsed().as_nanos() as i64)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    // One batch on one connection, so the rebuild and the ledger row land
+    // together or not at all. (A `Transaction` borrowed across these awaits
+    // makes the startup future fail sqlx's `Send` bounds.)
+    let checksum: String = migration
+        .checksum
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    let batch = format!(
+        "BEGIN IMMEDIATE;\n\
+         DROP TABLE approval_rules;\n\
+         {sql}\n;\n\
+         INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)\n\
+         VALUES ({version}, '{description}', 1, X'{checksum}', 0)\n\
+         ON CONFLICT(version) DO UPDATE SET\n\
+             description = excluded.description,\n\
+             success = excluded.success,\n\
+             checksum = excluded.checksum,\n\
+             execution_time = excluded.execution_time;\n\
+         COMMIT;",
+        sql = migration.sql,
+        version = migration.version,
+        description = migration.description.replace('\'', "''"),
+    );
+    // A failure here stops startup; nothing runs on this database after it.
+    sqlx::raw_sql(&batch).execute(pool).await?;
 
     Ok(())
 }
