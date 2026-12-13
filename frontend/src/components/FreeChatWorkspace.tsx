@@ -2358,7 +2358,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         {forwardMenuMessageId === msg.id && (
                           <div
                             role="menu"
-                            className="paper-forward-menu absolute right-0 top-7 z-20 min-w-[140px] rounded-md border border-[var(--line)] bg-[var(--surface-1)] py-1 shadow-md"
+                            className="paper-forward-menu absolute right-0 top-7 z-20 min-w-[140px] rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] py-1 shadow-md"
                             onClick={(event) => event.stopPropagation()}
                           >
                             {members
@@ -2502,7 +2502,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             />
           )}
           {draftPickIds.size > 0 && markdownDraftText === null && (
-            <div className="paper-draft-bar absolute bottom-3 right-3 z-10 flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md">
+            <div className="paper-draft-bar absolute bottom-3 right-3 z-10 flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md">
               <FilePlus className="h-3.5 w-3.5 text-[var(--primary)]" />
               <span>{t("draft.picked", { count: draftPickIds.size })}</span>
               <button
@@ -2575,7 +2575,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           {unseenReplyCount > 0 && (
             <button
               type="button"
-              className="paper-chat-new-replies absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
+              className="paper-chat-new-replies absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
               onClick={jumpToNewReplies}
             >
               {t("chat.newReplies", { count: unseenReplyCount })}
