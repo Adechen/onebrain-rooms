@@ -489,6 +489,7 @@
   "chat.screenClear.restore": "顯示先前訊息",
   "chat.screenClear.hidden": "已隱藏 {count} 則較早的訊息",
   "chat.newReplies": "{count} 則新回覆",
+  "chat.toLatest": "跳到最新訊息",
   "message.forward": "轉派給成員",
   "message.forwardTo": "交給 @{name}",
   "chat.round.focus": "只看這一輪",

@@ -489,6 +489,7 @@
   "chat.screenClear.restore": "Mostrar mensajes anteriores",
   "chat.screenClear.hidden": "{count} mensajes anteriores ocultos",
   "chat.newReplies": "{count} respuestas nuevas",
+  "chat.toLatest": "Ir a lo más reciente",
   "message.forward": "Reenviar a un miembro",
   "message.forwardTo": "Para @{name}",
   "chat.round.focus": "Solo esta ronda",

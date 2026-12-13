@@ -915,10 +915,23 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     setUnseenReplyCount(0);
   }, [replyIds]);
 
+  // Scrolled more than about a screen up from the latest message: offer a
+  // button back down (a long chat may also open away from the bottom).
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const updateAwayFromBottom = useCallback(() => {
+    const element = chatMessagesScrollRef.current;
+    setAwayFromBottom(
+      !!element &&
+        element.scrollHeight - element.scrollTop - element.clientHeight >
+          element.clientHeight,
+    );
+  }, []);
+
   const handleChatScroll = useCallback(() => {
     chatAutoFollowRef.current = isChatScrolledToBottom();
     if (chatAutoFollowRef.current) markRepliesSeen();
-  }, [isChatScrolledToBottom, markRepliesSeen]);
+    updateAwayFromBottom();
+  }, [isChatScrolledToBottom, markRepliesSeen, updateAwayFromBottom]);
 
   // Entering the round view starts at its question; leaving it returns to
   // where the reader was, following new messages again if they were.
@@ -1025,10 +1038,15 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     if (!content || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (chatAutoFollowRef.current) scrollChatToBottom();
+      updateAwayFromBottom();
     });
     observer.observe(content);
+    // The view itself resizing (the window laid out after start, the
+    // composer growing) must keep the latest message in view too.
+    const view = chatMessagesScrollRef.current;
+    if (view) observer.observe(view);
     return () => observer.disconnect();
-  }, [activeSessionId, scrollChatToBottom]);
+  }, [activeSessionId, scrollChatToBottom, updateAwayFromBottom]);
 
   useEffect(
     () => () => {
@@ -2572,7 +2590,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               </div>
             </div>
           )}
-          {unseenReplyCount > 0 && (
+          {unseenReplyCount > 0 ? (
             <button
               type="button"
               className="paper-chat-new-replies absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
@@ -2581,6 +2599,19 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               {t("chat.newReplies", { count: unseenReplyCount })}
               <ArrowDown size={13} />
             </button>
+          ) : (
+            awayFromBottom &&
+            !focusedRoundId && (
+              <button
+                type="button"
+                className="paper-chat-to-latest absolute bottom-3 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
+                onClick={jumpToNewReplies}
+                title={t("chat.toLatest")}
+                aria-label={t("chat.toLatest")}
+              >
+                <ArrowDown size={16} />
+              </button>
+            )
           )}
           </div>
 
