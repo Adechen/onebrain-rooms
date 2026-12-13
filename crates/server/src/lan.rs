@@ -79,7 +79,9 @@ impl AuthState {
     /// lock held, so saves land in the order the sessions changed.
     async fn save_session(&self, session: ([u8; 32], DateTime<Utc>)) {
         if let Some(store) = &self.store
-            && let Err(err) = store.update(|saved| saved.set_session(Some(session))).await
+            && let Err(err) = store
+                .update(&self.stop, |saved| saved.set_session(Some(session)))
+                .await
         {
             // Only costs a re-pair after the next restart.
             tracing::warn!(?err, "Could not save the LAN session");
@@ -231,7 +233,18 @@ impl LanController {
             };
         }
         let saved = match &self.store {
-            Some(store) => store.load().await,
+            Some(store) => match store.load().await {
+                Ok(saved) => saved,
+                // Restore nothing from a state that cannot be read; a fresh
+                // enable starts over and replaces it.
+                Err(err) if mode == StartMode::Restore => {
+                    return Err(format!("Cannot read the saved LAN access state: {err}"));
+                }
+                Err(err) => {
+                    tracing::warn!(?err, "Ignoring unreadable saved LAN access state");
+                    None
+                }
+            },
             None => None,
         };
         let address = match (mode, requested) {

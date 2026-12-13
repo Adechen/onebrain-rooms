@@ -69,6 +69,9 @@ impl Saved {
 #[derive(Clone)]
 pub(super) struct Store {
     path: Arc<PathBuf>,
+    /// Every read-change-write and delete holds this, so changes from the
+    /// settings page, pairing and sign-out land one after another.
+    lock: Arc<tokio::sync::Mutex<()>>,
     /// Tests: make every save fail, as a full or broken disk would.
     #[cfg(test)]
     fail_writes: Arc<std::sync::atomic::AtomicBool>,
@@ -78,6 +81,7 @@ impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path: Arc::new(path),
+            lock: Default::default(),
             #[cfg(test)]
             fail_writes: Default::default(),
         }
@@ -89,49 +93,54 @@ impl Store {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// The saved state. A missing, unreadable or malformed file is `None`:
-    /// nothing is restored from a state that cannot be read.
-    pub async fn load(&self) -> Option<Saved> {
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || {
-            let text = std::fs::read_to_string(&*path).ok()?;
-            serde_json::from_str(&text).ok()
-        })
-        .await
-        .ok()
-        .flatten()
+    /// The saved state; `Ok(None)` only when there is no file. A file that
+    /// cannot be read or parsed is an error, never "nothing saved".
+    pub async fn load(&self) -> std::io::Result<Option<Saved>> {
+        let _guard = self.lock.lock().await;
+        self.read().await
     }
 
+    /// Replace the saved state.
     pub async fn save(&self, saved: Saved) -> std::io::Result<()> {
-        #[cfg(test)]
-        if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(std::io::Error::other("writes fail in this test"));
-        }
-        let path = self.path.clone();
-        tokio::task::spawn_blocking(move || {
-            let bytes = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
-            write_private(&path, &bytes)
-        })
-        .await
-        .map_err(std::io::Error::other)?
+        let _guard = self.lock.lock().await;
+        self.write(saved).await
     }
 
-    /// Change the saved state, if there is one.
-    pub async fn update(&self, change: impl FnOnce(&mut Saved)) -> std::io::Result<()> {
-        match self.load().await {
+    /// Change the saved state, if there is one. `live` is checked under the
+    /// lock: once it is cancelled (access was turned off or restarted) the
+    /// change is dropped, so a late writer cannot undo a disable.
+    pub async fn update(
+        &self,
+        live: &tokio_util::sync::CancellationToken,
+        change: impl FnOnce(&mut Saved),
+    ) -> std::io::Result<()> {
+        let _guard = self.lock.lock().await;
+        if live.is_cancelled() {
+            return Ok(());
+        }
+        match self.read().await? {
             Some(mut saved) => {
                 change(&mut saved);
-                self.save(saved).await
+                self.write(saved).await
             }
             None => Ok(()),
         }
     }
 
     /// Apply a change that takes access away (sign-out, reset, disable). If
-    /// it cannot be written, delete the file instead, so the next start
-    /// restores nothing; only if that fails too is it an error.
+    /// the file cannot be read or rewritten, delete it instead, so the next
+    /// start restores nothing; only if that fails too is it an error.
     pub async fn revoke(&self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
-        let Err(err) = self.update(change).await else {
+        let _guard = self.lock.lock().await;
+        let result = match self.read().await {
+            Ok(Some(mut saved)) => {
+                change(&mut saved);
+                self.write(saved).await
+            }
+            Ok(None) => Ok(()),
+            Err(err) => Err(err),
+        };
+        let Err(err) = result else {
             return Ok(());
         };
         tracing::warn!(
@@ -147,6 +156,33 @@ impl Store {
                 self.path.display()
             )),
         }
+    }
+
+    async fn read(&self) -> std::io::Result<Option<Saved>> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || match std::fs::read(&*path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    async fn write(&self, saved: Saved) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("writes fail in this test"));
+        }
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
+            write_private(&path, &bytes)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 }
 

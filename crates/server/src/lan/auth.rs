@@ -11,6 +11,10 @@ use base64::Engine as _;
 
 use super::{AuthState, COOKIE, SESSION_TTL, hash, random_secret, same_hash};
 
+/// How long a signed-out session's open connections live on, so the sign-out
+/// response itself is delivered. New requests are refused at once.
+const LOGOUT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(super) async fn gate(
     State(auth): State<Arc<AuthState>>,
     mut request: Request,
@@ -87,20 +91,39 @@ pub(super) async fn gate(
         return login_form();
     }
     if path == "/lan/logout" && request.method() == Method::POST {
-        let mut creds = auth.credentials.lock().await;
-        creds.session_hash = None;
-        creds.session_deadline = None;
-        creds.session_expires_at = None;
-        creds.connections.cancel();
-        creds.connections = auth.stop.child_token();
-        let forgotten = auth.forget_session().await;
-        drop(creds);
-        if let Err(err) = forgotten {
+        // Run in its own task so the sign-out finishes even if this request
+        // is dropped (the browser gives up, or the connection is closed).
+        let task_auth = auth.clone();
+        let revoked = tokio::spawn(async move {
+            let mut creds = task_auth.credentials.lock().await;
+            creds.session_hash = None;
+            creds.session_deadline = None;
+            creds.session_expires_at = None;
+            let old_connections =
+                std::mem::replace(&mut creds.connections, task_auth.stop.child_token());
+            let forgotten = task_auth.forget_session().await;
+            drop(creds);
+            // New requests are refused from here on. Close the connections
+            // the session opened a moment later, so this response can still
+            // reach the browser that asked for it.
+            let stop = task_auth.stop.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = stop.cancelled() => {},
+                    _ = tokio::time::sleep(LOGOUT_GRACE) => {},
+                }
+                old_connections.cancel();
+            });
+            forgotten
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(err) = revoked {
             // Signed out now, but the old sign-in could come back after a restart.
             tracing::error!(%err, "Could not forget the LAN session");
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Signed out, but the sign-in could not be removed from disk. Turn LAN access off on the Mac.",
+                "Signed out here, but the sign-in could not be removed from the Mac's disk. Turn LAN access off on the Mac.",
             );
         }
         return Response::builder()
