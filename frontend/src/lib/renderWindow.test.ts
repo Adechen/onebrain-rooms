@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   earlierStartId,
+  renderWindowInitial,
   renderWindowStart,
   startIdRevealing,
 } from './renderWindow';
@@ -27,5 +28,12 @@ assert.equal(startIdRevealing(ids, 60, 'm30', 5), 'm25');
 assert.equal(startIdRevealing(ids, 60, 'm2', 5), 'm0');
 assert.equal(startIdRevealing(ids, 60, 'm70', 5), null);
 assert.equal(startIdRevealing(ids, 60, 'missing', 5), null);
+
+// The round view renders a long round from its question.
+assert.equal(renderWindowStart(ids, null, renderWindowInitial(true, ids.length)), 0);
+assert.equal(
+  renderWindowStart(ids, null, renderWindowInitial(false, ids.length)),
+  ids.length - 40,
+);
 
 console.log('renderWindow tests passed');

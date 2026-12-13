@@ -27,6 +27,14 @@ export function renderWindowStart(
   return Math.max(0, ids.length - initial);
 }
 
+/**
+ * How many of the latest messages to render without a pin. The round view
+ * starts at its question, so it renders the whole round.
+ */
+export function renderWindowInitial(fromFirst: boolean, total: number): number {
+  return fromFirst ? total : RENDER_WINDOW_INITIAL;
+}
+
 /** The pin that shows `step` more messages above `start`, or null at the top. */
 export function earlierStartId(
   ids: readonly string[],

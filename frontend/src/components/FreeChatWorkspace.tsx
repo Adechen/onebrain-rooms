@@ -27,6 +27,7 @@ import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
 import {
   earlierStartId,
+  renderWindowInitial,
   renderWindowStart,
   startIdRevealing,
 } from "@/lib/renderWindow";
@@ -385,6 +386,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const renderStartIndex = renderWindowStart(
     displayedMessageIds,
     renderWindowStartId,
+    renderWindowInitial(Boolean(focusedRoundId), displayedMessageIds.length),
   );
   const renderedMessages = useMemo(
     () =>
