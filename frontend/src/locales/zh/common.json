@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "允许",
   "approvals.option.rejectAlways": "始终拒绝",
   "approvals.option.rejectOnce": "拒绝",
+  "approvals.option.rememberSession": "此对话中允许",
+  "approvals.option.rememberProject": "此项目永远允许",
   "approvals.memberPending": "{count} 项待审批",
   "approvals.moreAllowOptions": "更多允许选项",
   "approvals.processingNext": "审批已处理，正在等待下一项请求…",

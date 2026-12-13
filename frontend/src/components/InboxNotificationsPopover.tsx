@@ -11,9 +11,11 @@ import { Bell, Check, LoaderCircle } from "lucide-react";
 import {
   approvalCommand,
   approvalOptionLabel,
+  visibleApprovalOptions,
 } from "@/components/approvals/executorApprovalPresentation";
 import { useAppScale } from "@/context/AppScaleContext";
 import { executorApprovalsApi } from "@/lib/api";
+import { isLocalDesktopOrigin } from "@/lib/lanApi";
 import { localizeWorkflowRuntimeError } from "@/components/workflow/workflowRuntimeError";
 import type { Session } from "@/types";
 import type {
@@ -207,7 +209,7 @@ const readInboxFilter = (): InboxFilter => {
 
 const approvalOptionOrder = (kind: string): number => {
   if (kind === "allow_once") return 0;
-  if (kind === "allow_always") return 1;
+  if (kind === "allow_always" || kind.startsWith("remember_")) return 1;
   if (kind.startsWith("reject")) return 2;
   return 3;
 };
@@ -248,7 +250,9 @@ function ExecutorApprovalInboxActions({
   }, [item.session_id, item.source_id]);
 
   if (!request || !item.session_id) return null;
-  const orderedOptions = [...request.options].sort(
+  const orderedOptions = [
+    ...visibleApprovalOptions(request.options, isLocalDesktopOrigin()),
+  ].sort(
     (left, right) =>
       approvalOptionOrder(left.kind) - approvalOptionOrder(right.kind),
   );

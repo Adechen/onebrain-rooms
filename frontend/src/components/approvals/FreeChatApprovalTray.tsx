@@ -16,8 +16,10 @@ import {
   groupApprovalRequests,
   partitionApprovalOptions,
   shouldShowApprovalSummary,
+  visibleApprovalOptions,
   type ApprovalTranslate,
 } from './executorApprovalPresentation';
+import { isLocalDesktopOrigin } from '@/lib/lanApi';
 
 type FreeChatApprovalTrayProps = {
   sessionId: string;
@@ -42,8 +44,8 @@ const ApprovalRequestRow: React.FC<{
   } | null>(null);
   const allowMenuRef = useRef<HTMLDivElement>(null);
   const allowMenuPopupRef = useRef<HTMLDivElement>(null);
-  const { allowOnce, allowAlways, otherOptions } = partitionApprovalOptions(
-    request.options,
+  const { allowOnce, moreAllow, otherOptions } = partitionApprovalOptions(
+    visibleApprovalOptions(request.options, isLocalDesktopOrigin()),
   );
   const command = approvalCommand(request);
   const displayedAction = command ?? request.tool_name;
@@ -153,12 +155,12 @@ const ApprovalRequestRow: React.FC<{
                 onClick={() => resolveOption(allowOnce.option_id)}
                 className={cn(
                   'inline-flex h-7 items-center bg-[var(--primary)] px-2.5 text-xs font-medium text-[var(--on-primary)] transition-colors hover:bg-[var(--primary-hover)] focus-visible:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-1)] disabled:cursor-wait disabled:opacity-50',
-                  allowAlways ? 'rounded-l-md' : 'rounded-md',
+                  moreAllow.length > 0 ? 'rounded-l-md' : 'rounded-md',
                 )}
               >
                 {approvalOptionLabel(allowOnce, translate)}
               </button>
-              {allowAlways && (
+              {moreAllow.length > 0 && (
                 <>
                   <button
                     type="button"
@@ -189,15 +191,18 @@ const ApprovalRequestRow: React.FC<{
                         }}
                         className="fixed z-[100] rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-1"
                       >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={disabled}
-                          onClick={() => resolveOption(allowAlways.option_id)}
-                          className="flex h-7 items-center whitespace-nowrap rounded-md bg-transparent pl-1 pr-2.5 text-left text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-focus)] disabled:opacity-50"
-                        >
-                          {approvalOptionLabel(allowAlways, translate)}
-                        </button>
+                        {moreAllow.map((option) => (
+                          <button
+                            key={option.option_id}
+                            type="button"
+                            role="menuitem"
+                            disabled={disabled}
+                            onClick={() => resolveOption(option.option_id)}
+                            className="flex h-7 w-full items-center whitespace-nowrap rounded-md bg-transparent pl-1 pr-2.5 text-left text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-focus)] disabled:opacity-50"
+                          >
+                            {approvalOptionLabel(option, translate)}
+                          </button>
+                        ))}
                       </div>,
                       document.body,
                     )}
@@ -205,7 +210,7 @@ const ApprovalRequestRow: React.FC<{
               )}
             </div>
           ) : (
-            allowAlways && renderGhostOption(allowAlways)
+            moreAllow.map(renderGhostOption)
           )}
         </div>
       </div>

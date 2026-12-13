@@ -117,5 +117,18 @@
   "settings.shortcuts.startTaskExecution": "启动任务执行流水线",
   "settings.shortcuts.title": "键盘快捷键",
   "settings.shortcuts.toggleWorkspaceSearch": "切换工作区搜索",
-  "settings.providers.effective": "Applied"
+  "settings.providers.effective": "Applied",
+  "settings.approvalRules.title": "记住的权限",
+  "settings.approvalRules.description": "你选择不再询问的操作。每条规则只对一个 Agent、完全相同的命令有效。执行脚本的命令会记住脚本内容，脚本被修改后会重新询问。危险操作一律每次询问。",
+  "settings.approvalRules.clearAll": "全部清除",
+  "settings.approvalRules.confirmClear": "再按一次确认清除",
+  "settings.approvalRules.empty": "目前没有记住的权限。",
+  "settings.approvalRules.revoke": "撤销",
+  "settings.approvalRules.scopeProject": "项目：{name}",
+  "settings.approvalRules.scopeSession": "此对话：{name}",
+  "settings.approvalRules.used": "已使用 {count} 次",
+  "settings.approvalRules.neverUsed": "尚未使用",
+  "settings.approvalRules.scriptPinned": "已记住脚本内容：{path}",
+  "settings.approvalRules.loadError": "无法读取记住的权限。",
+  "settings.approvalRules.actionError": "无法更改记住的权限，请重试。"
 }

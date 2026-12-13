@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "허용",
   "approvals.option.rejectAlways": "항상 거부",
   "approvals.option.rejectOnce": "거부",
+  "approvals.option.rememberSession": "이 대화에서 허용",
+  "approvals.option.rememberProject": "이 프로젝트에서 항상 허용",
   "approvals.memberPending": "승인 대기 {count}건",
   "approvals.moreAllowOptions": "추가 허용 옵션",
   "approvals.processingNext": "승인이 처리되었습니다. 다음 요청을 기다리는 중입니다…",

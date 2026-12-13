@@ -1,4 +1,5 @@
 pub mod application_data_migration;
+pub mod approval_rule;
 pub mod chat_agent;
 pub mod chat_agent_skill;
 pub mod chat_artifact;

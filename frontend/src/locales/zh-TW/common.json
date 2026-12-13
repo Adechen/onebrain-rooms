@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "允許",
   "approvals.option.rejectAlways": "始終拒絕",
   "approvals.option.rejectOnce": "拒絕",
+  "approvals.option.rememberSession": "此對話中允許",
+  "approvals.option.rememberProject": "此專案永遠允許",
   "approvals.memberPending": "{count} 項待核准",
   "approvals.moreAllowOptions": "更多允許選項",
   "approvals.processingNext": "核准已處理，正在等待下一項請求…",

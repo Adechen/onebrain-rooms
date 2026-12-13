@@ -117,5 +117,18 @@
   "settings.shortcuts.startTaskExecution": "タスク実行パイプラインを開始",
   "settings.shortcuts.title": "キーボードショートカット",
   "settings.shortcuts.toggleWorkspaceSearch": "ワークスペース検索を切り替え",
-  "settings.providers.effective": "Applied"
+  "settings.providers.effective": "Applied",
+  "settings.approvalRules.title": "記憶した許可",
+  "settings.approvalRules.description": "確認せずに再び許可すると選んだ操作です。各ルールは1つのエージェントと完全に同じコマンドにのみ有効です。スクリプトは内容で固定され、編集されると再度確認します。危険な操作は毎回確認します。",
+  "settings.approvalRules.clearAll": "すべて消去",
+  "settings.approvalRules.confirmClear": "もう一度クリックして消去",
+  "settings.approvalRules.empty": "記憶した許可はありません。",
+  "settings.approvalRules.revoke": "取り消す",
+  "settings.approvalRules.scopeProject": "プロジェクト: {name}",
+  "settings.approvalRules.scopeSession": "このチャット: {name}",
+  "settings.approvalRules.used": "{count} 回使用",
+  "settings.approvalRules.neverUsed": "未使用",
+  "settings.approvalRules.scriptPinned": "スクリプトを内容で固定: {path}",
+  "settings.approvalRules.loadError": "記憶した許可を読み込めませんでした。",
+  "settings.approvalRules.actionError": "記憶した許可を変更できませんでした。もう一度お試しください。"
 }

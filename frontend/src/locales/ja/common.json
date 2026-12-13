@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "許可",
   "approvals.option.rejectAlways": "常に拒否",
   "approvals.option.rejectOnce": "拒否",
+  "approvals.option.rememberSession": "このチャットで許可",
+  "approvals.option.rememberProject": "このプロジェクトで常に許可",
   "approvals.memberPending": "承認待ち {count} 件",
   "approvals.moreAllowOptions": "その他の許可オプション",
   "approvals.processingNext": "承認を処理しました。次のリクエストを待っています…",

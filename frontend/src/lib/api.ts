@@ -191,6 +191,7 @@ import type {
   UpdatePlatform,
   VersionCheckResponse as SharedVersionCheckResponse,
   ModelCatalog,
+  ApprovalRule,
 } from "../../../shared/types";
 import {
   ApiError,
@@ -1318,6 +1319,25 @@ export const executorApprovalsApi = {
       },
     );
     return handleApiResponse<ChatExecutorApprovalRequest>(r);
+  },
+};
+
+/** Approvals a person chose to remember (settings page). */
+export const approvalRulesApi = {
+  list: async (): Promise<ApprovalRule[]> => {
+    const r = await makeRequest("/api/approval-rules", { cache: "no-store" });
+    return handleApiResponse<ApprovalRule[]>(r);
+  },
+  remove: async (id: string): Promise<boolean> => {
+    const r = await makeRequest(
+      `/api/approval-rules/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+    return handleApiResponse<boolean>(r);
+  },
+  clear: async (): Promise<number> => {
+    const r = await makeRequest("/api/approval-rules", { method: "DELETE" });
+    return handleApiResponse<number>(r);
   },
 };
 

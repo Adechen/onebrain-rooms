@@ -285,7 +285,9 @@ check(
   approvalActionsSource.includes("approvalOptionLabel(option, translate)") &&
     approvalActionsSource.includes("const orderedOptions") &&
     source.includes('if (kind === "allow_once") return 0') &&
-    source.includes('if (kind === "allow_always") return 1') &&
+    source.includes(
+      'if (kind === "allow_always" || kind.startsWith("remember_")) return 1',
+    ) &&
     source.includes('if (kind.startsWith("reject")) return 2') &&
     approvalActionsSource.includes("orderedOptions.map((option)") &&
     approvalActionsSource.includes('option.kind === "allow_once"') &&

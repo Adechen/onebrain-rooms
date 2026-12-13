@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "Autoriser",
   "approvals.option.rejectAlways": "Toujours refuser",
   "approvals.option.rejectOnce": "Refuser",
+  "approvals.option.rememberSession": "Autoriser dans ce chat",
+  "approvals.option.rememberProject": "Toujours autoriser dans ce projet",
   "approvals.memberPending": "{count} en attente",
   "approvals.moreAllowOptions": "Autres options d’autorisation",
   "approvals.processingNext": "Autorisation traitée. En attente de la prochaine demande…",

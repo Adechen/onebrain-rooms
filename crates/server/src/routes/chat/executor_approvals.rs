@@ -8,11 +8,13 @@ use db::models::{
 };
 use deployment::Deployment;
 use serde::Deserialize;
-use services::services::approvals::executor_approvals::ExecutorApprovalBridge;
+use services::services::approvals::{
+    executor_approvals::ExecutorApprovalBridge, memory::REMEMBER_PROJECT_OPTION_ID,
+};
 use utils::response::ApiResponse;
 use uuid::Uuid;
 
-use crate::{DeploymentImpl, error::ApiError};
+use crate::{DeploymentImpl, error::ApiError, middleware::LanVerifiedRequest};
 
 #[derive(Debug, Deserialize)]
 pub struct ResolveExecutorApprovalRequest {
@@ -30,12 +32,20 @@ pub async fn list_pending(
 pub async fn resolve(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
+    lan: Option<Extension<LanVerifiedRequest>>,
     Path((_session_id, request_id)): Path<(Uuid, Uuid)>,
     ResponseJson(payload): ResponseJson<ResolveExecutorApprovalRequest>,
 ) -> Result<ResponseJson<ApiResponse<ChatExecutorApprovalRequest>>, ApiError> {
     let option_id = payload.option_id.trim();
     if option_id.is_empty() {
         return Err(ApiError::BadRequest("option_id is required".to_string()));
+    }
+    // A paired phone may allow once or for this chat, but a rule that
+    // outlives the chat is only set on the Mac itself.
+    if lan.is_some() && option_id == REMEMBER_PROJECT_OPTION_ID {
+        return Err(ApiError::Forbidden(
+            "Remembering for the whole project is only available on the Mac.".to_string(),
+        ));
     }
     let resolved = ExecutorApprovalBridge::resolve(
         &deployment.db().pool,
@@ -226,6 +236,38 @@ mod tests {
             .expect("read resolve body");
         let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
         (status, body)
+    }
+
+    #[tokio::test]
+    async fn a_paired_phone_cannot_remember_for_the_whole_project() {
+        let fixture = setup_fixture().await;
+        let request_id = create_request(&fixture, "tool-lan").await;
+        let uri = format!(
+            "/sessions/{}/approvals/{request_id}/resolve",
+            fixture.session_id
+        );
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&json!({"option_id": REMEMBER_PROJECT_OPTION_ID}))
+                    .expect("serialize resolve body"),
+            ))
+            .expect("build resolve request");
+        request.extensions_mut().insert(LanVerifiedRequest);
+        let response = fixture
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("execute resolve request");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let still_pending =
+            ChatExecutorApprovalRequest::list_pending(&fixture.pool, fixture.session_id)
+                .await
+                .expect("list pending");
+        assert_eq!(still_pending.len(), 1);
     }
 
     #[tokio::test]

@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "Allow",
   "approvals.option.rejectAlways": "Always deny",
   "approvals.option.rejectOnce": "Deny",
+  "approvals.option.rememberSession": "Allow in this chat",
+  "approvals.option.rememberProject": "Always allow in this project",
   "approvals.memberPending": "{count} pending",
   "approvals.moreAllowOptions": "More allow options",
   "approvals.processingNext": "Approval processed. Waiting for the next request…",

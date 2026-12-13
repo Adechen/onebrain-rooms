@@ -117,5 +117,18 @@
   "settings.shortcuts.startTaskExecution": "啟動任務執行管線",
   "settings.shortcuts.title": "鍵盤快捷鍵",
   "settings.shortcuts.toggleWorkspaceSearch": "切換工作區搜尋",
-  "settings.providers.effective": "Applied"
+  "settings.providers.effective": "Applied",
+  "settings.approvalRules.title": "記住的權限",
+  "settings.approvalRules.description": "你選擇不再詢問的操作。每條規則只對一個 Agent、完全相同的指令有效。執行腳本的指令會記住腳本內容，腳本被修改後會重新詢問。危險操作一律每次詢問。",
+  "settings.approvalRules.clearAll": "全部清除",
+  "settings.approvalRules.confirmClear": "再按一次確認清除",
+  "settings.approvalRules.empty": "目前沒有記住的權限。",
+  "settings.approvalRules.revoke": "撤銷",
+  "settings.approvalRules.scopeProject": "專案：{name}",
+  "settings.approvalRules.scopeSession": "此對話：{name}",
+  "settings.approvalRules.used": "已使用 {count} 次",
+  "settings.approvalRules.neverUsed": "尚未使用",
+  "settings.approvalRules.scriptPinned": "已記住腳本內容：{path}",
+  "settings.approvalRules.loadError": "無法讀取記住的權限。",
+  "settings.approvalRules.actionError": "無法變更記住的權限，請重試。"
 }

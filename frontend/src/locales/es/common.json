@@ -26,6 +26,8 @@
   "approvals.option.allowOnce": "Permitir",
   "approvals.option.rejectAlways": "Denegar siempre",
   "approvals.option.rejectOnce": "Denegar",
+  "approvals.option.rememberSession": "Permitir en este chat",
+  "approvals.option.rememberProject": "Permitir siempre en este proyecto",
   "approvals.memberPending": "{count} pendientes",
   "approvals.moreAllowOptions": "Más opciones para permitir",
   "approvals.processingNext": "Aprobación procesada. Esperando la siguiente solicitud…",

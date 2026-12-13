@@ -7,6 +7,7 @@ import {
   groupApprovalRequests,
   partitionApprovalOptions,
   shouldShowApprovalSummary,
+  visibleApprovalOptions,
   type ApprovalTranslate,
 } from './executorApprovalPresentation';
 import type { ChatExecutorApprovalRequest } from '../../../../shared/types';
@@ -53,10 +54,35 @@ const partitionedOptions = partitionApprovalOptions([
   { option_id: 'once', kind: 'allow_once', label: 'Once' },
 ]);
 assert.equal(partitionedOptions.allowOnce?.option_id, 'once');
-assert.equal(partitionedOptions.allowAlways?.option_id, 'always');
+assert.deepEqual(
+  partitionedOptions.moreAllow.map((option) => option.option_id),
+  ['always'],
+);
 assert.deepEqual(
   partitionedOptions.otherOptions.map((option) => option.option_id),
   ['deny'],
+);
+
+// OneBrain's remembered choices go in the allow menu; the project-wide one
+// is hidden on a paired phone.
+const rememberOptions = [
+  { option_id: 'once', kind: 'allow_once', label: 'Once' },
+  { option_id: 'onebrain:remember_session', kind: 'remember_session', label: 'Chat' },
+  { option_id: 'onebrain:remember_project', kind: 'remember_project', label: 'Project' },
+  { option_id: 'deny', kind: 'reject_once', label: 'Deny' },
+];
+assert.deepEqual(
+  partitionApprovalOptions(rememberOptions).moreAllow.map((option) => option.kind),
+  ['remember_session', 'remember_project'],
+);
+assert.deepEqual(
+  visibleApprovalOptions(rememberOptions, false).map((option) => option.kind),
+  ['allow_once', 'remember_session', 'reject_once'],
+);
+assert.equal(visibleApprovalOptions(rememberOptions, true).length, 4);
+assert.equal(
+  approvalOptionLabel(rememberOptions[2], translate),
+  'Always allow in this project',
 );
 
 const commandRequest = {

@@ -117,5 +117,18 @@
   "settings.shortcuts.startTaskExecution": "Démarrer le pipeline de tâches",
   "settings.shortcuts.title": "Raccourcis clavier",
   "settings.shortcuts.toggleWorkspaceSearch": "Basculer la recherche de workspace",
-  "settings.providers.effective": "Applied"
+  "settings.providers.effective": "Applied",
+  "settings.approvalRules.title": "Autorisations mémorisées",
+  "settings.approvalRules.description": "Les appels que vous avez choisi d’autoriser de nouveau sans demander. Chaque règle couvre un agent et exactement la même commande. Un script est figé par son contenu : s’il est modifié, la question est reposée. Les appels dangereux sont toujours demandés.",
+  "settings.approvalRules.clearAll": "Tout effacer",
+  "settings.approvalRules.confirmClear": "Cliquez de nouveau pour tout effacer",
+  "settings.approvalRules.empty": "Aucune autorisation mémorisée.",
+  "settings.approvalRules.revoke": "Révoquer",
+  "settings.approvalRules.scopeProject": "Projet : {name}",
+  "settings.approvalRules.scopeSession": "Ce chat : {name}",
+  "settings.approvalRules.used": "Utilisée {count} fois",
+  "settings.approvalRules.neverUsed": "Pas encore utilisée",
+  "settings.approvalRules.scriptPinned": "Script figé par son contenu : {path}",
+  "settings.approvalRules.loadError": "Impossible de charger les autorisations mémorisées.",
+  "settings.approvalRules.actionError": "Impossible de modifier les autorisations mémorisées. Réessayez."
 }

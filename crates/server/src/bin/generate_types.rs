@@ -366,6 +366,8 @@ fn generate_types_content() -> String {
         db::models::chat_schedule::ChatScheduleRunStatus::decl(),
         db::models::chat_audit_event::ChatAuditEvent::decl(),
         db::models::chat_audit_event::ChatAuditKind::decl(),
+        db::models::approval_rule::ApprovalRule::decl(),
+        db::models::approval_rule::ApprovalRuleScope::decl(),
         db::models::chat_executor_approval_request::ApprovalRisk::decl(),
         server::routes::chat::runs::ChatRunFilesQuery::decl(),
         server::routes::chat::runs::ChatRunFilesResponse::decl(),

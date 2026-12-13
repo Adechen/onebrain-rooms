@@ -117,5 +117,18 @@
   "settings.shortcuts.dismissModalTriggers": "Dismiss modal triggers",
   "settings.shortcuts.startTaskExecution": "Start task execution pipeline",
   "settings.shortcuts.title": "Keyboard shortcuts",
-  "settings.shortcuts.toggleWorkspaceSearch": "Toggle workspace search lookup"
+  "settings.shortcuts.toggleWorkspaceSearch": "Toggle workspace search lookup",
+  "settings.approvalRules.title": "Remembered approvals",
+  "settings.approvalRules.description": "Calls you chose to allow again without asking. Each rule covers one agent and the exact same command. A script is pinned by its content, so an edited script is asked about again. Dangerous calls are always asked.",
+  "settings.approvalRules.clearAll": "Clear all",
+  "settings.approvalRules.confirmClear": "Click again to clear all",
+  "settings.approvalRules.empty": "No remembered approvals.",
+  "settings.approvalRules.revoke": "Revoke",
+  "settings.approvalRules.scopeProject": "Project: {name}",
+  "settings.approvalRules.scopeSession": "This chat: {name}",
+  "settings.approvalRules.used": "Used {count} times",
+  "settings.approvalRules.neverUsed": "Not used yet",
+  "settings.approvalRules.scriptPinned": "Script pinned by content: {path}",
+  "settings.approvalRules.loadError": "Could not load remembered approvals.",
+  "settings.approvalRules.actionError": "Could not change the remembered approvals. Please retry."
 }

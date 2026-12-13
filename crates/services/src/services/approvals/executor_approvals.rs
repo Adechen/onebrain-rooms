@@ -30,6 +30,7 @@ use utils::{
 };
 use uuid::Uuid;
 
+use super::memory;
 use crate::services::inbox::InboxService;
 
 const APPROVAL_TIMEOUT: Duration = SESSION_INACTIVITY_TIMEOUT;
@@ -78,6 +79,14 @@ pub enum ExecutorApprovalEvent {
         session_agent_id: Uuid,
         request: ChatExecutorApprovalRequest,
     },
+}
+
+/// How a call can be remembered, worked out before asking.
+struct Remembered {
+    candidate: memory::Candidate,
+    agent_id: Uuid,
+    /// The agent's one-time allow, sent back for a remembered choice too.
+    allow_option_id: String,
 }
 
 #[derive(Clone)]
@@ -261,20 +270,134 @@ impl ExecutorApprovalBridge {
 
     async fn request_and_wait(
         &self,
-        request: ExecutorApprovalRequest,
+        mut request: ExecutorApprovalRequest,
         cancel: CancellationToken,
     ) -> Result<String, ExecutorApprovalError> {
         if request.options.is_empty() {
             return Err(ExecutorApprovalError::Cancelled);
         }
-        let expires_at = Utc::now()
-            + TimeDelta::from_std(APPROVAL_TIMEOUT)
-                .map_err(ExecutorApprovalError::request_failed)?;
         let risk = super::risk::assess(
             &request.tool_name,
             &request.tool_input,
             self.scope.workspace_root.as_deref(),
         );
+        let remembered = if risk.dangerous {
+            None
+        } else {
+            self.remembered_choice(&request).await
+        };
+        if let Some(remembered) = &remembered {
+            if let Some(rule) = memory::matching_rule(
+                &self.db.pool,
+                remembered.agent_id,
+                self.scope.session_id,
+                self.scope.workspace_root.as_deref(),
+                &remembered.candidate,
+            )
+            .await
+            {
+                self.record_remembered_allow(&request, &rule).await;
+                return Ok(remembered.allow_option_id.clone());
+            }
+            request.options = memory::offered_options(&request.options, &remembered.candidate);
+        }
+        let selected = self.ask(request, risk, cancel).await?;
+        match &remembered {
+            Some(remembered) => Ok(self.settle(remembered, selected).await),
+            None => Ok(selected),
+        }
+    }
+
+    /// How this call could be remembered, when it can be: the agent offers
+    /// a one-time allow to answer with, and the call has a command or path.
+    async fn remembered_choice(&self, request: &ExecutorApprovalRequest) -> Option<Remembered> {
+        let allow_option_id = request
+            .options
+            .iter()
+            .find(|option| option.kind == "allow_once")?
+            .option_id
+            .clone();
+        let command = display_input_command(&request.tool_input);
+        let candidate = memory::candidate(
+            &request.tool_name,
+            command.as_deref(),
+            &request.tool_input,
+            self.scope.workspace_root.as_deref(),
+        )?;
+        let agent_id =
+            sqlx::query_scalar::<_, Uuid>("SELECT agent_id FROM chat_session_agents WHERE id = ?1")
+                .bind(self.scope.session_agent_id)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten()?;
+        Some(Remembered {
+            candidate,
+            agent_id,
+            allow_option_id,
+        })
+    }
+
+    /// A remembered rule let this call through: log it like a decision.
+    async fn record_remembered_allow(
+        &self,
+        request: &ExecutorApprovalRequest,
+        rule: &db::models::approval_rule::ApprovalRule,
+    ) {
+        let _ = db::models::approval_rule::ApprovalRule::mark_used(&self.db.pool, rule.id).await;
+        let input = sanitize_display_input(request.tool_input.clone());
+        let _ = ChatAuditEvent::record(
+            &self.db.pool,
+            NewChatAuditEvent {
+                session_id: self.scope.session_id,
+                session_agent_id: Some(self.scope.session_agent_id),
+                run_id: Some(self.scope.run_id),
+                kind: ChatAuditKind::ApprovalResolved,
+                dangerous: false,
+                summary: format!("Remembered: {}", audit_summary(&request.tool_name, &input)),
+                detail: serde_json::json!({
+                    "runner": self.scope.runner,
+                    "tool_name": request.tool_name,
+                    "input": input,
+                    "rule_id": rule.id,
+                    "rule_scope": rule.scope,
+                    "auto_allowed": true,
+                }),
+            },
+        )
+        .await;
+    }
+
+    /// Store a rule when the person chose to remember, and answer the agent
+    /// with its one-time allow either way.
+    async fn settle(&self, remembered: &Remembered, selected: String) -> String {
+        let Some(scope) = memory::remembered_scope(&selected) else {
+            return selected;
+        };
+        if let Some(rule) = memory::new_rule(
+            scope,
+            &remembered.candidate,
+            remembered.agent_id,
+            &self.scope.runner,
+            self.scope.session_id,
+            self.scope.workspace_root.as_deref(),
+        ) && let Err(err) =
+            db::models::approval_rule::ApprovalRule::remember(&self.db.pool, rule).await
+        {
+            tracing::warn!("failed to remember approval: {err}");
+        }
+        remembered.allow_option_id.clone()
+    }
+
+    async fn ask(
+        &self,
+        request: ExecutorApprovalRequest,
+        risk: super::risk::ApprovalRisk,
+        cancel: CancellationToken,
+    ) -> Result<String, ExecutorApprovalError> {
+        let expires_at = Utc::now()
+            + TimeDelta::from_std(APPROVAL_TIMEOUT)
+                .map_err(ExecutorApprovalError::request_failed)?;
         // A dangerous call is asked every time: drop "always allow" choices.
         let options: Vec<_> = if risk.dangerous {
             let kept: Vec<_> = request
@@ -873,6 +996,157 @@ mod approval_flow_tests {
     #[tokio::test]
     async fn allow_selection_wakes_waiter_and_restores_agent() {
         resolve_and_wait("proceed_once").await;
+    }
+
+    fn command_request(command: &str, call: &str) -> ExecutorApprovalRequest {
+        ExecutorApprovalRequest {
+            tool_name: "bash".to_string(),
+            tool_input: json!({"command": command}),
+            tool_call_id: call.to_string(),
+            options: vec![
+                ExecutorApprovalOption {
+                    option_id: "once".to_string(),
+                    kind: "allow_once".to_string(),
+                    label: "Allow".to_string(),
+                },
+                ExecutorApprovalOption {
+                    option_id: "always".to_string(),
+                    kind: "allow_always".to_string(),
+                    label: "Always".to_string(),
+                },
+                ExecutorApprovalOption {
+                    option_id: "deny".to_string(),
+                    kind: "reject_once".to_string(),
+                    label: "Deny".to_string(),
+                },
+            ],
+        }
+    }
+
+    async fn next_pending(db: &DBService, session_id: Uuid) -> ChatExecutorApprovalRequest {
+        loop {
+            let pending = ExecutorApprovalBridge::list_pending(&db.pool, session_id)
+                .await
+                .expect("list pending approvals");
+            if let Some(request) = pending.into_iter().next() {
+                return request;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_remembered_for_the_chat_goes_through_without_asking() {
+        let (db, scope) = setup_bridge().await;
+        let bridge = ExecutorApprovalBridge::new(db.clone(), scope.clone());
+
+        let asking = {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                bridge
+                    .request_acp_tool_approval(
+                        command_request("pnpm test", "call-1"),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let request = next_pending(&db, scope.session_id).await;
+        let kinds: Vec<_> = request
+            .options
+            .0
+            .iter()
+            .map(|option| option.kind.as_str())
+            .collect();
+        // The agent's own "always" is replaced by OneBrain's remembered choice;
+        // with no workspace there is no project-wide one.
+        assert_eq!(kinds, ["allow_once", "remember_session", "reject_once"]);
+        ExecutorApprovalBridge::resolve(
+            &db.pool,
+            scope.session_id,
+            request.id,
+            memory::REMEMBER_SESSION_OPTION_ID,
+            "test-user",
+        )
+        .await
+        .expect("resolve approval")
+        .expect("pending approval selected");
+        // The agent is answered with its one-time allow.
+        assert_eq!(asking.await.unwrap().unwrap(), "once");
+
+        let again = bridge
+            .request_acp_tool_approval(
+                command_request("pnpm test", "call-2"),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("remembered call allowed");
+        assert_eq!(again, "once");
+        let rules = db::models::approval_rule::ApprovalRule::list(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].use_count, 1);
+        let log = ChatAuditEvent::list(&db.pool, scope.session_id, None, false, 10)
+            .await
+            .unwrap();
+        assert!(
+            log.iter()
+                .any(|event| event.summary.starts_with("Remembered: bash: pnpm test"))
+        );
+
+        // A longer command is not covered by the shorter one.
+        let other = {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                bridge
+                    .request_acp_tool_approval(
+                        command_request("pnpm test && rm -rf ~", "call-3"),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let pending = next_pending(&db, scope.session_id).await;
+        assert_eq!(pending.tool_call_id, "call-3");
+        ExecutorApprovalBridge::resolve(
+            &db.pool,
+            scope.session_id,
+            pending.id,
+            "deny",
+            "test-user",
+        )
+        .await
+        .unwrap();
+        assert_eq!(other.await.unwrap().unwrap(), "deny");
+
+        // Revoking takes effect on the next call.
+        db::models::approval_rule::ApprovalRule::delete_all(&db.pool)
+            .await
+            .unwrap();
+        let after_revoke = {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                bridge
+                    .request_acp_tool_approval(
+                        command_request("pnpm test", "call-4"),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let pending = next_pending(&db, scope.session_id).await;
+        assert_eq!(pending.tool_call_id, "call-4");
+        ExecutorApprovalBridge::resolve(
+            &db.pool,
+            scope.session_id,
+            pending.id,
+            "once",
+            "test-user",
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_revoke.await.unwrap().unwrap(), "once");
     }
 }
 

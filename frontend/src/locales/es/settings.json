@@ -117,5 +117,18 @@
   "settings.shortcuts.startTaskExecution": "Iniciar pipeline de tareas",
   "settings.shortcuts.title": "Atajos de teclado",
   "settings.shortcuts.toggleWorkspaceSearch": "Alternar búsqueda del workspace",
-  "settings.providers.effective": "Applied"
+  "settings.providers.effective": "Applied",
+  "settings.approvalRules.title": "Aprobaciones recordadas",
+  "settings.approvalRules.description": "Llamadas que elegiste permitir de nuevo sin preguntar. Cada regla cubre un agente y exactamente el mismo comando. Un script queda fijado por su contenido, así que si se edita se vuelve a preguntar. Las llamadas peligrosas siempre se preguntan.",
+  "settings.approvalRules.clearAll": "Borrar todo",
+  "settings.approvalRules.confirmClear": "Haz clic de nuevo para borrar todo",
+  "settings.approvalRules.empty": "No hay aprobaciones recordadas.",
+  "settings.approvalRules.revoke": "Revocar",
+  "settings.approvalRules.scopeProject": "Proyecto: {name}",
+  "settings.approvalRules.scopeSession": "Este chat: {name}",
+  "settings.approvalRules.used": "Usada {count} veces",
+  "settings.approvalRules.neverUsed": "Aún sin usar",
+  "settings.approvalRules.scriptPinned": "Script fijado por contenido: {path}",
+  "settings.approvalRules.loadError": "No se pudieron cargar las aprobaciones recordadas.",
+  "settings.approvalRules.actionError": "No se pudieron cambiar las aprobaciones recordadas. Inténtalo de nuevo."
 }
