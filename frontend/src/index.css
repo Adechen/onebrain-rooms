@@ -201,6 +201,9 @@ html[data-tauri-platform="macos"] .macos-titlebar-drag-region {
 .ot-app-scale-viewport {
   width: 100vw;
   height: 100vh;
+  /* Phones: 100vh includes the browser bars, so the page could scroll
+     and slide the top banner under the status bar. */
+  height: 100dvh;
   overflow: hidden;
   background: var(--canvas);
 }

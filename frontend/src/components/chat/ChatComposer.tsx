@@ -819,7 +819,7 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
                 </button>
 
                 {isMemberPickerOpen && (
-                  <div className="absolute bottom-full right-0 mb-2 w-56 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-3)] p-1 z-20">
+                  <div className="absolute bottom-full left-0 mb-2 w-56 max-w-[calc(100vw-24px)] rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-3)] p-1 z-20">
                     <div className="px-2 py-1.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-tertiary)]">
                       {t('inThisSession')}
                     </div>

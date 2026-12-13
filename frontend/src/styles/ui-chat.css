@@ -115,8 +115,15 @@ body[data-mode="paper"] .paper-app-shell > div .paper-list-collapse { display: n
   body[data-mode="paper"] .paper-app-shell { padding: 0; }
   body[data-mode="paper"] .paper-main-frame { border: 0; border-radius: 0; }
   body[data-mode="paper"] .paper-workspace-tabs { height: 42px; }
-  body[data-mode="paper"] .paper-chat-heading { min-height: 80px; padding: 14px 16px; }
+  /* Title and member count on one row, the tools on a scrollable row below,
+     instead of the tools squeezing the text into one character per line. */
+  body[data-mode="paper"] .paper-chat-heading { flex-wrap: wrap; row-gap: 10px; min-height: 0; padding: 12px 16px; }
+  body[data-mode="paper"] .paper-chat-heading > div:first-child { flex: 1 1 auto; }
   body[data-mode="paper"] .paper-chat-heading h1 { font-size: 19px; }
+  body[data-mode="paper"] .paper-chat-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body[data-mode="paper"] .paper-chat-actions { flex: 1 1 100%; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  body[data-mode="paper"] .paper-chat-actions::-webkit-scrollbar { display: none; }
+  body[data-mode="paper"] .paper-chat-actions > * { flex-shrink: 0; }
   body[data-mode="paper"] .paper-chat-center { padding: 12px; }
   body[data-mode="paper"] [data-paper-message] { gap: 8px; }
   body[data-mode="paper"] [data-paper-message] > span:first-child { width: 30px; height: 30px; }
