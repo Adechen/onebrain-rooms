@@ -2,7 +2,6 @@ import { RemoteAccessBanner } from "@/components/RemoteAccessBanner";
 import { PaperChatSidebar } from "@/components/PaperChatSidebar";
 import { AppTitleBar } from "@/components/AppTitleBar";
 import { AppPanels } from "@/components/AppPanels";
-import { BrainPage } from "@/components/BrainPage";
 import { WelcomeGuide } from "@/components/WelcomeGuide";
 import React, {
   useCallback,
@@ -23,8 +22,6 @@ import { getTauriAppWindow, getTauriInvoke } from "@/lib/tauriBridge";
 import { WorkflowWorkspace } from "@/components/WorkflowWorkspace";
 import { CreateAgentSessionModal } from "@/components/CreateAgentSessionModal";
 import { NewGroupSheet } from "@/components/NewGroupSheet";
-import { DiffViewTab } from "@/components/DiffViewTab";
-import { WorktreeMergeConflictsSection } from "@/pages/worktree/WorktreeMergeConflictsSection";
 import { NotificationToast } from "@/components/NotificationToast";
 import {
   ProjectSidebar,
@@ -32,10 +29,6 @@ import {
 } from "@/components/ProjectSidebar";
 import { GlobalSearchDialog } from "@/components/GlobalSearchDialog";
 import { CommandPaletteHintCard } from "@/components/onboarding/CommandPaletteHintCard";
-import { VersionUpdatePage } from "@/components/version-update/VersionUpdatePage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { BuildStatsPage } from "@/pages/BuildStatsPage";
-import { AgentsPage } from "@/pages/AgentsPage";
 import {
   Activity,
   AlertTriangle,
@@ -130,6 +123,31 @@ import type {
   SourceControlDiffArea,
 } from "@/types";
 import { monogramFromName } from "@/lib/mappers";
+
+// Pages and views opened later load on first use, which keeps the main
+// bundle (parsed at every launch, and fetched over the network on phones)
+// smaller.
+const BrainPage = React.lazy(() =>
+  import("@/components/BrainPage").then((m) => ({ default: m.BrainPage })),
+);
+const DiffViewTab = React.lazy(() =>
+  import("@/components/DiffViewTab").then((m) => ({ default: m.DiffViewTab })),
+);
+const WorktreeMergeConflictsSection = React.lazy(() =>
+  import("@/pages/worktree/WorktreeMergeConflictsSection").then((m) => ({ default: m.WorktreeMergeConflictsSection })),
+);
+const VersionUpdatePage = React.lazy(() =>
+  import("@/components/version-update/VersionUpdatePage").then((m) => ({ default: m.VersionUpdatePage })),
+);
+const SettingsPage = React.lazy(() =>
+  import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+const BuildStatsPage = React.lazy(() =>
+  import("@/pages/BuildStatsPage").then((m) => ({ default: m.BuildStatsPage })),
+);
+const AgentsPage = React.lazy(() =>
+  import("@/pages/AgentsPage").then((m) => ({ default: m.AgentsPage })),
+);
 
 type WorkspaceTab =
   | { id: string; kind: "session"; sessionId: string }
@@ -2339,6 +2357,7 @@ function WorkspaceLayout() {
       />
 
       {onboardingOverlay?.mode === "upgrade" && (
+        <React.Suspense fallback={null}>
         <VersionUpdatePage
           currentVersion={currentUpgradeVersion}
           theme={theme === 'paper' ? (paperScheme === 'dark' ? 'dark' : 'light') : theme}
@@ -2354,6 +2373,7 @@ function WorkspaceLayout() {
           onOpenManualFallback={versionUpdate.openManualFallback}
           manualFallbackAvailable={versionUpdate.manualFallbackAvailable}
         />
+        </React.Suspense>
       )}
       {showCommandPaletteHint && onboardingOverlay === null && (
         <CommandPaletteHintCard
@@ -2480,7 +2500,7 @@ function WorkspaceLayout() {
                 : "overflow-y-auto p-4 md:p-6"
             }`}
           >
-            {renderActivePage()}
+            <React.Suspense fallback={null}>{renderActivePage()}</React.Suspense>
           </main>
         </section>
       </div>

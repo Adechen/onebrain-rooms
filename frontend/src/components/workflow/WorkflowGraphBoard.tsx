@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import ELK from 'elkjs/lib/elk.bundled.js';
 import {
   ArrowClockwiseIcon,
   ArrowsClockwiseIcon,
@@ -101,7 +100,20 @@ export function findNextWorkflowNodeId(
     })[0]?.candidate.id ?? null;
 }
 
-const elk = new ELK();
+// The layout engine is large (about 1.3 MB); it loads with the first graph
+// instead of with the app.
+let elkPromise: Promise<{ layout: (graph: unknown) => Promise<unknown> }> | null =
+  null;
+const loadElk = () => {
+  elkPromise ??= import('elkjs/lib/elk.bundled.js').then(
+    ({ default: ELK }) => new ELK(),
+  );
+  // A failed load may be retried by the next layout.
+  elkPromise.catch(() => {
+    elkPromise = null;
+  });
+  return elkPromise;
+};
 
 interface ElkLayoutNode {
   id: string;
@@ -531,9 +543,13 @@ export function WorkflowGraphBoard({
 
     const graph = buildElkGraph(nodes, edges, loops, planLoops ?? [], steps);
 
-    elk
-      .layout(graph as Parameters<typeof elk.layout>[0])
+    // The first layout also waits for the engine to load: a newer graph
+    // (or unmounting) in the meantime makes this result stale.
+    let stale = false;
+    loadElk()
+      .then((elk) => elk.layout(graph))
       .then((laidOut: unknown) => {
+        if (stale) return;
         const result = laidOut as unknown as ElkLayoutNode;
         setLayout(result);
         setLayoutError(null);
@@ -551,6 +567,7 @@ export function WorkflowGraphBoard({
         }
       })
       .catch((err: unknown) => {
+        if (stale) return;
         console.error('ELK Layout error:', err);
         const errorMessage =
           err instanceof Error ? err.message : String(err);
@@ -572,6 +589,9 @@ export function WorkflowGraphBoard({
           setTransform({ x, y, scale });
         }
       });
+    return () => {
+      stale = true;
+    };
   }, [layoutTopologyKey]);
 
   useEffect(() => {

@@ -2,7 +2,6 @@ import { resolveUserMessageMentions } from "@/lib/userMessageRouting";
 import { modelDiffers } from "@/lib/mappers";
 import { PaperChatHeader } from "@/components/PaperChatHeader";
 import { SessionOverviewDrawer } from "@/components/SessionOverviewDrawer";
-import { WorkspaceFilePreview } from "@/components/WorkspaceFilePreview";
 import { isLocalDesktopOrigin } from "@/lib/lanApi";
 import { runtimeModelLabel } from "@/lib/runtimeModelLabel";
 import { AgentCharacterAvatar } from "@/components/AgentCharacterAvatar";
@@ -171,6 +170,14 @@ type AttachmentImagePreview = {
   name: string;
   sizeBytes?: number;
 };
+
+// The file preview carries the code editor; it loads the first time a file
+// is opened instead of with the app.
+const WorkspaceFilePreview = React.lazy(() =>
+  import("@/components/WorkspaceFilePreview").then((m) => ({
+    default: m.WorkspaceFilePreview,
+  })),
+);
 
 export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   embedded = false,
@@ -2822,6 +2829,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           {previewFile &&
             activeSessionId &&
             previewFile.sessionId === activeSessionId && (
+            <React.Suspense fallback={null}>
             <WorkspaceFilePreview
               sessionId={activeSessionId}
               path={previewFile.path}
@@ -2841,6 +2849,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 showToast(ok ? t("filePreview.copied") : t("filePreview.copyFailed"))
               }
             />
+            </React.Suspense>
           )}
           {overviewOpen && activeSessionId && (
             <SessionOverviewDrawer
