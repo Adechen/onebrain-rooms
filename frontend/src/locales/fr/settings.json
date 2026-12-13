@@ -119,7 +119,7 @@
   "settings.shortcuts.toggleWorkspaceSearch": "Basculer la recherche de workspace",
   "settings.providers.effective": "Applied",
   "settings.approvalRules.title": "Autorisations mémorisées",
-  "settings.approvalRules.description": "Les appels que vous avez choisi d’autoriser de nouveau sans demander. Chaque règle couvre un agent et exactement la même commande. Un script est figé par son contenu : s’il est modifié, la question est reposée. Les appels dangereux sont toujours demandés.",
+  "settings.approvalRules.description": "Les appels que vous avez choisi d’autoriser de nouveau sans demander. Chaque règle couvre un agent et exactement la même commande. Un script est figé par son seul contenu, pas par les fichiers qu’il importe : s’il est modifié, la question est reposée. Les appels dangereux sont toujours demandés.",
   "settings.approvalRules.clearAll": "Tout effacer",
   "settings.approvalRules.confirmClear": "Cliquez de nouveau pour tout effacer",
   "settings.approvalRules.empty": "Aucune autorisation mémorisée.",

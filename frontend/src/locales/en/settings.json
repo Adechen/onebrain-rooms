@@ -119,7 +119,7 @@
   "settings.shortcuts.title": "Keyboard shortcuts",
   "settings.shortcuts.toggleWorkspaceSearch": "Toggle workspace search lookup",
   "settings.approvalRules.title": "Remembered approvals",
-  "settings.approvalRules.description": "Calls you chose to allow again without asking. Each rule covers one agent and the exact same command. A script is pinned by its content, so an edited script is asked about again. Dangerous calls are always asked.",
+  "settings.approvalRules.description": "Calls you chose to allow again without asking. Each rule covers one agent and the exact same command. A script is pinned by its own content only, not by files it imports, so an edited script is asked about again. Dangerous calls are always asked.",
   "settings.approvalRules.clearAll": "Clear all",
   "settings.approvalRules.confirmClear": "Click again to clear all",
   "settings.approvalRules.empty": "No remembered approvals.",

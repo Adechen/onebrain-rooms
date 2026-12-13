@@ -119,7 +119,7 @@
   "settings.shortcuts.toggleWorkspaceSearch": "切换工作区搜索",
   "settings.providers.effective": "Applied",
   "settings.approvalRules.title": "记住的权限",
-  "settings.approvalRules.description": "你选择不再询问的操作。每条规则只对一个 Agent、完全相同的命令有效。执行脚本的命令会记住脚本内容，脚本被修改后会重新询问。危险操作一律每次询问。",
+  "settings.approvalRules.description": "你选择不再询问的操作。每条规则只对一个 Agent、完全相同的命令有效。执行脚本的命令只记住脚本本身的内容（不含它引用的其他文件），脚本被修改后会重新询问。危险操作一律每次询问。",
   "settings.approvalRules.clearAll": "全部清除",
   "settings.approvalRules.confirmClear": "再按一次确认清除",
   "settings.approvalRules.empty": "目前没有记住的权限。",

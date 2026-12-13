@@ -119,7 +119,7 @@
   "settings.shortcuts.toggleWorkspaceSearch": "Alternar búsqueda del workspace",
   "settings.providers.effective": "Applied",
   "settings.approvalRules.title": "Aprobaciones recordadas",
-  "settings.approvalRules.description": "Llamadas que elegiste permitir de nuevo sin preguntar. Cada regla cubre un agente y exactamente el mismo comando. Un script queda fijado por su contenido, así que si se edita se vuelve a preguntar. Las llamadas peligrosas siempre se preguntan.",
+  "settings.approvalRules.description": "Llamadas que elegiste permitir de nuevo sin preguntar. Cada regla cubre un agente y exactamente el mismo comando. Un script queda fijado solo por su propio contenido, no por los archivos que importa, así que si se edita se vuelve a preguntar. Las llamadas peligrosas siempre se preguntan.",
   "settings.approvalRules.clearAll": "Borrar todo",
   "settings.approvalRules.confirmClear": "Haz clic de nuevo para borrar todo",
   "settings.approvalRules.empty": "No hay aprobaciones recordadas.",

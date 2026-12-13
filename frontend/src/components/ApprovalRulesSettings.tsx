@@ -78,7 +78,7 @@ function ApprovalRulesList() {
           <p className="settings-row-description leading-snug">
             {translate(
               'settings.approvalRules.description',
-              'Calls you chose to allow again without asking. Each rule covers one agent and the exact same command. A script is pinned by its content, so an edited script is asked about again. Dangerous calls are always asked.',
+              'Calls you chose to allow again without asking. Each rule covers one agent and the exact same command. A script is pinned by its own content only, not by files it imports, so an edited script is asked about again. Dangerous calls are always asked.',
             )}
           </p>
           {rules && rules.length > 0 && (

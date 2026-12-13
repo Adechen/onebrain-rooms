@@ -16,11 +16,15 @@
 //! - network access, extra sandbox permissions, and commands that look like
 //!   they carry a credential are never remembered;
 //! - a workspace-wide rule needs a command whose effect is pinned: a script
-//!   run as `interpreter script` or `./script`, pinned by SHA-256 so an
-//!   edited script is asked about again, or a plain program that is not a
-//!   launcher, package manager or build tool (those run code the command
-//!   line does not show). Compound commands, inline code, and a working
-//!   directory other than the workspace stay in the chat;
+//!   run as `interpreter script` or `./script`, pinned by the SHA-256 of
+//!   that script (not of what it imports), or one of a short list of
+//!   programs in a known argument form (`safaridriver -p PORT`, `ls`, ...).
+//!   Anything else, compound commands, inline code, and a working directory
+//!   other than the workspace stay in the chat. When the call does not say
+//!   its working directory, only an absolute script path is pinned;
+//! - a workspace-wide rule is re-checked against the current policy every
+//!   time it would let a call through, so tightening the policy also
+//!   retires rules stored under an older one;
 //! - a file tool matches its path, and only for the rest of the chat;
 //! - a dangerous call is never remembered and never let through by a rule.
 
@@ -57,15 +61,6 @@ const INTERPRETERS: &[&str] = &[
     "deno",
     "tsx",
     "ts-node",
-];
-/// Programs that run code the command line does not show: other programs,
-/// package scripts, build files, hooks or aliases. Never workspace-wide.
-const LAUNCHERS: &[&str] = &[
-    "env", "sudo", "doas", "su", "xargs", "nohup", "time", "timeout", "nice", "exec", "command",
-    "eval", "source", ".", "watch", "npx", "pnpx", "bunx", "npm", "pnpm", "yarn", "corepack", "uv",
-    "uvx", "pip", "pip3", "pipx", "poetry", "make", "just", "cargo", "go", "gradle", "gradlew",
-    "mvn", "rake", "bundle", "docker", "podman", "ssh", "scp", "rsync", "open", "git", "fish",
-    "dash", "ksh", "csh", "tcsh",
 ];
 const SECRET_HINTS: &[&str] = &[
     "token",
@@ -114,7 +109,7 @@ pub fn candidate(
         }
         let pinned = root
             .filter(|root| cwd.as_deref().is_none_or(|cwd| same_dir(cwd, root)))
-            .and_then(|root| pin_command(command, root));
+            .and_then(|root| pin_command(command, root, cwd.is_some()));
         let (project_allowed, script) = match pinned {
             Some(Pin::Plain) => (true, None),
             Some(Pin::Script(path, hash)) => (true, Some((path, hash))),
@@ -184,7 +179,10 @@ enum Pin {
 
 /// Whether a command may be remembered for the whole workspace, and what
 /// script to pin if it runs one. `None` means not workspace-wide.
-fn pin_command(command: &str, root: &Path) -> Option<Pin> {
+/// `cwd_known`: the call says it runs in the workspace. Otherwise (an agent
+/// shell may have changed directory) a relative script path could name
+/// another file, so only an absolute one is pinned.
+fn pin_command(command: &str, root: &Path, cwd_known: bool) -> Option<Pin> {
     if command.contains("$(")
         || command
             .chars()
@@ -194,8 +192,12 @@ fn pin_command(command: &str, root: &Path) -> Option<Pin> {
     }
     let words = shlex::split(command)?;
     let program = words.first()?;
+    let pinnable = |script: &str| cwd_known || Path::new(script).is_absolute();
     // `./run.sh`, `scripts/run.sh`: the program is itself the script.
     if program.contains('/') {
+        if !pinnable(program) {
+            return None;
+        }
         let hash = script_hash(root, program)?;
         return Some(Pin::Script(program.clone(), hash));
     }
@@ -204,13 +206,26 @@ fn pin_command(command: &str, root: &Path) -> Option<Pin> {
         // Only `interpreter script ...`: a flag before the script may load
         // other code (`-r`, `--require`, `-m`) or run inline code (`-e`).
         let script = words.get(1).filter(|word| !word.starts_with('-'))?;
+        if !pinnable(script) {
+            return None;
+        }
         let hash = script_hash(root, script)?;
         return Some(Pin::Script(script.clone(), hash));
     }
-    if LAUNCHERS.contains(&name) {
-        return None;
+    plain_allowed(&words).then_some(Pin::Plain)
+}
+
+/// Programs that may be remembered for a whole workspace without a script
+/// to pin: they run no code from the command line or the project, and only
+/// in the argument form listed. Everything else stays in the chat.
+fn plain_allowed(words: &[String]) -> bool {
+    let is_port = |port: &String| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    match (words[0].as_str(), &words[1..]) {
+        ("safaridriver", [flag, port]) => matches!(flag.as_str(), "-p" | "--port") && is_port(port),
+        ("pwd" | "whoami" | "date", []) => true,
+        ("ls", args) => args.iter().all(|arg| !arg.contains("..")),
+        _ => false,
     }
-    Some(Pin::Plain)
 }
 
 /// `python3.12`, `node22` and the like count as their interpreter.
@@ -270,9 +285,20 @@ pub async fn matching_rule(
     )
     .await
     .ok()?;
-    rules
-        .into_iter()
-        .find(|rule| match (&rule.script_sha256, root) {
+    rules.into_iter().find(|rule| match rule.scope {
+        // Re-checked against today's policy: the call must still qualify,
+        // and must run the very script the rule pinned, unchanged.
+        ApprovalRuleScope::Project => {
+            candidate.project_allowed
+                && match (&candidate.script, &rule.script_path, &rule.script_sha256) {
+                    (None, None, None) => true,
+                    (Some((path, hash)), Some(rule_path), Some(rule_hash)) => {
+                        path == rule_path && hash == rule_hash
+                    }
+                    _ => false,
+                }
+        }
+        ApprovalRuleScope::Session => match (&rule.script_sha256, root) {
             (None, _) => true,
             (Some(pinned), Some(root)) => rule
                 .script_path
@@ -280,7 +306,8 @@ pub async fn matching_rule(
                 .and_then(|script| script_hash(root, script))
                 .is_some_and(|now| &now == pinned),
             (Some(_), None) => false,
-        })
+        },
+    })
 }
 
 fn is_native_always(option: &ExecutorApprovalOption) -> bool {
@@ -383,7 +410,19 @@ mod tests {
         dir
     }
 
+    /// A call that says it runs in the workspace.
     fn for_command(command: &str, root: &Path) -> Candidate {
+        candidate(
+            "bash",
+            Some(command),
+            &json!({"cwd": root.to_string_lossy()}),
+            Some(root),
+        )
+        .unwrap()
+    }
+
+    /// A call that does not say where it runs.
+    fn without_cwd(command: &str, root: &Path) -> Candidate {
         candidate("bash", Some(command), &json!({}), Some(root)).unwrap()
     }
 
@@ -395,6 +434,38 @@ mod tests {
         assert_eq!(plain.kind, KIND_COMMAND);
         assert!(plain.script.is_none());
         assert!(for_command("ls -la", dir.path()).project_allowed);
+        // Plain programs do not depend on the working directory.
+        assert!(without_cwd("safaridriver --port 4444", dir.path()).project_allowed);
+    }
+
+    #[test]
+    fn only_listed_programs_in_their_listed_form_are_project_wide() {
+        let dir = project();
+        for command in [
+            "safaridriver -p abc",
+            "safaridriver --enable",
+            "safaridriver -p 48763 --diagnose",
+            "some-tool --flag",
+            "curl https://example.com",
+            "ls ../..",
+            "date -s 2020-01-01",
+        ] {
+            assert!(
+                !for_command(command, dir.path()).project_allowed,
+                "{command} must not be project-wide"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_working_directory_only_an_absolute_script_is_pinned() {
+        let dir = project();
+        assert!(!without_cwd("node scripts/review.mjs", dir.path()).project_allowed);
+        assert!(!without_cwd("./scripts/review.mjs", dir.path()).project_allowed);
+        let absolute = dir.path().join("scripts/review.mjs");
+        let c = without_cwd(&format!("node {}", absolute.display()), dir.path());
+        assert!(c.project_allowed);
+        assert!(c.script.is_some());
     }
 
     #[test]
@@ -488,6 +559,71 @@ mod tests {
             .is_none()
         );
         assert!(candidate("bash", Some("export API_KEY=abc"), &json!({}), None).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_project_rule_from_an_older_policy_no_longer_lets_calls_through() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let agent_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_agents (id, name, runner_type) VALUES (?1, 'c', 'CODEX')")
+            .bind(agent_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let dir = project();
+        let root = dir.path();
+        let session = Uuid::new_v4();
+        // Stored as if an older, looser policy had allowed it.
+        let mut loose = for_command("some-tool --flag", root);
+        loose.project_allowed = true;
+        let rule = new_rule(
+            ApprovalRuleScope::Project,
+            &loose,
+            agent_id,
+            "CODEX",
+            session,
+            Some(root),
+        )
+        .unwrap();
+        ApprovalRule::remember(&pool, rule).await.unwrap();
+
+        let today = for_command("some-tool --flag", root);
+        assert!(!today.project_allowed);
+        assert!(
+            matching_rule(&pool, agent_id, "CODEX", session, Some(root), &today)
+                .await
+                .is_none()
+        );
+
+        // A pinned script: allowed while unchanged, not after an edit.
+        let script = for_command("node scripts/review.mjs", root);
+        let rule = new_rule(
+            ApprovalRuleScope::Project,
+            &script,
+            agent_id,
+            "CODEX",
+            session,
+            Some(root),
+        )
+        .unwrap();
+        ApprovalRule::remember(&pool, rule).await.unwrap();
+        assert!(
+            matching_rule(&pool, agent_id, "CODEX", session, Some(root), &script)
+                .await
+                .is_some()
+        );
+        std::fs::write(root.join("scripts/review.mjs"), "console.log(2)").unwrap();
+        let edited = for_command("node scripts/review.mjs", root);
+        assert!(
+            matching_rule(&pool, agent_id, "CODEX", session, Some(root), &edited)
+                .await
+                .is_none()
+        );
     }
 
     #[test]

@@ -119,7 +119,7 @@
   "settings.shortcuts.toggleWorkspaceSearch": "切換工作區搜尋",
   "settings.providers.effective": "Applied",
   "settings.approvalRules.title": "記住的權限",
-  "settings.approvalRules.description": "你選擇不再詢問的操作。每條規則只對一個 Agent、完全相同的指令有效。執行腳本的指令會記住腳本內容，腳本被修改後會重新詢問。危險操作一律每次詢問。",
+  "settings.approvalRules.description": "你選擇不再詢問的操作。每條規則只對一個 Agent、完全相同的指令有效。執行腳本的指令只記住腳本本身的內容（不含它引用的其他檔案），腳本被修改後會重新詢問。危險操作一律每次詢問。",
   "settings.approvalRules.clearAll": "全部清除",
   "settings.approvalRules.confirmClear": "再按一次確認清除",
   "settings.approvalRules.empty": "目前沒有記住的權限。",

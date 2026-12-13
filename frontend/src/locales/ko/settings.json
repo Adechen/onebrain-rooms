@@ -119,7 +119,7 @@
   "settings.shortcuts.toggleWorkspaceSearch": "워크스페이스 검색 전환",
   "settings.providers.effective": "Applied",
   "settings.approvalRules.title": "기억된 권한",
-  "settings.approvalRules.description": "다시 묻지 않고 허용하기로 선택한 작업입니다. 각 규칙은 하나의 에이전트와 완전히 같은 명령에만 적용됩니다. 스크립트는 내용으로 고정되어 수정되면 다시 묻습니다. 위험한 작업은 항상 묻습니다.",
+  "settings.approvalRules.description": "다시 묻지 않고 허용하기로 선택한 작업입니다. 각 규칙은 하나의 에이전트와 완전히 같은 명령에만 적용됩니다. 스크립트는 그 자체의 내용으로만 고정되며(불러오는 다른 파일은 제외) 수정되면 다시 묻습니다. 위험한 작업은 항상 묻습니다.",
   "settings.approvalRules.clearAll": "모두 지우기",
   "settings.approvalRules.confirmClear": "한 번 더 눌러 모두 지우기",
   "settings.approvalRules.empty": "기억된 권한이 없습니다.",
