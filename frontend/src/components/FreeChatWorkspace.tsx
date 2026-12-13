@@ -122,6 +122,7 @@ import {
   RELATED_FILES_MIN_WIDTH,
   RELATED_FILES_MAX_WIDTH,
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
+  CHAT_TO_LATEST_THRESHOLD_PX,
   RELATED_FILES_MIN_CENTER_WIDTH,
   RELATED_FILES_SEPARATOR_WIDTH,
   getVisibleSidebarMemberCount,
@@ -258,6 +259,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const workspaceRootRef = useRef<HTMLDivElement>(null);
   const chatMessagesScrollRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatContentRef = useRef<HTMLDivElement>(null);
+  /** A jump to the latest message is scrolling; the reader has not taken over. */
+  const jumpingToLatestRef = useRef(false);
   const memberRailRef = useRef<HTMLDivElement>(null);
   const copiedResetTimerRef = useRef<number | null>(null);
   const linkedWorkItemsRequestIdRef = useRef(0);
@@ -899,7 +903,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   }, []);
 
   const scrollChatToBottom = useCallback(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    const element = chatMessagesScrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
   }, []);
 
   // Replies that arrived while the reader was scrolled up, for the
@@ -923,15 +928,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     setAwayFromBottom(
       !!element &&
         element.scrollHeight - element.scrollTop - element.clientHeight >
-          element.clientHeight,
+          CHAT_TO_LATEST_THRESHOLD_PX,
     );
   }, []);
 
   const handleChatScroll = useCallback(() => {
-    chatAutoFollowRef.current = isChatScrolledToBottom();
-    if (chatAutoFollowRef.current) markRepliesSeen();
+    const atBottom = isChatScrolledToBottom();
+    if (jumpingToLatestRef.current && !atBottom) {
+      // Our own smooth scroll on its way down: keep following, and leave
+      // the unread count until the bottom is reached.
+      updateAwayFromBottom();
+      return;
+    }
+    jumpingToLatestRef.current = false;
+    chatAutoFollowRef.current = atBottom;
+    if (atBottom) markRepliesSeen();
     updateAwayFromBottom();
   }, [isChatScrolledToBottom, markRepliesSeen, updateAwayFromBottom]);
+  const handleChatScrollRef = useRef(handleChatScroll);
+  handleChatScrollRef.current = handleChatScroll;
 
   // Entering the round view starts at its question; leaving it returns to
   // where the reader was, following new messages again if they were.
@@ -988,14 +1003,33 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   }, [focusedRoundId, exitRoundFocus]);
 
   const jumpToNewReplies = useCallback(() => {
+    const element = chatMessagesScrollRef.current;
     chatAutoFollowRef.current = true;
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    markRepliesSeen();
-  }, [markRepliesSeen]);
+    if (!element || isChatScrolledToBottom()) {
+      markRepliesSeen();
+      return;
+    }
+    // Replies count as seen once the bottom is reached (handleChatScroll).
+    jumpingToLatestRef.current = true;
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    // Should the animation stop short (no final scroll event), the guard
+    // still ends and the position is judged as usual.
+    window.setTimeout(() => {
+      if (!jumpingToLatestRef.current) return;
+      jumpingToLatestRef.current = false;
+      handleChatScrollRef.current();
+    }, 2000);
+  }, [isChatScrolledToBottom, markRepliesSeen]);
+
+  // The reader scrolling or touching takes over from a jump in progress.
+  const stopJumpToLatest = useCallback(() => {
+    jumpingToLatestRef.current = false;
+  }, []);
 
   const handleChatWheel = useCallback(
     (event: React.WheelEvent<HTMLDivElement>) => {
       if (event.deltaY < 0) {
+        jumpingToLatestRef.current = false;
         chatAutoFollowRef.current = false;
         return;
       }
@@ -1034,7 +1068,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   // A live reply grows word by word without changing the message list, so
   // follow its height too while the reader is at the bottom.
   useEffect(() => {
-    const content = chatEndRef.current?.parentElement;
+    const content = chatContentRef.current;
     if (!content || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (chatAutoFollowRef.current) scrollChatToBottom();
@@ -1892,10 +1926,15 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           <div className="relative mb-4 min-h-0 flex-1">
           <ScrollArea
             ref={chatMessagesScrollRef}
-            className="paper-chat-messages h-full space-y-4 pr-1"
+            className="paper-chat-messages h-full pr-1"
             onScroll={handleChatScroll}
             onWheel={handleChatWheel}
+            onTouchStart={stopJumpToLatest}
+            onPointerDown={stopJumpToLatest}
+            onKeyDown={stopJumpToLatest}
           >
+            {/* The content, watched for growing (the view keeps its height). */}
+            <div ref={chatContentRef} className="space-y-4">
             {(!messagesAsync.loading || displayedMessages.length === 0) && (
               <ResourceStateNotice
                 resource={messagesAsync}
@@ -2486,6 +2525,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               </div>
             ))}
             <div ref={chatEndRef} />
+            </div>
           </ScrollArea>
           {previewFile &&
             activeSessionId &&
@@ -2604,7 +2644,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             !focusedRoundId && (
               <button
                 type="button"
-                className="paper-chat-to-latest absolute bottom-3 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
+                className={`paper-chat-to-latest absolute right-4 z-10 flex h-11 w-11 items-center justify-center ${
+                  // Above the Markdown draft bar, which sits in this corner.
+                  draftPickIds.size > 0 && markdownDraftText === null ? "bottom-16" : "bottom-3"
+                } rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]`}
                 onClick={jumpToNewReplies}
                 title={t("chat.toLatest")}
                 aria-label={t("chat.toLatest")}
