@@ -395,6 +395,37 @@ fn workspace_image_type(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// Whether the bytes really are the image type the extension claims, so a
+/// renamed text or HTML file is refused rather than served as a picture.
+fn image_bytes_match(content_type: &str, bytes: &[u8]) -> bool {
+    let starts = |magic: &[u8]| bytes.starts_with(magic);
+    let ftyp_brand = || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp").then(|| &bytes[8..12]);
+    match content_type {
+        "image/png" => starts(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => starts(b"\xff\xd8\xff"),
+        "image/gif" => starts(b"GIF87a") || starts(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && starts(b"RIFF") && &bytes[8..12] == b"WEBP",
+        "image/bmp" => starts(b"BM"),
+        "image/x-icon" => starts(b"\x00\x00\x01\x00"),
+        "image/avif" => ftyp_brand().is_some_and(|brand| brand == b"avif" || brand == b"avis"),
+        "image/heic" | "image/heif" => ftyp_brand().is_some_and(|brand| {
+            matches!(
+                brand,
+                b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+            )
+        }),
+        "image/svg+xml" => {
+            let head =
+                String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
+            head.trim_start_matches('\u{feff}')
+                .trim_start()
+                .starts_with('<')
+                && head.contains("<svg")
+        }
+        _ => false,
+    }
+}
+
 fn read_resolved_workspace_image(root: &Path, relative: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let file = open_beneath(root, relative).map_err(|_| "Could not open the file".to_string())?;
@@ -442,6 +473,12 @@ pub async fn read_workspace_image(
         Ok(bytes) => bytes,
         Err(message) => return Ok(refuse(StatusCode::UNPROCESSABLE_ENTITY, message)),
     };
+    if !image_bytes_match(content_type, &bytes) {
+        return Ok(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "The file is not the image its name says".to_string(),
+        ));
+    }
     let serve = crate::routes::untrusted_file::serve_as(Some(content_type));
     crate::routes::untrusted_file::apply(axum::response::Response::builder(), &serve)
         .header(
@@ -1256,6 +1293,34 @@ mod tests {
         assert_eq!(workspace_image_type(Path::new("page.html")), None);
         assert_eq!(workspace_image_type(Path::new(".env")), None);
         assert_eq!(workspace_image_type(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn image_bytes_must_match_the_extension() {
+        assert!(image_bytes_match("image/png", b"\x89PNG\r\n\x1a\nrest"));
+        assert!(image_bytes_match("image/jpeg", b"\xff\xd8\xff\xe0"));
+        assert!(image_bytes_match("image/gif", b"GIF89a..."));
+        assert!(image_bytes_match(
+            "image/webp",
+            b"RIFF\x00\x00\x00\x00WEBPVP8 "
+        ));
+        assert!(image_bytes_match("image/avif", b"\x00\x00\x00\x1cftypavif"));
+        assert!(image_bytes_match(
+            "image/svg+xml",
+            b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        ));
+        // A renamed HTML page, an empty file or a truncated header is refused.
+        assert!(!image_bytes_match(
+            "image/png",
+            b"<html><script>alert(1)</script>"
+        ));
+        assert!(!image_bytes_match("image/png", b""));
+        assert!(!image_bytes_match("image/webp", b"RIFF"));
+        assert!(!image_bytes_match(
+            "image/svg+xml",
+            b"<html><body>not svg</body></html>"
+        ));
+        assert!(!image_bytes_match("image/jpeg", b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]
