@@ -71,7 +71,9 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
     });
   };
   const membersLoading = isLoadingWithoutData(membersAsync);
-  const visibleMembers = membersLoading || membersAsync.error ? [] : members;
+  // A failed refresh keeps showing the members the server sent before.
+  const membersFailed = !!membersAsync.error && membersAsync.source !== 'api';
+  const visibleMembers = membersLoading || membersFailed ? [] : members;
   const selectedMember = visibleMembers.find(member => member.id === selectedMemberId);
   // Pages such as settings or the shared brain keep the chat list beside them.
   const navigationVisible = showWorkspace;

@@ -9,6 +9,7 @@ import {
   beginLoad,
   succeed,
   fail,
+  failKeepingData,
   type AsyncResourceState,
 } from './asyncResource';
 
@@ -97,6 +98,23 @@ eq('fail coerces non-Error to string', f3.error, 'string error');
 
 const f4 = fail(loading, null);
 eq('fail coerces null to "null"', f4.error, 'null');
+
+// ----- failKeepingData: refreshes that fail over server data ----------------
+
+const loaded = succeed(['member']);
+const failedOnce = failKeepingData(beginLoad(loaded), 'offline', ['mock']);
+eq('a failed refresh keeps the server data', failedOnce.data, loaded.data);
+eq('a failed refresh stays marked as server data', failedOnce.source, 'api');
+eq('a failed refresh reports the error', failedOnce.error, 'offline');
+const failedTwice = failKeepingData(beginLoad(failedOnce), 'still offline', ['mock']);
+eq('a second failure still keeps the server data', failedTwice.data, loaded.data);
+eq('a second failure stays marked as server data', failedTwice.source, 'api');
+eq('a second failure reports the newer error', failedTwice.error, 'still offline');
+const recovered = succeed(['member', 'new']);
+eq('a later success clears the error', recovered.error, null);
+const neverLoaded = failKeepingData(beginLoad(initialAsync<string[]>([])), 'offline', ['mock']);
+eq('without server data the fallback is used', neverLoaded.data[0], 'mock');
+eq('without server data the source is mock', neverLoaded.source, 'mock');
 
 // ----- summary ---------------------------------------------------------------
 

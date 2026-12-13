@@ -49,7 +49,13 @@ import {
   mapSessions,
 } from '@/lib/mappers';
 import { resolveMessageReferences } from '@/lib/messageReferences';
-import { beginLoad, fail, initialAsync, succeed } from '@/lib/asyncResource';
+import {
+  beginLoad,
+  fail,
+  failKeepingData,
+  initialAsync,
+  succeed,
+} from '@/lib/asyncResource';
 import { createLatestRequest } from '@/lib/latestRequest';
 import {
   hasRunningWorkflowActivity,
@@ -1189,10 +1195,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       setMembersAsync(succeed(mapped));
     } catch (err) {
       if (stale()) return;
-      // A failed refresh keeps this chat's members already shown; only a
-      // chat with none loaded yet falls back to the local placeholder.
+      // A failed refresh keeps this chat's members already shown (still as
+      // the server's, with the error); only a chat with none loaded yet
+      // falls back to the local placeholder.
       if (membersAsyncRef.current.source === 'api') {
-        setMembersAsync((prev) => fail(prev, err));
+        setMembersAsync((prev) => failKeepingData(prev, err));
         return;
       }
       workflowRouteAgentIdRef.current = null;
