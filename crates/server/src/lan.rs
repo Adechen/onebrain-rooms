@@ -75,12 +75,44 @@ struct AuthState {
 }
 
 impl AuthState {
-    /// Save the current session (or its absence) for the next start.
-    fn save_session(&self, session: Option<([u8; 32], DateTime<Utc>)>) {
-        if let Some(store) = &self.store {
-            store.update(|saved| saved.set_session(session));
+    /// Save a new session for the next start. Call with the credentials
+    /// lock held, so saves land in the order the sessions changed.
+    async fn save_session(&self, session: ([u8; 32], DateTime<Utc>)) {
+        if let Some(store) = &self.store
+            && let Err(err) = store.update(|saved| saved.set_session(Some(session))).await
+        {
+            // Only costs a re-pair after the next restart.
+            tracing::warn!(?err, "Could not save the LAN session");
         }
     }
+
+    /// Forget the saved session. Call with the credentials lock held.
+    async fn forget_session(&self) -> Result<(), String> {
+        match &self.store {
+            Some(store) => store.revoke(|saved| saved.set_session(None)).await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// End a session when it expires, closing the connections it opened, unless
+/// it was replaced or revoked by then.
+fn expire_session_after(auth: Arc<AuthState>, session_hash: [u8; 32], after: Duration) {
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = auth.stop.cancelled() => {},
+            _ = tokio::time::sleep(after) => {
+                let mut creds = auth.credentials.lock().await;
+                if creds.session_hash == Some(session_hash) {
+                    creds.session_hash = None;
+                    creds.session_deadline = None;
+                    creds.session_expires_at = None;
+                    creds.connections.cancel();
+                    creds.connections = auth.stop.child_token();
+                }
+            }
+        }
+    });
 }
 
 struct Credentials {
@@ -91,6 +123,14 @@ struct Credentials {
     session_expires_at: Option<DateTime<Utc>>,
     attempts: Vec<Instant>,
     connections: CancellationToken,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartMode {
+    /// The user turned access on: pair afresh.
+    Enable,
+    /// The app started: bring back what was on, sign-in included.
+    Restore,
 }
 
 impl LanController {
@@ -128,19 +168,23 @@ impl LanController {
         }
     }
 
-    pub async fn disable(&self) -> LanStatus {
-        if let Some(active) = self.running.lock().await.take() {
+    /// Stop access now. Keep the address, port and certificate for the next
+    /// enable, but not the sign-in, and do not turn access back on at the
+    /// next start. Err when that could not be recorded (access is off anyway).
+    pub async fn disable(&self) -> Result<LanStatus, String> {
+        let mut running = self.running.lock().await;
+        if let Some(active) = running.take() {
             active.stop.cancel();
         }
-        // Keep the address, port and certificate for the next enable, but not
-        // the sign-in, and do not turn access back on at the next start.
         if let Some(store) = &self.store {
-            store.update(|saved| {
-                saved.enabled = false;
-                saved.set_session(None);
-            });
+            store
+                .revoke(|saved| {
+                    saved.enabled = false;
+                    saved.set_session(None);
+                })
+                .await?;
         }
-        disabled_status()
+        Ok(disabled_status())
     }
 
     /// Turn access back on as it was when the app last ran: same address,
@@ -151,46 +195,53 @@ impl LanController {
     }
 
     async fn restore_with(&self, allow_loopback: bool) {
-        let Some(saved) = self.store.as_ref().and_then(store::Store::load) else {
-            return;
-        };
-        if !saved.enabled {
-            return;
-        }
-        match self
-            .start(saved.bind_address, allow_loopback, Some(saved.clone()))
-            .await
-        {
-            Ok(_) => tracing::info!("LAN access restored"),
+        match self.start(None, allow_loopback, StartMode::Restore).await {
+            Ok(_) => {}
             Err(err) => tracing::warn!(%err, "Could not restore LAN access"),
         }
     }
 
     async fn enable(&self, address: Ipv4Addr, allow_loopback: bool) -> Result<LanPairing, String> {
-        // Reuse the saved port and certificate, never a saved sign-in: an
-        // explicit enable always pairs afresh.
-        let saved = self
-            .store
-            .as_ref()
-            .and_then(store::Store::load)
-            .map(|mut saved| {
-                saved.enabled = false;
-                saved
-            });
-        let pairing = self.start(address, allow_loopback, saved).await?;
-        pairing.ok_or_else(|| "LAN access did not issue a pairing code.".to_string())
+        self.start(Some(address), allow_loopback, StartMode::Enable)
+            .await?
+            .ok_or_else(|| "LAN access did not issue a pairing code.".to_string())
     }
 
-    /// Start the listener. With `saved` for the same address, reuse its port
-    /// (when free) and certificate. A saved session is kept only by a
-    /// restore (`saved.enabled`); then no pairing code is issued and `None`
-    /// is returned in place of a pairing.
+    /// Start the listener. The saved state is read under the listener lock,
+    /// so a restore cannot race a disable. For the saved address, reuse its
+    /// port (when free) and certificate. A restore brings back the saved
+    /// session, issues no pairing code and returns `None`; it does nothing
+    /// unless access was on.
     async fn start(
         &self,
-        address: Ipv4Addr,
+        requested: Option<Ipv4Addr>,
         allow_loopback: bool,
-        saved: Option<store::Saved>,
+        mode: StartMode,
     ) -> Result<Option<LanPairing>, String> {
+        let mut running = self.running.lock().await;
+        if running
+            .as_ref()
+            .is_some_and(|active| !active.stop.is_cancelled())
+        {
+            return match mode {
+                StartMode::Restore => Ok(None),
+                StartMode::Enable => Err(
+                    "LAN access is already enabled. Disable it before changing the address.".into(),
+                ),
+            };
+        }
+        let saved = match &self.store {
+            Some(store) => store.load().await,
+            None => None,
+        };
+        let address = match (mode, requested) {
+            (StartMode::Enable, Some(address)) => address,
+            (StartMode::Restore, _) => match saved.as_ref().filter(|saved| saved.enabled) {
+                Some(saved) => saved.bind_address,
+                None => return Ok(None),
+            },
+            (StartMode::Enable, None) => return Err("An address is required.".into()),
+        };
         if !(address.is_private()
             || is_tailscale(address)
             || allow_loopback && address.is_loopback())
@@ -200,17 +251,7 @@ impl LanController {
                     .into(),
             );
         }
-        let mut running = self.running.lock().await;
-        if running
-            .as_ref()
-            .is_some_and(|active| !active.stop.is_cancelled())
-        {
-            return Err(
-                "LAN access is already enabled. Disable it before changing the address.".into(),
-            );
-        }
         let same_address = saved.filter(|saved| saved.bind_address == address);
-        let restoring = same_address.as_ref().is_some_and(|saved| saved.enabled);
         // The saved port keeps the phone's URL the same; if something else
         // took it meanwhile, any free port will do.
         let saved_port = same_address.as_ref().map_or(0, |saved| saved.port);
@@ -227,10 +268,12 @@ impl LanController {
         )?;
         let session = same_address
             .as_ref()
-            .filter(|_| restoring)
+            .filter(|_| mode == StartMode::Restore)
             .and_then(store::Saved::session);
-        let secret = (!restoring).then(random_secret);
+        let secret = (mode == StartMode::Enable).then(random_secret);
         let stop = CancellationToken::new();
+        let session_left = session
+            .map(|(hash, expires)| (hash, (expires - Utc::now()).to_std().unwrap_or_default()));
         let auth = Arc::new(AuthState {
             authority: address.to_string(),
             stop: stop.clone(),
@@ -238,16 +281,16 @@ impl LanController {
                 pairing_hash: secret.as_deref().map(hash),
                 pairing_deadline: Instant::now() + PAIRING_TTL,
                 session_hash: session.map(|(hash, _)| hash),
-                session_deadline: session.map(|(_, expires)| {
-                    let left = (expires - Utc::now()).to_std().unwrap_or_default();
-                    Instant::now() + left
-                }),
+                session_deadline: session_left.map(|(_, left)| Instant::now() + left),
                 session_expires_at: session.map(|(_, expires)| expires),
                 attempts: vec![],
                 connections: stop.child_token(),
             }),
             store: self.store.clone(),
         });
+        if let Some((hash, left)) = session_left {
+            expire_session_after(auth.clone(), hash, left);
+        }
         if let Some(store) = &self.store {
             let mut next = store::Saved {
                 enabled: true,
@@ -263,7 +306,10 @@ impl LanController {
             };
             next.set_cert(&tls.cert_der, &tls.key_der);
             next.set_session(session);
-            store.save(&next);
+            if let Err(err) = store.save(next).await {
+                // Access works; it just will not come back after a restart.
+                tracing::warn!(?err, "Could not save LAN access state");
+            }
         }
         let app = self
             .app
@@ -283,6 +329,9 @@ impl LanController {
             auth,
             stop,
         });
+        if mode == StartMode::Restore {
+            tracing::info!("LAN access restored");
+        }
         Ok(secret.map(|pairing_secret| LanPairing {
             status,
             pairing_secret,
@@ -305,8 +354,8 @@ impl LanController {
         creds.session_deadline = None;
         creds.session_expires_at = None;
         creds.attempts.clear();
+        active.auth.forget_session().await?;
         drop(creds);
-        active.auth.save_session(None);
         Ok(LanPairing {
             status: LanStatus {
                 enabled: true,
@@ -453,8 +502,14 @@ async fn enable(
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
-async fn disable(State(controller): State<LanController>) -> Json<LanStatus> {
-    Json(controller.disable().await)
+async fn disable(
+    State(controller): State<LanController>,
+) -> Result<Json<LanStatus>, (StatusCode, String)> {
+    controller
+        .disable()
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 async fn rotate(
     State(controller): State<LanController>,

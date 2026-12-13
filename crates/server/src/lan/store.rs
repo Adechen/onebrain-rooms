@@ -2,17 +2,23 @@
 //! its trusted certificate and its sign-in: the address and port, the
 //! certificate and key, and the hash of the current session (never the
 //! session itself). Kept in one file readable only by this user.
+//!
+//! Callers persist while holding the lock that guards the state they save
+//! (credentials or the running listener), so writes land in the order the
+//! changes happened; the file work itself runs off the async workers.
 
 use std::{
     net::Ipv4Addr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// No `Debug`: it holds the TLS private key and must never reach a log.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Saved {
     /// Whether access was on when the app last ran; it is turned back on at start.
     pub enabled: bool,
@@ -60,44 +66,95 @@ impl Saved {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct Store {
-    path: PathBuf,
+    path: Arc<PathBuf>,
+    /// Tests: make every save fail, as a full or broken disk would.
+    #[cfg(test)]
+    fail_writes: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Store {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub fn load(&self) -> Option<Saved> {
-        let text = std::fs::read_to_string(&self.path).ok()?;
-        serde_json::from_str(&text).ok()
-    }
-
-    pub fn save(&self, saved: &Saved) {
-        if let Err(err) = write_private(
-            &self.path,
-            &serde_json::to_vec_pretty(saved).unwrap_or_default(),
-        ) {
-            tracing::warn!(?err, "Could not save LAN access state");
+        Self {
+            path: Arc::new(path),
+            #[cfg(test)]
+            fail_writes: Default::default(),
         }
     }
 
+    #[cfg(test)]
+    pub fn fail_writes(&self) {
+        self.fail_writes
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The saved state. A missing, unreadable or malformed file is `None`:
+    /// nothing is restored from a state that cannot be read.
+    pub async fn load(&self) -> Option<Saved> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let text = std::fs::read_to_string(&*path).ok()?;
+            serde_json::from_str(&text).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub async fn save(&self, saved: Saved) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.fail_writes.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("writes fail in this test"));
+        }
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
+            write_private(&path, &bytes)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
     /// Change the saved state, if there is one.
-    pub fn update(&self, change: impl FnOnce(&mut Saved)) {
-        if let Some(mut saved) = self.load() {
-            change(&mut saved);
-            self.save(&saved);
+    pub async fn update(&self, change: impl FnOnce(&mut Saved)) -> std::io::Result<()> {
+        match self.load().await {
+            Some(mut saved) => {
+                change(&mut saved);
+                self.save(saved).await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Apply a change that takes access away (sign-out, reset, disable). If
+    /// it cannot be written, delete the file instead, so the next start
+    /// restores nothing; only if that fails too is it an error.
+    pub async fn revoke(&self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
+        let Err(err) = self.update(change).await else {
+            return Ok(());
+        };
+        tracing::warn!(
+            ?err,
+            "Could not save revoked LAN access; removing the saved state"
+        );
+        let path = self.path.clone();
+        match tokio::task::spawn_blocking(move || std::fs::remove_file(&*path)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(format!(
+                "Access was revoked now, but the saved LAN state could not be updated or removed ({err}); delete {} before restarting.",
+                self.path.display()
+            )),
         }
     }
 }
 
-/// Write via a temporary file created with mode 0600, then rename over.
+/// Write via a uniquely named temporary file created with mode 0600, then
+/// rename over, so a reader never sees a half-written file.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("tmp-{}", super::random_secret()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -105,8 +162,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut file = options.open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)
+    let result = (|| {
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }

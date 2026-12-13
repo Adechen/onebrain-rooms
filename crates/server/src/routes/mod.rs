@@ -29,7 +29,21 @@ mod untrusted_file;
 pub mod version;
 pub mod workflow;
 
+/// The app router. LAN access is not remembered across restarts; the
+/// desktop server uses [`router_with_saved_lan_access`].
 pub fn router(
+    deployment: DeploymentImpl,
+) -> IntoMakeServiceWithConnectInfo<Router, std::net::SocketAddr> {
+    let app = application(deployment);
+    let controller = crate::lan::LanController::new(app.clone());
+    app.merge(crate::lan::control_routes(controller))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>()
+}
+
+/// The app router, with LAN access remembered across restarts. If access
+/// was on when the app last ran, it is back on before this returns, so the
+/// settings page never sees it off for a moment.
+pub async fn router_with_saved_lan_access(
     deployment: DeploymentImpl,
 ) -> IntoMakeServiceWithConnectInfo<Router, std::net::SocketAddr> {
     let app = application(deployment);
@@ -37,9 +51,7 @@ pub fn router(
         app.clone(),
         utils::assets::asset_dir().join("lan_access.json"),
     );
-    // Turn LAN access back on if it was on when the app last ran.
-    let restoring = controller.clone();
-    tokio::spawn(async move { restoring.restore().await });
+    controller.restore().await;
     app.merge(crate::lan::control_routes(controller))
         .into_make_service_with_connect_info::<std::net::SocketAddr>()
 }

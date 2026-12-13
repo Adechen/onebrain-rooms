@@ -93,8 +93,16 @@ pub(super) async fn gate(
         creds.session_expires_at = None;
         creds.connections.cancel();
         creds.connections = auth.stop.child_token();
+        let forgotten = auth.forget_session().await;
         drop(creds);
-        auth.save_session(None);
+        if let Err(err) = forgotten {
+            // Signed out now, but the old sign-in could come back after a restart.
+            tracing::error!(%err, "Could not forget the LAN session");
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Signed out, but the sign-in could not be removed from disk. Turn LAN access off on the Mac.",
+            );
+        }
         return Response::builder()
             .status(StatusCode::NO_CONTENT)
             .header(
@@ -191,25 +199,12 @@ async fn pair(auth: Arc<AuthState>, request: Request) -> Response {
     creds.session_deadline = Some(now + SESSION_TTL);
     creds.session_expires_at =
         Some(chrono::Utc::now() + chrono::Duration::seconds(SESSION_TTL.as_secs() as i64));
-    let saved_session = creds.session_hash.zip(creds.session_expires_at);
-    drop(creds);
-    auth.save_session(saved_session);
     let issued_hash = hash(&secret);
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = auth.stop.cancelled() => {},
-            _ = tokio::time::sleep(SESSION_TTL) => {
-                let mut creds = auth.credentials.lock().await;
-                if creds.session_hash == Some(issued_hash) {
-                    creds.session_hash = None;
-                    creds.session_deadline = None;
-                    creds.session_expires_at = None;
-                    creds.connections.cancel();
-                    creds.connections = auth.stop.child_token();
-                }
-            }
-        }
-    });
+    if let Some(expires_at) = creds.session_expires_at {
+        auth.save_session((issued_hash, expires_at)).await;
+    }
+    drop(creds);
+    super::expire_session_after(auth.clone(), issued_hash, SESSION_TTL);
     Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(header::LOCATION, "/")
