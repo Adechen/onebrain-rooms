@@ -7,7 +7,6 @@
 export const USER_SCROLL_SETTLE_MS = 200;
 /** Earlier messages are added this long after the scroll comes to rest. */
 export const SHOW_EARLIER_IDLE_MS = 150;
-export const SHOW_EARLIER_RECENT_MS = 2000;
 /** Closer to the top than this (or one screen, if larger) adds earlier messages. */
 export const SHOW_EARLIER_THRESHOLD_PX = 200;
 
