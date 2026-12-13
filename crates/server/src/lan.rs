@@ -1,4 +1,4 @@
-//! Explicit, ephemeral HTTPS sharing. The ordinary desktop listener stays local.
+//! Explicit HTTPS sharing, off by default; once on, it comes back after a restart (see `store`). The ordinary desktop listener stays local.
 use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     sync::Arc,
@@ -21,12 +21,15 @@ use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
 mod auth;
+mod store;
 #[cfg(test)]
 mod tests;
 mod transport;
 
 const PAIRING_TTL: Duration = Duration::from_secs(600);
-const SESSION_TTL: Duration = Duration::from_secs(8 * 3600);
+/// A paired phone stays signed in this long, across app restarts; "reset
+/// pairing" or "disable" on the Mac ends it sooner.
+const SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 const COOKIE: &str = "__Host-openteams_lan";
 
 #[derive(Debug, Deserialize, TS)]
@@ -53,6 +56,7 @@ pub struct LanPairing {
 pub struct LanController {
     app: Router,
     running: Arc<Mutex<Option<Running>>>,
+    store: Option<store::Store>,
 }
 
 struct Running {
@@ -66,6 +70,17 @@ struct AuthState {
     authority: String,
     stop: CancellationToken,
     credentials: Mutex<Credentials>,
+    /// Where the session is saved so it outlives a restart (`None` in tests).
+    store: Option<store::Store>,
+}
+
+impl AuthState {
+    /// Save the current session (or its absence) for the next start.
+    fn save_session(&self, session: Option<([u8; 32], DateTime<Utc>)>) {
+        if let Some(store) = &self.store {
+            store.update(|saved| saved.set_session(session));
+        }
+    }
 }
 
 struct Credentials {
@@ -83,6 +98,15 @@ impl LanController {
         Self {
             app,
             running: Arc::new(Mutex::new(None)),
+            store: None,
+        }
+    }
+
+    /// A controller that remembers access across restarts in `path`.
+    pub fn with_store(app: Router, path: std::path::PathBuf) -> Self {
+        Self {
+            store: Some(store::Store::new(path)),
+            ..Self::new(app)
         }
     }
 
@@ -108,10 +132,65 @@ impl LanController {
         if let Some(active) = self.running.lock().await.take() {
             active.stop.cancel();
         }
+        // Keep the address, port and certificate for the next enable, but not
+        // the sign-in, and do not turn access back on at the next start.
+        if let Some(store) = &self.store {
+            store.update(|saved| {
+                saved.enabled = false;
+                saved.set_session(None);
+            });
+        }
         disabled_status()
     }
 
+    /// Turn access back on as it was when the app last ran: same address,
+    /// port and certificate, and the paired browser still signed in. Does
+    /// nothing when access was off or nothing was saved.
+    pub async fn restore(&self) {
+        self.restore_with(false).await;
+    }
+
+    async fn restore_with(&self, allow_loopback: bool) {
+        let Some(saved) = self.store.as_ref().and_then(store::Store::load) else {
+            return;
+        };
+        if !saved.enabled {
+            return;
+        }
+        match self
+            .start(saved.bind_address, allow_loopback, Some(saved.clone()))
+            .await
+        {
+            Ok(_) => tracing::info!("LAN access restored"),
+            Err(err) => tracing::warn!(%err, "Could not restore LAN access"),
+        }
+    }
+
     async fn enable(&self, address: Ipv4Addr, allow_loopback: bool) -> Result<LanPairing, String> {
+        // Reuse the saved port and certificate, never a saved sign-in: an
+        // explicit enable always pairs afresh.
+        let saved = self
+            .store
+            .as_ref()
+            .and_then(store::Store::load)
+            .map(|mut saved| {
+                saved.enabled = false;
+                saved
+            });
+        let pairing = self.start(address, allow_loopback, saved).await?;
+        pairing.ok_or_else(|| "LAN access did not issue a pairing code.".to_string())
+    }
+
+    /// Start the listener. With `saved` for the same address, reuse its port
+    /// (when free) and certificate. A saved session is kept only by a
+    /// restore (`saved.enabled`); then no pairing code is issued and `None`
+    /// is returned in place of a pairing.
+    async fn start(
+        &self,
+        address: Ipv4Addr,
+        allow_loopback: bool,
+        saved: Option<store::Saved>,
+    ) -> Result<Option<LanPairing>, String> {
         if !(address.is_private()
             || is_tailscale(address)
             || allow_loopback && address.is_loopback())
@@ -130,48 +209,84 @@ impl LanController {
                 "LAN access is already enabled. Disable it before changing the address.".into(),
             );
         }
-        let listener = tokio::net::TcpListener::bind((address, 0))
-            .await
-            .map_err(|e| format!("Cannot bind that local address: {e}"))?;
+        let same_address = saved.filter(|saved| saved.bind_address == address);
+        let restoring = same_address.as_ref().is_some_and(|saved| saved.enabled);
+        // The saved port keeps the phone's URL the same; if something else
+        // took it meanwhile, any free port will do.
+        let saved_port = same_address.as_ref().map_or(0, |saved| saved.port);
+        let listener = match tokio::net::TcpListener::bind((address, saved_port)).await {
+            Ok(listener) => Ok(listener),
+            Err(_) if saved_port != 0 => tokio::net::TcpListener::bind((address, 0)).await,
+            Err(err) => Err(err),
+        }
+        .map_err(|e| format!("Cannot bind that local address: {e}"))?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
-        let (tls, fingerprint) = transport::tls_config(address.ip())?;
-        let secret = random_secret();
+        let tls = transport::tls_config(
+            address.ip(),
+            same_address.as_ref().and_then(store::Saved::cert),
+        )?;
+        let session = same_address
+            .as_ref()
+            .filter(|_| restoring)
+            .and_then(store::Saved::session);
+        let secret = (!restoring).then(random_secret);
         let stop = CancellationToken::new();
         let auth = Arc::new(AuthState {
             authority: address.to_string(),
             stop: stop.clone(),
             credentials: Mutex::new(Credentials {
-                pairing_hash: Some(hash(&secret)),
+                pairing_hash: secret.as_deref().map(hash),
                 pairing_deadline: Instant::now() + PAIRING_TTL,
-                session_hash: None,
-                session_deadline: None,
-                session_expires_at: None,
+                session_hash: session.map(|(hash, _)| hash),
+                session_deadline: session.map(|(_, expires)| {
+                    let left = (expires - Utc::now()).to_std().unwrap_or_default();
+                    Instant::now() + left
+                }),
+                session_expires_at: session.map(|(_, expires)| expires),
                 attempts: vec![],
                 connections: stop.child_token(),
             }),
+            store: self.store.clone(),
         });
+        if let Some(store) = &self.store {
+            let mut next = store::Saved {
+                enabled: true,
+                bind_address: match address.ip() {
+                    std::net::IpAddr::V4(ip) => ip,
+                    std::net::IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+                },
+                port: address.port(),
+                cert_der: String::new(),
+                key_der: String::new(),
+                session_hash: None,
+                session_expires_at: None,
+            };
+            next.set_cert(&tls.cert_der, &tls.key_der);
+            next.set_session(session);
+            store.save(&next);
+        }
         let app = self
             .app
             .clone()
             .layer(middleware::from_fn_with_state(auth.clone(), auth::gate));
-        transport::spawn(listener, tls, app, auth.clone());
+        transport::spawn(listener, tls.config, app, auth.clone());
         let status = LanStatus {
             enabled: true,
             url: Some(format!("https://{address}")),
-            certificate_sha256: Some(fingerprint.clone()),
-            session_expires_at: None,
+            certificate_sha256: Some(tls.fingerprint.clone()),
+            session_expires_at: session.map(|(_, expires)| expires.to_rfc3339()),
             suggested_bind_address: suggested_address(),
         };
         *running = Some(Running {
             address,
-            fingerprint,
+            fingerprint: tls.fingerprint,
             auth,
             stop,
         });
-        Ok(LanPairing {
+        Ok(secret.map(|pairing_secret| LanPairing {
             status,
-            pairing_secret: secret,
-        })
+            pairing_secret,
+        }))
     }
 
     async fn rotate(&self) -> Result<LanPairing, String> {
@@ -190,6 +305,8 @@ impl LanController {
         creds.session_deadline = None;
         creds.session_expires_at = None;
         creds.attempts.clear();
+        drop(creds);
+        active.auth.save_session(None);
         Ok(LanPairing {
             status: LanStatus {
                 enabled: true,

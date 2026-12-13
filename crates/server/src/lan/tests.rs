@@ -23,6 +23,7 @@ fn fixture() -> (Arc<AuthState>, Router, String) {
             attempts: vec![],
             connections: CancellationToken::new(),
         }),
+        store: None,
     });
     let app = Router::new()
         .fallback(|| async { "protected" })
@@ -660,4 +661,81 @@ async fn paired_devices_cannot_list_or_resume_terminal_conversations() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
+}
+
+#[tokio::test]
+async fn access_comes_back_after_a_restart_with_the_same_url_certificate_and_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let first = LanController::with_store(Router::new(), path.clone());
+    let pairing = first.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // A browser pairs, then the app quits without turning access off.
+    let secret = "b".repeat(64);
+    {
+        let running = first.running.lock().await;
+        let auth = &running.as_ref().unwrap().auth;
+        let expires = Utc::now() + chrono::Duration::days(1);
+        auth.save_session(Some((hash(&secret), expires)));
+    }
+    first.running.lock().await.take().unwrap().stop.cancel();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let second = LanController::with_store(Router::new(), path.clone());
+    second.restore_with(true).await;
+    let status = second.status().await;
+    assert!(status.enabled);
+    assert_eq!(status.url, pairing.status.url);
+    assert_eq!(status.certificate_sha256, pairing.status.certificate_sha256);
+    {
+        let running = second.running.lock().await;
+        let creds = running.as_ref().unwrap().auth.credentials.lock().await;
+        assert_eq!(creds.session_hash, Some(hash(&secret)));
+        assert!(
+            creds.pairing_hash.is_none(),
+            "a restore issues no pairing code"
+        );
+    }
+
+    // Turned off on purpose: not restored, and the sign-in is forgotten.
+    second.disable().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let third = LanController::with_store(Router::new(), path.clone());
+    third.restore_with(true).await;
+    assert!(!third.status().await.enabled);
+
+    // Turned on again: same address and certificate, but pairing afresh.
+    let again = third.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    assert_eq!(again.status.url, pairing.status.url);
+    assert_eq!(
+        again.status.certificate_sha256,
+        pairing.status.certificate_sha256
+    );
+    let running = third.running.lock().await;
+    let creds = running.as_ref().unwrap().auth.credentials.lock().await;
+    assert!(creds.session_hash.is_none());
+    assert!(creds.pairing_hash.is_some());
+}
+
+#[test]
+fn an_expired_saved_session_is_not_restored() {
+    let mut saved = store::Saved {
+        enabled: true,
+        bind_address: Ipv4Addr::LOCALHOST,
+        port: 1,
+        cert_der: String::new(),
+        key_der: String::new(),
+        session_hash: None,
+        session_expires_at: None,
+    };
+    saved.set_session(Some((hash("x"), Utc::now() - chrono::Duration::seconds(1))));
+    assert!(saved.session().is_none());
+    saved.set_session(Some((hash("x"), Utc::now() + chrono::Duration::hours(1))));
+    assert_eq!(saved.session().map(|(h, _)| h), Some(hash("x")));
 }

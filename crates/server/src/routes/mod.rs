@@ -33,7 +33,13 @@ pub fn router(
     deployment: DeploymentImpl,
 ) -> IntoMakeServiceWithConnectInfo<Router, std::net::SocketAddr> {
     let app = application(deployment);
-    let controller = crate::lan::LanController::new(app.clone());
+    let controller = crate::lan::LanController::with_store(
+        app.clone(),
+        utils::assets::asset_dir().join("lan_access.json"),
+    );
+    // Turn LAN access back on if it was on when the app last ran.
+    let restoring = controller.clone();
+    tokio::spawn(async move { restoring.restore().await });
     app.merge(crate::lan::control_routes(controller))
         .into_make_service_with_connect_info::<std::net::SocketAddr>()
 }

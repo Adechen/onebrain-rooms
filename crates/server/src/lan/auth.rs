@@ -94,6 +94,7 @@ pub(super) async fn gate(
         creds.connections.cancel();
         creds.connections = auth.stop.child_token();
         drop(creds);
+        auth.save_session(None);
         return Response::builder()
             .status(StatusCode::NO_CONTENT)
             .header(
@@ -190,7 +191,9 @@ async fn pair(auth: Arc<AuthState>, request: Request) -> Response {
     creds.session_deadline = Some(now + SESSION_TTL);
     creds.session_expires_at =
         Some(chrono::Utc::now() + chrono::Duration::seconds(SESSION_TTL.as_secs() as i64));
+    let saved_session = creds.session_hash.zip(creds.session_expires_at);
     drop(creds);
+    auth.save_session(saved_session);
     let issued_hash = hash(&secret);
     tokio::spawn(async move {
         tokio::select! {
