@@ -506,6 +506,8 @@
   "chat.loadingEarlier": "이전 메시지를 불러오는 중…",
   "chat.messageNotFound": "이 메시지를 찾을 수 없습니다.",
   "chat.messageLoadFailed": "이 메시지를 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.",
+  "chat.handoffHeld": "자동 호출이 보류되었습니다. 실행 중에 관련된 새 메시지가 전송되었습니다.",
+  "chat.handoffHeldTarget": "{target} 자동 호출이 보류되었습니다. 실행 중에 관련된 새 메시지가 전송되었습니다.",
   "lazyLoad.failed": "이 화면을 불러오지 못했습니다. 연결이 끊겼을 수 있습니다.",
   "lazyLoad.retry": "다시 시도",
   "lazyLoad.reload": "앱 새로고침",

@@ -506,6 +506,8 @@
   "chat.loadingEarlier": "Cargando mensajes anteriores…",
   "chat.messageNotFound": "No se encontró ese mensaje.",
   "chat.messageLoadFailed": "No se pudo cargar ese mensaje. Comprueba la conexión e inténtalo de nuevo.",
+  "chat.handoffHeld": "No se reactivó automáticamente al destinatario: enviaste un nuevo mensaje relacionado durante esta ejecución.",
+  "chat.handoffHeldTarget": "No se reactivó automáticamente a {target}: enviaste un nuevo mensaje relacionado durante esta ejecución.",
   "lazyLoad.failed": "No se pudo cargar esta vista. Puede que se haya perdido la conexión.",
   "lazyLoad.retry": "Reintentar",
   "lazyLoad.reload": "Recargar la app",

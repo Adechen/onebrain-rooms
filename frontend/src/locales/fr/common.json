@@ -506,6 +506,8 @@
   "chat.loadingEarlier": "Chargement des messages précédents…",
   "chat.messageNotFound": "Ce message est introuvable.",
   "chat.messageLoadFailed": "Impossible de charger ce message. Vérifiez la connexion et réessayez.",
+  "chat.handoffHeld": "Relance automatique suspendue : vous avez envoyé un nouveau message lié pendant cette exécution.",
+  "chat.handoffHeldTarget": "Relance automatique de {target} suspendue : vous avez envoyé un nouveau message lié pendant cette exécution.",
   "lazyLoad.failed": "Impossible de charger cette vue. La connexion a peut-être été interrompue.",
   "lazyLoad.retry": "Réessayer",
   "lazyLoad.reload": "Recharger l’app",

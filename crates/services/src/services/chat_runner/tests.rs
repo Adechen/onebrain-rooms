@@ -6856,6 +6856,166 @@ fn handoffs_are_held_only_when_the_user_spoke_during_the_run() {
     );
 }
 
+#[test]
+fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
+    let started = Utc::now();
+    let members = vec![
+        "claude".to_string(),
+        "codex".to_string(),
+        "antigravity".to_string(),
+    ];
+    let mut answered = test_message("@antigravity go ahead", json!({}));
+    answered.created_at = started - chrono::Duration::seconds(5);
+    answered.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
+
+    // User chats with @claude explicitly while antigravity works.
+    let mut explicit_claude = test_message("@claude any feature ideas?", json!({
+        "mention_statuses": { "claude": "completed" }
+    }));
+    explicit_claude.created_at = started + chrono::Duration::seconds(15);
+    explicit_claude.mentions = sqlx::types::Json(vec!["claude".to_string()]);
+
+    // User replies to claude without @mention (routed via quote / last speaker).
+    let mut implicit_claude = test_message("I do not have amp installed either", json!({
+        "mention_statuses": { "claude": "completed" },
+        "mention_targets": {
+            "sa-claude": { "member_name": "claude", "status": "completed" }
+        }
+    }));
+    implicit_claude.created_at = started + chrono::Duration::seconds(30);
+
+    let unrelated = vec![answered.clone(), explicit_claude, implicit_claude];
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &unrelated,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        0,
+        "user messages routed solely to verified claude must not block antigravity -> codex handoff"
+    );
+
+    // Unknown/unresolved @mention must NOT bypass the hold.
+    let mut unknown_only = test_message("@MissingMember stop all work", json!({
+        "mention_statuses": { "MissingMember": "failed" }
+    }));
+    unknown_only.created_at = started + chrono::Duration::seconds(35);
+    unknown_only.mentions = sqlx::types::Json(vec!["MissingMember".to_string()]);
+    let mut with_unknown = unrelated.clone();
+    with_unknown.push(unknown_only);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_unknown,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1,
+        "an unrecognized @mention must conservatively hold the handoff"
+    );
+
+    // Mixed known unrelated + unknown mention must also hold (e.g. typo for codex).
+    let mut mixed_unknown = test_message("@claude @codx hold on", json!({
+        "mention_statuses": { "claude": "completed", "codx": "failed" }
+    }));
+    mixed_unknown.created_at = started + chrono::Duration::seconds(38);
+    mixed_unknown.mentions = sqlx::types::Json(vec!["claude".to_string(), "codx".to_string()]);
+    let mut with_mixed = unrelated.clone();
+    with_mixed.push(mixed_unknown);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_mixed,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1,
+        "a message mixing a known unrelated member and an unknown @mention must hold"
+    );
+
+    // Addressing the sender holds the handoff.
+    let mut to_sender = test_message("@antigravity wait, pause omp", json!({
+        "mention_statuses": { "antigravity": "queued" }
+    }));
+    to_sender.created_at = started + chrono::Duration::seconds(40);
+    to_sender.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
+    let mut with_sender = unrelated.clone();
+    with_sender.push(to_sender);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_sender,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1
+    );
+
+    // Addressing the handoff target holds the handoff.
+    let mut to_target = test_message("@codex hold on", json!({
+        "mention_statuses": { "codex": "queued" }
+    }));
+    to_target.created_at = started + chrono::Duration::seconds(45);
+    to_target.mentions = sqlx::types::Json(vec!["codex".to_string()]);
+    let mut with_target = unrelated.clone();
+    with_target.push(to_target);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_target,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "@codex",
+            &members,
+        ),
+        1
+    );
+
+    // Addressing everyone (@all / @全體) holds the handoff.
+    let mut to_all = test_message("@全體 先暫停一下", json!({}));
+    to_all.created_at = started + chrono::Duration::seconds(50);
+    to_all.mentions = sqlx::types::Json(vec!["全體".to_string()]);
+    let mut with_all = unrelated.clone();
+    with_all.push(to_all);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_all,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1
+    );
+
+    // Unrouted user message (no mentions or mention_statuses) conservatively holds.
+    let mut unrouted = test_message("stop everything", json!({}));
+    unrouted.created_at = started + chrono::Duration::seconds(55);
+    let mut with_unrouted = unrelated;
+    with_unrouted.push(unrouted);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_unrouted,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1
+    );
+}
+
 #[tokio::test]
 async fn quota_failover_learns_limit_and_picks_healthy_fallback_from_db() {
     use db::models::{

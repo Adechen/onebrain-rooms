@@ -124,6 +124,12 @@ export interface Message {
   protocolRawOutput?: string;
   /** Why this agent run ended without finishing (timeout, quota, stopped, ...). */
   interruption?: import('@/lib/runInterruption').InterruptionReason;
+  /** Set when the backend posted an agent-to-agent handoff without waking the target. */
+  handoffHeld?: {
+    reason: string;
+    target?: string;
+    userMessages?: number;
+  };
   i18nKey?: string;
   i18nParams?: Record<string, string | number>;
   workflowCard?: WorkflowCardMessageReference;

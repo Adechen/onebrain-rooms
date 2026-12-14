@@ -612,6 +612,115 @@ impl ChatRunner {
             .count()
     }
 
+    fn normalize_handoff_handle(handle: &str) -> String {
+        handle.trim().trim_start_matches('@').to_ascii_lowercase()
+    }
+
+    /// Whether a user message posted during a run could invalidate a handoff
+    /// between `sender_handle` and `target_handle`.
+    ///
+    /// A user message routed exclusively to verified unrelated session members
+    /// (e.g. chatting with `@claude` while `antigravity` finishes work for
+    /// `codex`) does not hold the handoff. Messages directed to either
+    /// participant, to everyone, containing any unknown/unrecognized `@mention`,
+    /// or without resolved targets still hold the handoff.
+    fn user_message_affects_handoff(
+        message: &ChatMessage,
+        sender_norm: &str,
+        target_norm: &str,
+        known_members_norm: &std::collections::HashSet<String>,
+    ) -> bool {
+        let mut routed_handles: Vec<String> = Vec::new();
+        for mention in &message.mentions.0 {
+            let trimmed = mention.trim();
+            if !trimmed.is_empty() {
+                routed_handles.push(trimmed.to_string());
+            }
+        }
+        if let Some(statuses) = message
+            .meta
+            .0
+            .get("mention_statuses")
+            .and_then(serde_json::Value::as_object)
+        {
+            for name in statuses.keys() {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    routed_handles.push(trimmed.to_string());
+                }
+            }
+        }
+        if let Some(targets) = message
+            .meta
+            .0
+            .get("mention_targets")
+            .and_then(serde_json::Value::as_object)
+        {
+            for entry in targets.values() {
+                if let Some(name) = entry
+                    .get("member_name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                {
+                    routed_handles.push(name.to_string());
+                }
+            }
+        }
+        // No resolved target info: treat conservatively as room-wide.
+        if routed_handles.is_empty() {
+            return true;
+        }
+        routed_handles.iter().any(|handle| {
+            super::routing::is_everyone_handle(handle) || {
+                let norm = Self::normalize_handoff_handle(handle);
+                norm.is_empty()
+                    || (!sender_norm.is_empty() && norm == sender_norm)
+                    || (!target_norm.is_empty() && norm == target_norm)
+                    || !known_members_norm.contains(&norm)
+            }
+        })
+    }
+
+    /// Count user messages posted after `since` (excluding `source_message_id`)
+    /// that affect a handoff from `sender_handle` to `target_handle`.
+    pub(super) fn user_messages_affecting_handoff(
+        messages: &[ChatMessage],
+        since: chrono::DateTime<Utc>,
+        source_message_id: Option<Uuid>,
+        sender_handle: &str,
+        target_handle: &str,
+        known_members: &[String],
+    ) -> usize {
+        let sender_norm = Self::normalize_handoff_handle(sender_handle);
+        let target_norm = Self::normalize_handoff_handle(target_handle);
+        let mut known_members_norm: std::collections::HashSet<String> = known_members
+            .iter()
+            .map(|member| Self::normalize_handoff_handle(member))
+            .filter(|member| !member.is_empty())
+            .collect();
+        if !sender_norm.is_empty() {
+            known_members_norm.insert(sender_norm.clone());
+        }
+        if !target_norm.is_empty() {
+            known_members_norm.insert(target_norm.clone());
+        }
+        messages
+            .iter()
+            .filter(|message| message.sender_type == ChatSenderType::User)
+            .filter(|message| Some(message.id) != source_message_id)
+            .filter(|message| message.created_at > since)
+            .filter(|message| {
+                Self::user_message_affects_handoff(
+                    message,
+                    &sender_norm,
+                    &target_norm,
+                    &known_members_norm,
+                )
+            })
+            .count()
+    }
+
     pub(super) fn should_route_protocol_send(workflow_route_mode: bool, target: &str) -> bool {
         !workflow_route_mode || target.trim().eq_ignore_ascii_case("you")
     }
@@ -1096,14 +1205,25 @@ impl ChatRunner {
                 .as_ref()
                 .is_some_and(|message| chat::is_workflow_chat_input_mode(&message.meta.0));
         let mut send_count = 0usize;
-        let user_messages_during_run = match ChatRun::find_by_id(&self.db.pool, run_id).await {
-            Ok(Some(run)) => ChatMessage::find_by_session_id(&self.db.pool, session_id, None)
+        let run_started_at = ChatRun::find_by_id(&self.db.pool, run_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|run| run.created_at);
+        let session_messages_during_run = if run_started_at.is_some() {
+            ChatMessage::find_by_session_id(&self.db.pool, session_id, None)
                 .await
-                .map(|messages| {
-                    Self::user_messages_since(&messages, run.created_at, Some(source_message_id))
-                })
-                .unwrap_or(0),
-            _ => 0,
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let known_member_handles: Vec<String> = if run_started_at.is_some() {
+            ChatSessionAgent::find_all_for_session(&self.db.pool, session_id)
+                .await
+                .map(|members| members.into_iter().map(|m| m.member_name).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
 
         // handle send type message for agents in the current session
@@ -1173,14 +1293,28 @@ impl ChatRunner {
                 );
             }
 
-            // Read before handoff: if the user spoke while this run was working,
-            // post the handoff but do not wake its target on possibly stale work.
+            // Read before handoff: if the user spoke to either participant (or
+            // broadcast to the room) while this run was working, post the
+            // handoff but do not wake its target on possibly stale work.
             let to_user = target.trim().trim_start_matches('@').eq_ignore_ascii_case("you")
                 || target.trim().trim_start_matches('@').eq_ignore_ascii_case("user");
+            let user_messages_during_run = match run_started_at {
+                Some(started) if !to_user => Self::user_messages_affecting_handoff(
+                    &session_messages_during_run,
+                    started,
+                    Some(source_message_id),
+                    agent_name,
+                    target,
+                    &known_member_handles,
+                ),
+                _ => 0,
+            };
             let hold_handoff = user_messages_during_run > 0 && !to_user;
             if hold_handoff {
+                let target_handle = target.trim().trim_start_matches('@');
                 meta["handoff_held"] = serde_json::json!({
                     "reason": "user_message_during_run",
+                    "target": target_handle,
                     "user_messages": user_messages_during_run,
                 });
                 tracing::info!(
