@@ -312,6 +312,31 @@ async fn admit_free_chat(
     Ok(_admission)
 }
 
+/// `Some(false)` for a manual handoff release (`meta.handoff_release_of`) that
+/// names no live member: nobody would get it, and the saved marker would
+/// record a handoff that never happened. `None` for any other message.
+fn handoff_release_reaches_member(
+    meta: Option<&serde_json::Value>,
+    members: &[ChatSessionAgent],
+) -> Option<bool> {
+    let meta = meta?;
+    meta.get("handoff_release_of")?;
+    let reached = meta
+        .get("mentions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(|mention| mention.trim().trim_start_matches('@'))
+        .any(|mention| {
+            members.iter().any(|member| {
+                member.state != db::models::chat_session_agent::ChatSessionAgentState::Dead
+                    && member.member_name.trim().eq_ignore_ascii_case(mention)
+            })
+        });
+    Some(reached)
+}
+
 pub async fn create_message(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
@@ -325,6 +350,15 @@ pub async fn create_message(
             .ok_or_else(|| ApiError::BadRequest("meta must be an object".into()))?;
         object.insert("opKey".into(), serde_json::json!(op_key));
         payload.meta = Some(meta);
+    }
+    if payload.sender_type == ChatSenderType::User {
+        let members =
+            ChatSessionAgent::find_all_for_session(&deployment.db().pool, session.id).await?;
+        if handoff_release_reaches_member(payload.meta.as_ref(), &members) == Some(false) {
+            return Err(ApiError::Conflict(
+                "the handoff target is no longer in this chat".to_string(),
+            ));
+        }
     }
     let _admission = admit_free_chat(
         &deployment.db().pool,
@@ -1132,6 +1166,70 @@ mod tests {
 #[cfg(test)]
 mod message_page_tests {
     use super::*;
+
+    fn member(
+        name: &str,
+        state: db::models::chat_session_agent::ChatSessionAgentState,
+    ) -> ChatSessionAgent {
+        ChatSessionAgent {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(),
+            state,
+            workspace_path: None,
+            pty_session_key: None,
+            agent_session_id: None,
+            agent_message_id: None,
+            project_member_id: None,
+            member_name: name.to_string(),
+            execution_config: sqlx::types::Json(Default::default()),
+            allowed_skill_ids: sqlx::types::Json(Vec::new()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_handoff_release_must_name_a_live_member() {
+        use db::models::chat_session_agent::ChatSessionAgentState;
+        let members = vec![
+            member("antigravity", ChatSessionAgentState::Idle),
+            member("codex", ChatSessionAgentState::Dead),
+        ];
+        let release = |mentions: serde_json::Value| serde_json::json!({ "handoff_release_of": Uuid::new_v4(), "mentions": mentions });
+        assert_eq!(
+            handoff_release_reaches_member(
+                Some(&release(serde_json::json!(["Antigravity"]))),
+                &members
+            ),
+            Some(true)
+        );
+        // Left the chat (no row) or dead: refused, so no marker is saved.
+        assert_eq!(
+            handoff_release_reaches_member(Some(&release(serde_json::json!(["claude"]))), &members),
+            Some(false)
+        );
+        assert_eq!(
+            handoff_release_reaches_member(Some(&release(serde_json::json!(["codex"]))), &members),
+            Some(false)
+        );
+        assert_eq!(
+            handoff_release_reaches_member(
+                Some(&serde_json::json!({ "handoff_release_of": "x" })),
+                &members
+            ),
+            Some(false)
+        );
+        // Ordinary messages are not checked.
+        assert_eq!(
+            handoff_release_reaches_member(
+                Some(&serde_json::json!({ "mentions": ["claude"] })),
+                &members
+            ),
+            None
+        );
+        assert_eq!(handoff_release_reaches_member(None, &members), None);
+    }
 
     fn query(
         limit: Option<i64>,

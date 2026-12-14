@@ -20,15 +20,26 @@ assert.deepEqual(handoffReleaseView('@Antigravity', 'sent', members), {
   canRelease: false,
 });
 
-// Held, the target leaves, then a release is tried or restored on reload:
-// nobody got it, so it never reads as handed over and is not offered.
-for (const release of [undefined, 'sent'] as const) {
-  assert.deepEqual(handoffReleaseView('antigravity', release, ['@claude']), {
-    paused: true,
-    note: 'gone',
-    canRelease: false,
-  });
-}
+// A delivered release stays handed over after the target leaves.
+assert.deepEqual(handoffReleaseView('antigravity', 'sent', ['@claude']), {
+  paused: false,
+  note: 'sent',
+  canRelease: false,
+});
+
+// Held, the target leaves: nothing is offered. The server refuses a release
+// to a missing member, so no release is saved, and when the target rejoins
+// the handoff is still held and can be passed on.
+assert.deepEqual(handoffReleaseView('antigravity', undefined, ['@claude']), {
+  paused: true,
+  note: 'gone',
+  canRelease: false,
+});
+assert.deepEqual(handoffReleaseView('antigravity', undefined, members), {
+  paused: true,
+  note: 'held',
+  canRelease: true,
+});
 
 // Members not loaded yet: no button until it is known the target is there.
 assert.equal(handoffReleaseView('antigravity', undefined, []).canRelease, false);

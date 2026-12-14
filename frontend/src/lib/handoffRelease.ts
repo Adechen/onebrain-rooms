@@ -13,8 +13,10 @@ const handle = (name: string) => name.replace(/^@+/, '').trim().toLowerCase();
 
 /**
  * `memberNames` are the chat's current members; an empty list means they are
- * not loaded yet. A release only counts while its target is still a member:
- * a message to someone who left reaches nobody, even if it was saved.
+ * not loaded yet. A saved release is a delivered one (the server refuses a
+ * release whose target is not a live member), so it stays handed over
+ * whoever leaves later. Membership only decides whether the button is
+ * offered for a handoff not passed on yet.
  */
 export function handoffReleaseView(
   target: string | undefined,
@@ -22,10 +24,10 @@ export function handoffReleaseView(
   memberNames: readonly string[],
 ): HandoffReleaseView {
   if (!target) return { paused: true, note: 'unknown', canRelease: false };
+  if (release === 'sent') return { paused: false, note: 'sent', canRelease: false };
   if (release === 'pending') return { paused: true, note: 'pending', canRelease: false };
   if (memberNames.length === 0) return { paused: true, note: 'held', canRelease: false };
   const present = memberNames.some((name) => handle(name) === handle(target));
   if (!present) return { paused: true, note: 'gone', canRelease: false };
-  if (release === 'sent') return { paused: false, note: 'sent', canRelease: false };
   return { paused: true, note: 'held', canRelease: true };
 }
