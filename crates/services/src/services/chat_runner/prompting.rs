@@ -841,6 +841,14 @@ impl ChatRunner {
                 .map(|skill| skill.name.clone())
                 .collect();
 
+            let usage_scope = resolve_effective_member_execution_config(agent, &session_agent)
+                .ok()
+                .map(|config| {
+                    (
+                        crate::services::model_choice::runner_key(config.runner_type),
+                        config.model_name,
+                    )
+                });
             summaries.push(SessionAgentSummary {
                 session_agent_id: session_agent.id,
                 agent_id: agent.id,
@@ -855,6 +863,7 @@ impl ChatRunner {
                 },
                 tools_enabled: agent.tools_enabled.0.clone(),
                 skills_used,
+                usage_scope,
             });
         }
 
@@ -1071,6 +1080,12 @@ impl ChatRunner {
                 }
                 markdown.push('\n');
             }
+            markdown.push('\n');
+        }
+
+        if let Some(usage) = continuation.member_usage.as_deref() {
+            markdown.push_str("## Member Usage\n");
+            markdown.push_str(usage);
             markdown.push('\n');
         }
 

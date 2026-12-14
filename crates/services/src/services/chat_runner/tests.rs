@@ -6437,6 +6437,7 @@ fn resumed_prompt_skips_unchanged_role_and_lists_new_messages() {
         latest_message_id: Some(message.id),
         handoff: None,
         independent: false,
+        member_usage: None,
     };
     let prompt = ChatRunner::build_exact_markdown_prompt(
         &agent,
@@ -6494,6 +6495,29 @@ fn resumed_prompt_skips_unchanged_role_and_lists_new_messages() {
         },
     );
     assert!(independent.contains("- mode: independent."));
+
+    // The usage note is per turn: it shows up even on a resumed prompt and
+    // never changes the hashed prefix.
+    let with_usage = ChatRunner::build_exact_markdown_prompt(
+        &agent,
+        &message,
+        Path::new("/workspace/.openteams/context/demo"),
+        Path::new("/workspace"),
+        &[],
+        None,
+        None,
+        &[],
+        language,
+        Some("TEAM RULES"),
+        false,
+        &ContinuationContext {
+            member_usage: Some("- codex: 90% of the weekly window used\n".to_string()),
+            ..continuation.clone()
+        },
+    );
+    assert!(with_usage.contains("## Member Usage\n- codex: 90% of the weekly window used\n"));
+    assert!(!with_usage.contains("TEAM RULES"));
+    assert!(!prompt.contains("## Member Usage"));
 }
 
 #[tokio::test]
@@ -6728,6 +6752,7 @@ Ask the user before any destructive action, dependency change or network access.
                     latest_message_id: Some(request.id),
                     handoff: None,
                     independent: false,
+                    member_usage: None,
                 }
             }
             // First run of this member: full prompt plus the team handoffs instead of the history read.

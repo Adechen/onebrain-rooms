@@ -2783,7 +2783,7 @@ impl ChatRunner {
             let ui_language = ui_config.language;
             let prompt_language = Self::resolve_prompt_language(source_message, &ui_language);
 
-            let continuation = self
+            let mut continuation = self
                 .build_continuation_context(
                     &session_agent_for_prompt,
                     &agent,
@@ -2795,6 +2795,7 @@ impl ChatRunner {
                         .collect::<Vec<_>>(),
                 )
                 .await;
+            continuation.member_usage = self.member_usage_note(&session_agents, agent.id).await;
             let prompt = self.build_prompt(
                 &agent,
                 source_message,
