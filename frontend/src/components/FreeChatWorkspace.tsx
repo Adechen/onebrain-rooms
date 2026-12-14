@@ -1935,8 +1935,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   }, []);
 
   // Members a "Continue" was just sent to. It stays until a newer message
-  // from them arrives (the button then belongs to that one) or, if nothing
-  // ran, for a while, so a failed send can be retried. Cleared per chat.
+  // from them arrives (the button then belongs to that one), and is dropped
+  // at once if the send fails so it can be retried. Cleared per chat.
   // Keyed by session agent, holding the interrupted message the continue
   // was for, so a newer interruption of the same member is not held back.
   const [resumePendingMap, setResumePendingMap] = useState<ReadonlyMap<string, string>>(
@@ -1976,12 +1976,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       resumePendingRef.current.set(sessionAgentId, message.id);
       setResumePendingMap(new Map(resumePendingRef.current));
       const sessionAtClick = activeSessionId;
-      window.setTimeout(() => {
-        if (sessionAtClick !== activeSessionIdRefForResume.current) return;
-        if (resumePendingRef.current.get(sessionAgentId) !== message.id) return;
-        resumePendingRef.current.delete(sessionAgentId);
-        setResumePendingMap(new Map(resumePendingRef.current));
-      }, 20_000);
       prepareViewForNewMessage();
       const reason = t(`chat.interruption.${message.interruption}`);
       sendMessage(
@@ -1993,6 +1987,13 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             sender: handle,
             content: message.text,
             summary: summarizeMessage(message.text),
+          },
+          onSettled: (sent) => {
+            if (sent) return;
+            if (sessionAtClick !== activeSessionIdRefForResume.current) return;
+            if (resumePendingRef.current.get(sessionAgentId) !== message.id) return;
+            resumePendingRef.current.delete(sessionAgentId);
+            setResumePendingMap(new Map(resumePendingRef.current));
           },
         },
       );
