@@ -1142,6 +1142,61 @@ async fn an_unmentioned_follow_up_goes_to_the_member_who_spoke_last_in_a_long_ch
 }
 
 #[tokio::test]
+async fn an_unmentioned_message_quoting_an_agent_replies_to_that_agent() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    let reviewer = insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    // The reviewer wrote the quoted message; the builder spoke last.
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let quoted_id = Uuid::new_v4();
+    for (id, agent, member, minute) in [
+        (quoted_id, &reviewer_agent, &reviewer, 0),
+        (Uuid::new_v4(), &builder_agent, &builder, 1),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO chat_messages (
+                   id, session_id, sender_type, sender_id, sender_session_agent_id,
+                   content, mentions, meta, created_at
+               ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+        )
+        .bind(id)
+        .bind(session_id)
+        .bind(agent.id)
+        .bind(member.id)
+        .bind(start + chrono::Duration::minutes(minute))
+        .execute(&db.pool)
+        .await
+        .expect("insert earlier message");
+    }
+
+    let quoting = test_message(
+        "please package it",
+        json!({ "reference": { "message_id": quoted_id.to_string() } }),
+    );
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &quoting)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, reviewer.id);
+
+    // Without the quote, the follow-up still goes to the last speaker.
+    let plain = test_message("please package it", json!({}));
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &plain)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
+}
+
+#[tokio::test]
 async fn missing_mentioned_member_emits_correlated_error_and_marks_mention_failed() {
     let db = setup_chat_runner_db().await;
     let runner = ChatRunner::new(db.clone());
