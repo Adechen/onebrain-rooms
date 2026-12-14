@@ -32,3 +32,34 @@ assert.equal(hasRunningBuild([{ status: 'succeeded' as never }, { status: 'runni
 assert.equal(hasRunningBuild([{ status: 'failed' as never }]), false);
 
 console.log('projectBuilds tests passed');
+
+{
+  const { BuildRequestGate } = await import('./projectBuilds');
+
+  // A list asked before a start must not replace the started build.
+  const gate = new BuildRequestGate();
+  const initialList = gate.list();
+  const start = gate.action();
+  assert.equal(start(), true);
+  gate.started();
+  assert.equal(initialList(), false, 'a list from before the start is dropped');
+  const poll = gate.list();
+  assert.equal(poll(), true, 'a list asked after the start is kept');
+
+  // Polling answers that overtake each other keep the newest.
+  const older = gate.list();
+  const newer = gate.list();
+  assert.equal(older(), false);
+  assert.equal(newer(), true);
+
+  // A→B→A: everything from before a switch is dropped, actions included.
+  const save = gate.action();
+  const list = gate.list();
+  gate.reset();
+  gate.reset();
+  assert.equal(save(), false);
+  assert.equal(list(), false);
+  assert.equal(gate.action()(), true);
+}
+
+console.log('BuildRequestGate tests passed');

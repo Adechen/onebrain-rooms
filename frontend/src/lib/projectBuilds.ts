@@ -33,3 +33,38 @@ export const buildDuration = (
 
 export const hasRunningBuild = (builds: readonly Pick<ProjectBuild, 'status'>[]) =>
   builds.some((build) => build.status === 'running');
+
+/**
+ * Decides which answers may still update the Package panel. A project
+ * switch or closing the panel starts a new generation, dropping everything
+ * asked before; a list answer is also dropped once a newer list was asked
+ * or a build was started after it, so an older, emptier list cannot hide
+ * the build that is running.
+ */
+export class BuildRequestGate {
+  private generation = 0;
+  private listSeq = 0;
+
+  /** The project changed or the panel closed. */
+  reset(): void {
+    this.generation += 1;
+  }
+
+  /** For save, start and stop: valid while the generation lasts. */
+  action(): () => boolean {
+    const generation = this.generation;
+    return () => generation === this.generation;
+  }
+
+  /** For a list request: valid until a newer list or a started build. */
+  list(): () => boolean {
+    const generation = this.generation;
+    const seq = ++this.listSeq;
+    return () => generation === this.generation && seq === this.listSeq;
+  }
+
+  /** A build just started: lists asked before it no longer describe it. */
+  started(): void {
+    this.listSeq += 1;
+  }
+}

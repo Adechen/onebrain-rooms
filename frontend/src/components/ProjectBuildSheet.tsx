@@ -3,6 +3,7 @@ import { Package, X } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { projectApi } from '@/lib/api';
 import {
+  BuildRequestGate,
   buildDuration,
   formatBytes,
   hasRunningBuild,
@@ -34,11 +35,8 @@ export function ProjectBuildSheet({
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [, setTick] = useState(0);
-  // Bumped whenever the project changes (A→B→A included) and on close:
-  // a request only touches the panel while its generation is current.
-  const generationRef = useRef(0);
-  // List answers can also overtake each other while polling.
-  const listSeqRef = useRef(0);
+  // Which answers may still update the panel (see BuildRequestGate).
+  const gateRef = useRef(new BuildRequestGate());
 
   const fail = useCallback(
     (error: unknown) => showToast(error instanceof Error ? error.message : String(error), 'error'),
@@ -47,9 +45,7 @@ export function ProjectBuildSheet({
 
   const loadBuilds = useCallback(async () => {
     if (!projectId) return;
-    const generation = generationRef.current;
-    const seq = ++listSeqRef.current;
-    const current = () => generation === generationRef.current && seq === listSeqRef.current;
+    const current = gateRef.current.list();
     try {
       const next = await projectApi.listBuilds(projectId);
       if (current()) setBuilds(next);
@@ -59,7 +55,8 @@ export function ProjectBuildSheet({
   }, [fail, projectId]);
 
   useEffect(() => {
-    const generation = ++generationRef.current;
+    gateRef.current.reset();
+    const current = gateRef.current.action();
     setBuilds([]);
     setCommand('');
     setArtifactText('');
@@ -69,20 +66,18 @@ export function ProjectBuildSheet({
       void (async () => {
         try {
           const settings = await projectApi.getBuildSettings(projectId);
-          if (generation !== generationRef.current) return;
+          if (!current()) return;
           setCommand(settings?.command ?? '');
           setSavedCommand(settings?.command ?? '');
           setArtifactText((settings?.artifact_paths ?? []).join('\n'));
           setSettingsOpen(!settings?.command);
         } catch (error) {
-          if (generation === generationRef.current) fail(error);
+          if (current()) fail(error);
         }
       })();
       void loadBuilds();
     }
-    return () => {
-      generationRef.current += 1;
-    };
+    return () => gateRef.current.reset();
   }, [fail, loadBuilds, projectId]);
 
   const running = hasRunningBuild(builds);
@@ -97,8 +92,7 @@ export function ProjectBuildSheet({
 
   const save = async () => {
     if (!projectId) return;
-    const generation = generationRef.current;
-    const current = () => generation === generationRef.current;
+    const current = gateRef.current.action();
     setBusy(true);
     try {
       const settings = await projectApi.updateBuildSettings(projectId, {
@@ -118,12 +112,13 @@ export function ProjectBuildSheet({
 
   const start = async () => {
     if (!projectId || busy) return;
-    const generation = generationRef.current;
-    const current = () => generation === generationRef.current;
+    const current = gateRef.current.action();
     setBusy(true);
     try {
       const build = await projectApi.startBuild(projectId, sessionId);
       if (!current()) return;
+      // Lists asked before the start would hide this build.
+      gateRef.current.started();
       setBuilds((list) => [build, ...list.filter((item) => item.id !== build.id)]);
     } catch (error) {
       if (!current()) return;
@@ -136,8 +131,7 @@ export function ProjectBuildSheet({
 
   const cancel = async (build: ProjectBuild) => {
     if (!projectId) return;
-    const generation = generationRef.current;
-    const current = () => generation === generationRef.current;
+    const current = gateRef.current.action();
     try {
       await projectApi.cancelBuild(projectId, build.id);
     } catch (error) {
