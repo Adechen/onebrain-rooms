@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { projectApi } from '@/lib/api';
 import { isLocalDesktopOrigin } from '@/lib/lanApi';
@@ -61,15 +61,22 @@ function ProjectDenyRulesPanel({
     EMPTY_PROJECT_DENY_RULE_DRAFT,
   );
 
+  // Only the latest load may update the list: switching projects quickly
+  // must not let a slower answer for the previous project win.
+  const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!effectiveProjectId) {
       setRules([]);
       return;
     }
     try {
-      setRules(await projectApi.listDenyRules(effectiveProjectId));
+      const next = await projectApi.listDenyRules(effectiveProjectId);
+      if (seq !== loadSeqRef.current) return;
+      setRules(next);
       setError(null);
     } catch {
+      if (seq !== loadSeqRef.current) return;
       setError(
         translate(
           'settings.projectDenyRules.loadError',
@@ -287,7 +294,14 @@ function ProjectDenyRulesPanel({
                 key={preset.id}
                 type="button"
                 disabled={busy}
-                onClick={() => openCreate(preset.draft)}
+                onClick={() =>
+                  openCreate({
+                    ...preset.draft,
+                    // The name is for people, in their language; the reason
+                    // is read by agents.
+                    name: translate(preset.labelKey, preset.fallbackLabel),
+                  })
+                }
                 className="rounded-md border border-[var(--hairline)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)] disabled:opacity-50"
               >
                 + {translate(preset.labelKey, preset.fallbackLabel)}

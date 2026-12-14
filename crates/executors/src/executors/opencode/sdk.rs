@@ -1874,6 +1874,42 @@ mod tests {
         );
     }
 
+    struct BlockingApprovalService;
+
+    #[async_trait::async_trait]
+    impl ExecutorApprovalService for BlockingApprovalService {
+        async fn request_tool_approval(
+            &self,
+            _tool_name: &str,
+            _tool_input: serde_json::Value,
+            _tool_call_id: &str,
+            _cancel: CancellationToken,
+        ) -> Result<workspace_utils::approvals::ApprovalStatus, ExecutorApprovalError> {
+            unreachable!("a blocked call is never asked about")
+        }
+
+        async fn check_policy_block(&self, _request: &ExecutorApprovalRequest) -> Option<String> {
+            Some("Never push to origin.".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_approve_still_refuses_a_call_a_deny_rule_blocks() {
+        let result = request_permission_approval(
+            true,
+            Some(Arc::new(BlockingApprovalService)),
+            "bash",
+            json!({ "patterns": ["git push origin main"] }),
+            "tool-call",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ExecutorApprovalError::BlockedByPolicy { reason }) if reason == "Never push to origin."
+        ));
+    }
+
     #[test]
     fn extract_retry_status_parses_retry_payload() {
         let payload = json!({

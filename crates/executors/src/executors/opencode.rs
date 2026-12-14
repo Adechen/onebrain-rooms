@@ -570,11 +570,8 @@ impl Opencode {
 
         // Prepare config values that will be moved into the spawned task
         let directory = current_dir.to_string_lossy().to_string();
-        let approvals = if self.auto_approve {
-            None
-        } else {
-            self.approvals.clone()
-        };
+        // Kept under auto-approve too: project deny rules are checked first.
+        let approvals = self.approvals.clone();
         let model = self.model.clone();
         let model_variant = self.variant.clone();
         let agent = self.agent.clone();

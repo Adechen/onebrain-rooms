@@ -273,6 +273,11 @@ impl ClaudeCode {
                     {
                         "matcher": "^(?!(Glob|Grep|NotebookRead|Read|Task|TodoWrite)$).*",
                         "hookCallbackIds": ["tool_approval"],
+                    },
+                    {
+                        // Never asked about, so only the deny rules apply.
+                        "matcher": "^(Glob|Grep|NotebookRead|Read|Task|TodoWrite)$",
+                        "hookCallbackIds": [POLICY_CHECK_CALLBACK_ID],
                     }
                 ]),
             );
@@ -3331,9 +3336,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // Approvals on: every checked tool goes through the approval bridge,
-        // which applies the rules itself.
-        assert_eq!(callbacks(&test_executor()), vec!["tool_approval"]);
+        // Approvals on: asked-about tools go through the approval bridge,
+        // which applies the rules itself; the read-only ones get the policy hook.
+        assert_eq!(
+            callbacks(&test_executor()),
+            vec!["tool_approval", POLICY_CHECK_CALLBACK_ID]
+        );
 
         // Approvals off, or permissions skipped: a policy-only hook.
         let mut executor = test_executor();

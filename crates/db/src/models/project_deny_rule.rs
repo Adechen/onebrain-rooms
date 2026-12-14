@@ -107,6 +107,9 @@ impl ProjectDenyRule {
         workspace_path: &str,
     ) -> Result<Vec<Self>, sqlx::Error> {
         let trimmed = workspace_path.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
         sqlx::query_as::<_, Self>(&format!(
             "{SELECT} WHERE enabled != 0 AND project_id IN ( \
                 SELECT id FROM projects WHERE rtrim(rtrim(default_workspace_path, '/'), '\\') = ?1 \
@@ -281,6 +284,39 @@ mod tests {
         assert_eq!(by_workspace.len(), 1);
         assert_eq!(by_workspace[0].hit_count, 1);
         assert!(by_workspace[0].last_hit_at.is_some());
+
+        // An empty or root workspace matches no project, even one whose
+        // default path is empty.
+        let blank_project = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO projects (id, name, default_workspace_path) VALUES (?1, 'Blank', '')",
+        )
+        .bind(blank_project)
+        .execute(&pool)
+        .await
+        .unwrap();
+        ProjectDenyRule::create(
+            &pool,
+            blank_project,
+            CreateProjectDenyRule {
+                name: "Blank".to_string(),
+                pattern: "npm publish".to_string(),
+                match_kind: ProjectDenyRuleMatchKind::CommandContains,
+                reason: "No.".to_string(),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+        for path in ["", "/"] {
+            assert!(
+                ProjectDenyRule::list_enabled_for_workspace_path(&pool, path)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{path:?}"
+            );
+        }
 
         let updated = ProjectDenyRule::update(
             &pool,

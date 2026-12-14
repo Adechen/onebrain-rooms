@@ -647,6 +647,10 @@ async fn paired_devices_cannot_list_or_resume_terminal_conversations() {
         (Method::GET, "/api/approval-rules"),
         (Method::DELETE, "/api/approval-rules"),
         (Method::DELETE, "/api/approval-rules/1"),
+        (Method::GET, "/api/projects/1/deny-rules"),
+        (Method::POST, "/api/projects/1/deny-rules"),
+        (Method::PUT, "/api/projects/1/deny-rules/2"),
+        (Method::DELETE, "/api/projects/1/deny-rules/2/"),
     ] {
         let response = app
             .clone()

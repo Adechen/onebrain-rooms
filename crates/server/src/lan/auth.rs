@@ -163,6 +163,9 @@ fn blocked(path: &str) -> bool {
         // Remembered approvals (and the commands they hold) are managed on the Mac.
         || path == "/api/approval-rules"
         || path.starts_with("/api/approval-rules/")
+        // So are the project rules that refuse agents' tool calls.
+        || (path.starts_with("/api/projects/")
+            && (path.ends_with("/deny-rules") || path.contains("/deny-rules/")))
         // Terminal conversations on the Mac list other projects' requests.
         || (path.starts_with("/api/chat/sessions/")
             && (path.ends_with("/cli-sessions") || path.ends_with("/resume-cli-session")))

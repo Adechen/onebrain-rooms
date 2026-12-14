@@ -235,7 +235,8 @@ fn split_shell_segments(line: &str) -> Vec<String> {
                 quote = None;
                 current.push(c);
             }
-            (Some(_), '\\') => {
+            // Only double quotes escape; a backslash inside single quotes is literal.
+            (Some('"'), '\\') => {
                 current.push(c);
                 if let Some(next) = chars.next() {
                     current.push(next);
@@ -527,6 +528,22 @@ mod tests {
             Some("Be kind.")
         );
         assert_eq!(with_rules_section(None, &[]), None);
+    }
+
+    #[test]
+    fn a_backslash_inside_single_quotes_does_not_hide_the_next_command() {
+        let rules = vec![rule(
+            "No origin push",
+            "git push origin",
+            ProjectDenyRuleMatchKind::CommandContains,
+            "Never push.",
+        )];
+        let hit = find_matching_rule(
+            &rules,
+            "bash",
+            &json!({ "command": r"echo '\' && git -C /repo push origin main" }),
+        );
+        assert_eq!(hit.map(|r| r.name.as_str()), Some("No origin push"));
     }
 
     #[test]
