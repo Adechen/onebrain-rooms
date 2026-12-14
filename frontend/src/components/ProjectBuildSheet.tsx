@@ -92,11 +92,12 @@ export function ProjectBuildSheet({
         command: command.trim(),
         artifact_paths: parseArtifactPaths(artifactText),
       });
+      if (projectRef.current !== projectId) return;
       setSavedCommand(settings.command);
       setSettingsOpen(false);
       showToast(t('build.panel.saved'), 'success');
     } catch (error) {
-      fail(error);
+      if (projectRef.current === projectId) fail(error);
     } finally {
       setBusy(false);
     }
@@ -107,8 +108,10 @@ export function ProjectBuildSheet({
     setBusy(true);
     try {
       const build = await projectApi.startBuild(projectId, sessionId);
+      if (projectRef.current !== projectId) return;
       setBuilds((current) => [build, ...current.filter((item) => item.id !== build.id)]);
     } catch (error) {
+      if (projectRef.current !== projectId) return;
       fail(error);
       void loadBuilds();
     } finally {
@@ -121,9 +124,10 @@ export function ProjectBuildSheet({
     try {
       await projectApi.cancelBuild(projectId, build.id);
     } catch (error) {
-      fail(error);
+      if (projectRef.current === projectId) fail(error);
     }
-    void loadBuilds();
+    // loadBuilds is for the current project; it drops a stale answer itself.
+    if (projectRef.current === projectId) void loadBuilds();
   };
 
   const time = (value: string) =>

@@ -156,13 +156,15 @@ pub async fn start(
         .ok_or(ProjectBuildError::NoWorkspace)?;
 
     let cancel = CancellationToken::new();
-    // Claim the project before anything slow, so two clicks start one build.
-    let placeholder = Uuid::nil();
+    // Claim the project, under the id the record will have, before anything
+    // slow: two clicks start one build, and a reconcile running meanwhile
+    // sees the record as active rather than interrupted.
+    let build_id = Uuid::new_v4();
     match ACTIVE.entry(project_id) {
         Entry::Occupied(_) => return Err(ProjectBuildError::AlreadyRunning),
         Entry::Vacant(slot) => {
             slot.insert(ActiveBuild {
-                build_id: placeholder,
+                build_id,
                 cancel: cancel.clone(),
             });
         }
@@ -172,6 +174,7 @@ pub async fn start(
     let build = match ProjectBuild::create_running(
         pool,
         NewProjectBuild {
+            id: build_id,
             project_id,
             session_id: session.as_ref().map(|session| session.id),
             command: settings.command.trim(),
@@ -184,13 +187,10 @@ pub async fn start(
     {
         Ok(build) => build,
         Err(err) => {
-            ACTIVE.remove_if(&project_id, |_, active| active.build_id == placeholder);
+            ACTIVE.remove_if(&project_id, |_, active| active.build_id == build_id);
             return Err(err.into());
         }
     };
-    if let Some(mut active) = ACTIVE.get_mut(&project_id) {
-        active.build_id = build.id;
-    }
 
     let pool = pool.clone();
     let started = build.clone();
@@ -246,7 +246,9 @@ async fn run(build: &ProjectBuild, cancel: CancellationToken) -> RunOutcome {
         elapsed: clock.elapsed(),
     };
 
-    let mut child = match build_command(&build.command, &build.workspace_path).group_spawn() {
+    let path = utils::shell::user_path().await;
+    let mut child = match build_command(&build.command, &build.workspace_path, &path).group_spawn()
+    {
         Ok(child) => child,
         Err(err) => {
             push_line(&tail, format!("Could not start the build: {err}"));
@@ -304,9 +306,11 @@ async fn stop(child: &mut AsyncGroupChild) {
     let _ = utils::process::kill_process_group(child).await;
 }
 
-/// The build command run by the user's login shell, so the tools it needs
-/// are on PATH as in their terminal.
-fn build_command(command: &str, workspace: &str) -> Command {
+/// The build command run by the user's shell with the PATH their terminal
+/// would have. Not a login shell: macOS's `path_helper` would reorder that
+/// PATH, and `~/.zshrc`, where version managers usually live, is not read
+/// by one anyway.
+fn build_command(command: &str, workspace: &str, path: &std::ffi::OsStr) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut cmd = Command::new("cmd");
         cmd.arg("/C").arg(command);
@@ -314,10 +318,12 @@ fn build_command(command: &str, workspace: &str) -> Command {
     } else {
         let shell = utils::shell::UnixShell::current_shell();
         let mut cmd = Command::new(shell.path());
-        cmd.arg(if shell.login() { "-lc" } else { "-c" })
-            .arg(command);
+        cmd.arg("-c").arg(command);
         cmd
     };
+    if !path.is_empty() {
+        cmd.env("PATH", path);
+    }
     cmd.current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -386,6 +392,14 @@ async fn collect_artifacts(
                 continue;
             };
             let full = workspace.join(&relative);
+            // A symlink must not lead the listing outside the workspace.
+            let inside = match (full.canonicalize(), workspace.canonicalize()) {
+                (Ok(target), Ok(root)) => target.starts_with(root),
+                _ => false,
+            };
+            if !inside {
+                continue;
+            }
             let Ok(meta) = std::fs::metadata(&full) else {
                 continue;
             };
@@ -401,10 +415,12 @@ async fn collect_artifacts(
             };
             let mut found = candidates
                 .into_iter()
-                .filter(|(path, _)| changed_since(path, since))
-                .map(|(path, relative)| ProjectBuildArtifact {
-                    path: relative.to_string_lossy().into_owned(),
-                    size_bytes: size_of(&path),
+                .filter_map(|(path, relative)| {
+                    let walked = walk(&path);
+                    changed_since(walked.newest, since).then(|| ProjectBuildArtifact {
+                        path: relative.to_string_lossy().into_owned(),
+                        size_bytes: walked.size_bytes,
+                    })
                 })
                 .collect::<Vec<_>>();
             found.sort_by(|a, b| a.path.cmp(&b.path));
@@ -417,22 +433,37 @@ async fn collect_artifacts(
     .unwrap_or_default()
 }
 
-fn changed_since(path: &Path, since: SystemTime) -> bool {
+fn changed_since(newest: Option<SystemTime>, since: SystemTime) -> bool {
     // Allow for file systems that round modification times.
     let since = since.checked_sub(Duration::from_secs(2)).unwrap_or(since);
-    std::fs::symlink_metadata(path)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|modified| modified >= since)
+    newest.is_some_and(|modified| modified >= since)
 }
 
-fn size_of(path: &Path) -> u64 {
-    let mut total = 0;
+struct Walked {
+    size_bytes: u64,
+    /// The latest change to the path or anything under it: an app bundle
+    /// rebuilt in place keeps its own time while its files change.
+    newest: Option<SystemTime>,
+}
+
+fn walk(path: &Path) -> Walked {
+    let mut walked = Walked {
+        size_bytes: 0,
+        newest: None,
+    };
     let mut counted = 0;
     let mut pending = vec![path.to_path_buf()];
     while let Some(next) = pending.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&next) else {
             continue;
         };
+        if let Ok(modified) = meta.modified() {
+            walked.newest = Some(
+                walked
+                    .newest
+                    .map_or(modified, |newest| newest.max(modified)),
+            );
+        }
         if meta.is_dir() {
             pending.extend(
                 std::fs::read_dir(&next)
@@ -442,14 +473,14 @@ fn size_of(path: &Path) -> u64 {
                     .map(|entry| entry.path()),
             );
         } else {
-            total += meta.len();
+            walked.size_bytes += meta.len();
             counted += 1;
             if counted >= MAX_FILES_SIZED {
                 break;
             }
         }
     }
-    total
+    walked
 }
 
 /// Post the result in the chat the build was started from.
@@ -612,7 +643,24 @@ mod tests {
             .set_modified(old)
             .unwrap();
 
+        // Rebuilt in place: the bundle keeps its old time, a file inside changes.
+        std::fs::create_dir_all(bundle.join("Same.app/Contents")).unwrap();
+        std::fs::write(bundle.join("Same.app/Contents/binary"), b"v1").unwrap();
+        for path in ["Same.app/Contents/binary", "Same.app/Contents", "Same.app"] {
+            std::fs::File::open(bundle.join(path))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+
         let since = SystemTime::now();
+        std::fs::write(bundle.join("Same.app/Contents/binary"), b"v2!").unwrap();
+        for path in ["Same.app/Contents", "Same.app"] {
+            std::fs::File::open(bundle.join(path))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
         std::fs::create_dir_all(bundle.join("New.app/Contents")).unwrap();
         std::fs::write(bundle.join("New.app/Contents/binary"), vec![0u8; 3000]).unwrap();
         std::fs::write(dir.path().join("notes.txt"), b"hi").unwrap();
@@ -633,6 +681,10 @@ mod tests {
                 ProjectBuildArtifact {
                     path: "bundle/New.app".to_string(),
                     size_bytes: 3000,
+                },
+                ProjectBuildArtifact {
+                    path: "bundle/Same.app".to_string(),
+                    size_bytes: 3,
                 },
                 ProjectBuildArtifact {
                     path: "notes.txt".to_string(),
@@ -691,6 +743,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(build.status, ProjectBuildStatus::Running);
+        // A list right after the start must not take it for interrupted.
+        reconcile_interrupted(&pool).await.unwrap();
+        assert_eq!(
+            ProjectBuild::find_by_id(&pool, build.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            ProjectBuildStatus::Running
+        );
         assert_eq!(build.session_id, Some(session_id));
 
         // A second click while it runs starts nothing.

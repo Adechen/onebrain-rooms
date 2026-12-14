@@ -62,6 +62,7 @@ pub struct ProjectBuild {
 }
 
 pub struct NewProjectBuild<'a> {
+    pub id: Uuid,
     pub project_id: Uuid,
     pub session_id: Option<Uuid>,
     pub command: &'a str,
@@ -142,7 +143,7 @@ impl ProjectBuild {
         pool: &SqlitePool,
         new: NewProjectBuild<'_>,
     ) -> Result<Self, sqlx::Error> {
-        let id = Uuid::new_v4();
+        let id = new.id;
         sqlx::query(
             "INSERT INTO project_builds \
                  (id, project_id, session_id, command, workspace_path, commit_sha, dirty) \
@@ -240,6 +241,7 @@ mod tests {
         let first = ProjectBuild::create_running(
             &pool,
             NewProjectBuild {
+                id: Uuid::new_v4(),
                 project_id,
                 session_id: None,
                 command: "make",
@@ -291,6 +293,7 @@ mod tests {
         let second = ProjectBuild::create_running(
             &pool,
             NewProjectBuild {
+                id: Uuid::new_v4(),
                 project_id,
                 session_id: None,
                 command: "make",
