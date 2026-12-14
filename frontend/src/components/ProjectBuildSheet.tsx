@@ -34,9 +34,11 @@ export function ProjectBuildSheet({
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [, setTick] = useState(0);
-  // Answers for a project that is no longer shown are dropped.
-  const projectRef = useRef(projectId);
-  projectRef.current = projectId;
+  // Bumped whenever the project changes (A→B→A included) and on close:
+  // a request only touches the panel while its generation is current.
+  const generationRef = useRef(0);
+  // List answers can also overtake each other while polling.
+  const listSeqRef = useRef(0);
 
   const fail = useCallback(
     (error: unknown) => showToast(error instanceof Error ? error.message : String(error), 'error'),
@@ -45,33 +47,42 @@ export function ProjectBuildSheet({
 
   const loadBuilds = useCallback(async () => {
     if (!projectId) return;
+    const generation = generationRef.current;
+    const seq = ++listSeqRef.current;
+    const current = () => generation === generationRef.current && seq === listSeqRef.current;
     try {
       const next = await projectApi.listBuilds(projectId);
-      if (projectRef.current === projectId) setBuilds(next);
+      if (current()) setBuilds(next);
     } catch (error) {
-      if (projectRef.current === projectId) fail(error);
+      if (current()) fail(error);
     }
   }, [fail, projectId]);
 
   useEffect(() => {
+    const generation = ++generationRef.current;
     setBuilds([]);
     setCommand('');
     setArtifactText('');
     setSavedCommand('');
-    if (!projectId) return;
-    void (async () => {
-      try {
-        const settings = await projectApi.getBuildSettings(projectId);
-        if (projectRef.current !== projectId) return;
-        setCommand(settings?.command ?? '');
-        setSavedCommand(settings?.command ?? '');
-        setArtifactText((settings?.artifact_paths ?? []).join('\n'));
-        setSettingsOpen(!settings?.command);
-      } catch (error) {
-        if (projectRef.current === projectId) fail(error);
-      }
-    })();
-    void loadBuilds();
+    setBusy(false);
+    if (projectId) {
+      void (async () => {
+        try {
+          const settings = await projectApi.getBuildSettings(projectId);
+          if (generation !== generationRef.current) return;
+          setCommand(settings?.command ?? '');
+          setSavedCommand(settings?.command ?? '');
+          setArtifactText((settings?.artifact_paths ?? []).join('\n'));
+          setSettingsOpen(!settings?.command);
+        } catch (error) {
+          if (generation === generationRef.current) fail(error);
+        }
+      })();
+      void loadBuilds();
+    }
+    return () => {
+      generationRef.current += 1;
+    };
   }, [fail, loadBuilds, projectId]);
 
   const running = hasRunningBuild(builds);
@@ -86,48 +97,53 @@ export function ProjectBuildSheet({
 
   const save = async () => {
     if (!projectId) return;
+    const generation = generationRef.current;
+    const current = () => generation === generationRef.current;
     setBusy(true);
     try {
       const settings = await projectApi.updateBuildSettings(projectId, {
         command: command.trim(),
         artifact_paths: parseArtifactPaths(artifactText),
       });
-      if (projectRef.current !== projectId) return;
+      if (!current()) return;
       setSavedCommand(settings.command);
       setSettingsOpen(false);
       showToast(t('build.panel.saved'), 'success');
     } catch (error) {
-      if (projectRef.current === projectId) fail(error);
+      if (current()) fail(error);
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
   const start = async () => {
     if (!projectId || busy) return;
+    const generation = generationRef.current;
+    const current = () => generation === generationRef.current;
     setBusy(true);
     try {
       const build = await projectApi.startBuild(projectId, sessionId);
-      if (projectRef.current !== projectId) return;
-      setBuilds((current) => [build, ...current.filter((item) => item.id !== build.id)]);
+      if (!current()) return;
+      setBuilds((list) => [build, ...list.filter((item) => item.id !== build.id)]);
     } catch (error) {
-      if (projectRef.current !== projectId) return;
+      if (!current()) return;
       fail(error);
       void loadBuilds();
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
   const cancel = async (build: ProjectBuild) => {
     if (!projectId) return;
+    const generation = generationRef.current;
+    const current = () => generation === generationRef.current;
     try {
       await projectApi.cancelBuild(projectId, build.id);
     } catch (error) {
-      if (projectRef.current === projectId) fail(error);
+      if (current()) fail(error);
     }
-    // loadBuilds is for the current project; it drops a stale answer itself.
-    if (projectRef.current === projectId) void loadBuilds();
+    if (current()) void loadBuilds();
   };
 
   const time = (value: string) =>
