@@ -22,6 +22,7 @@ import {
 } from "@/context/workspace/chatScreenClear";
 import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
 import { handoffReleaseView } from "@/lib/handoffRelease";
+import { stableClientMessageId } from "@/lib/failedSend";
 import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
@@ -1991,6 +1992,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             content: message.text,
             summary: summarizeMessage(message.text),
           },
+          clientMessageId: stableClientMessageId("resume", message.id),
           onSettled: (sent) => {
             if (sent) return;
             if (pendingAtClick !== resumePendingRef.current) return;
@@ -2057,6 +2059,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             summary: summarizeMessage(message.text),
           },
           handoffReleaseOf: message.id,
+          clientMessageId: stableClientMessageId("handoff", message.id),
           onSettled: (sent) => update(sent ? "sent" : null),
         },
       );

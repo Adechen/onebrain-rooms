@@ -1,4 +1,5 @@
 import { resolveUserMessageMentions } from "@/lib/userMessageRouting";
+import { failedSendOutcome } from "@/lib/failedSend";
 import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
 import { createSameTickRequests } from '@/lib/sameTickRequests';
@@ -2003,7 +2004,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       !hasRouteMentionOverride
         ? []
         : routeMentions;
-    const userMsgId = createClientMessageId();
+    const userMsgId = options.clientMessageId ?? createClientMessageId();
     const userMsg: Message = {
       id: userMsgId,
       sessionId: sid,
@@ -2096,11 +2097,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           });
           return;
         }
-        options.onSettled?.(false);
-        // The backend refused or could not be reached: the message stays in
-        // the chat marked unsent, so it can be sent again or dropped. It is
-        // never answered locally, which would look like a real reply.
         const reason = err instanceof Error && err.message ? err.message : t('chat.sendFailed');
+        const current = filterMessagesForSession(sid, allMessagesRef.current[sid] ?? []);
+        const outcome = failedSendOutcome(current, userMsgId, options);
+        if (outcome === 'arrived') {
+          // Saved after all (the answer was lost, the stream brought it).
+          options.onSettled?.(true);
+          return;
+        }
+        options.onSettled?.(false);
+        showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
+        if (outcome === 'drop') {
+          // The caller's own button is the one way to send it again.
+          removeLocalMessage(sid, userMsgId);
+          return;
+        }
+        // The message stays marked unsent, to be sent again under the same
+        // id or dropped. It is never answered locally, which would look
+        // like a real reply.
         failedSendsRef.current.set(userMsgId, { text, options });
         setAllMessages((prev) => {
           const current = filterMessagesForSession(sid, prev[sid] ?? []);
@@ -2117,7 +2131,6 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
               : [...current, failed],
           };
         });
-        showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
       });
   };
 
@@ -2135,7 +2148,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     const failed = failedSendsRef.current.get(messageId);
     if (!failed) return;
     removeLocalMessage(sessionId, messageId);
-    sendMessageToSession(sessionId, failed.text, failed.options);
+    // Same id: if the first try was saved, the backend returns that one.
+    sendMessageToSession(sessionId, failed.text, {
+      ...failed.options,
+      clientMessageId: messageId,
+    });
   };
 
   const discardFailedMessage = (sessionId: string, messageId: string) =>
