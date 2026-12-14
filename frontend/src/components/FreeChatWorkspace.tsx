@@ -1943,8 +1943,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     new Map(),
   );
   const resumePendingRef = useRef<Map<string, string>>(new Map());
-  const activeSessionIdRefForResume = useRef(activeSessionId);
-  activeSessionIdRefForResume.current = activeSessionId;
   useEffect(() => {
     resumePendingRef.current = new Map();
     setResumePendingMap(new Map());
@@ -1975,7 +1973,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       if (resumePendingRef.current.get(sessionAgentId) === message.id) return;
       resumePendingRef.current.set(sessionAgentId, message.id);
       setResumePendingMap(new Map(resumePendingRef.current));
-      const sessionAtClick = activeSessionId;
+      // The map is replaced when the chat changes, so an answer to a click
+      // from before leaving and coming back cannot release a newer one.
+      const pendingAtClick = resumePendingRef.current;
       prepareViewForNewMessage();
       const reason = t(`chat.interruption.${message.interruption}`);
       sendMessage(
@@ -1990,15 +1990,15 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           },
           onSettled: (sent) => {
             if (sent) return;
-            if (sessionAtClick !== activeSessionIdRefForResume.current) return;
-            if (resumePendingRef.current.get(sessionAgentId) !== message.id) return;
+            if (pendingAtClick !== resumePendingRef.current) return;
+            if (pendingAtClick.get(sessionAgentId) !== message.id) return;
             resumePendingRef.current.delete(sessionAgentId);
             setResumePendingMap(new Map(resumePendingRef.current));
           },
         },
       );
     },
-    [activeSessionId, prepareViewForNewMessage, sendMessage, t],
+    [prepareViewForNewMessage, sendMessage, t],
   );
 
   const handleComposerSubmit = useCallback(
