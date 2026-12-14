@@ -2001,6 +2001,48 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     [prepareViewForNewMessage, sendMessage, t],
   );
 
+  // Held handoffs the user passed on by hand. A failed send drops the entry
+  // so the button comes back. Cleared per chat.
+  const [releasedHandoffs, setReleasedHandoffs] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const releasedHandoffsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    releasedHandoffsRef.current = new Set();
+    setReleasedHandoffs(new Set());
+  }, [activeSessionId]);
+  const handleReleaseHandoff = useCallback(
+    (message: Message, target: string) => {
+      // Synchronous guard: a second click before the state updates is ignored.
+      if (releasedHandoffsRef.current.has(message.id)) return;
+      releasedHandoffsRef.current.add(message.id);
+      setReleasedHandoffs(new Set(releasedHandoffsRef.current));
+      const releasedAtClick = releasedHandoffsRef.current;
+      prepareViewForNewMessage();
+      sendMessage(
+        t("chat.handoffHeldReleasePrompt", {
+          target: `@${target}`,
+          sender: message.sender,
+        }),
+        {
+          // Quote the held reply so the target gets its full text.
+          quotedMessage: {
+            id: message.id,
+            sender: message.sender,
+            content: message.text,
+            summary: summarizeMessage(message.text),
+          },
+          onSettled: (sent) => {
+            if (sent || releasedAtClick !== releasedHandoffsRef.current) return;
+            releasedHandoffsRef.current.delete(message.id);
+            setReleasedHandoffs(new Set(releasedHandoffsRef.current));
+          },
+        },
+      );
+    },
+    [prepareViewForNewMessage, sendMessage, t],
+  );
+
   const handleComposerSubmit = useCallback(
     async (
       payload: ChatComposerSubmit,
@@ -2721,14 +2763,33 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                     />
                   )}
                   {msg.handoffHeld && (
-                    <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2 py-1 text-[11px] text-[var(--ink-tertiary)]">
+                    <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2 py-1 text-[11px] text-[var(--ink-tertiary)]">
                       <span>
-                        {msg.handoffHeld.target
-                          ? t("chat.handoffHeldTarget", {
+                        {releasedHandoffs.has(msg.id) && msg.handoffHeld.target
+                          ? t("chat.handoffHeldReleased", {
                               target: `@${msg.handoffHeld.target}`,
                             })
-                          : t("chat.handoffHeld")}
+                          : msg.handoffHeld.target
+                            ? t("chat.handoffHeldTarget", {
+                                target: `@${msg.handoffHeld.target}`,
+                              })
+                            : t("chat.handoffHeld")}
                       </span>
+                      {msg.handoffHeld.target &&
+                        !releasedHandoffs.has(msg.id) &&
+                        sessionsAsync.source === "api" && (
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-3)]"
+                            onClick={() =>
+                              handleReleaseHandoff(msg, msg.handoffHeld!.target!)
+                            }
+                          >
+                            {t("chat.handoffHeldRelease", {
+                              target: `@${msg.handoffHeld.target}`,
+                            })}
+                          </button>
+                        )}
                     </div>
                   )}
 
@@ -2876,7 +2937,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 {!msg.isUser &&
                   (msg.mentions ?? []).some((name) => !["user", "you", "me"].includes(name.toLowerCase())) && (
                     <div className="ui-handoff">
-                      → {t("message.handedTo")}{" "}
+                      {/* A held handoff never reached its target. */}
+                      {msg.handoffHeld && !releasedHandoffs.has(msg.id)
+                        ? `⏸ ${t("message.handoffPaused")} `
+                        : `→ ${t("message.handedTo")} `}
                       {(msg.mentions ?? [])
                         .filter((name) => !["user", "you", "me"].includes(name.toLowerCase()))
                         .map((name) => `@${name}`)
