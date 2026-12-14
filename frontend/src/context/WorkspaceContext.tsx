@@ -1966,6 +1966,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const { dispatchAcknowledgements, requestDispatchAcknowledgement } = useDispatchAcknowledgements();
 
+  // Text and options of sends the backend refused, for "Send again".
+  const failedSendsRef = useRef(
+    new Map<string, { text: string; options: SendMessageOptions }>(),
+  );
+
   const sendMessageToSession = (
     sessionId: string,
     text: string,
@@ -2092,26 +2097,49 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           return;
         }
         options.onSettled?.(false);
+        // The backend refused or could not be reached: the message stays in
+        // the chat marked unsent, so it can be sent again or dropped. It is
+        // never answered locally, which would look like a real reply.
+        const reason = err instanceof Error && err.message ? err.message : t('chat.sendFailed');
+        failedSendsRef.current.set(userMsgId, { text, options });
         setAllMessages((prev) => {
           const current = filterMessagesForSession(sid, prev[sid] ?? []);
+          const failed = { ...userMsg, sendFailed: reason };
           const hasUserMessage = current.some(
             (message) => userMessageClientId(message) === userMsgId,
           );
           return {
             ...prev,
-            [sid]: hasUserMessage ? current : [...current, userMsg],
+            [sid]: hasUserMessage
+              ? current.map((message) =>
+                  userMessageClientId(message) === userMsgId ? failed : message,
+                )
+              : [...current, failed],
           };
         });
-        // Roll forward with mock cascade so the UI is never stuck silent.
-        showToast(
-          err instanceof Error
-            ? `Send failed: ${err.message} (using mock reply)`
-            : 'Send failed (using mock reply)',
-          'warning',
-        );
-        dispatchMockReply(text, sid);
+        showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
       });
   };
+
+  const removeLocalMessage = (sessionId: string, messageId: string) => {
+    failedSendsRef.current.delete(messageId);
+    setAllMessages((prev) => ({
+      ...prev,
+      [sessionId]: filterMessagesForSession(sessionId, prev[sessionId] ?? []).filter(
+        (message) => message.id !== messageId,
+      ),
+    }));
+  };
+
+  const retryFailedMessage = (sessionId: string, messageId: string) => {
+    const failed = failedSendsRef.current.get(messageId);
+    if (!failed) return;
+    removeLocalMessage(sessionId, messageId);
+    sendMessageToSession(sessionId, failed.text, failed.options);
+  };
+
+  const discardFailedMessage = (sessionId: string, messageId: string) =>
+    removeLocalMessage(sessionId, messageId);
 
   const sendMessage = (text: string, options: SendMessageOptions = {}) => {
     sendMessageToSession(activeSessionIdRef.current, text, options);
@@ -2215,6 +2243,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
         sendMessage,
         sendMessageToSession,
+        retryFailedMessage,
+        discardFailedMessage,
         addMemberToOrganization,
         addProviderToKeychain,
 

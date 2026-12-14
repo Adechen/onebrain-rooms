@@ -206,6 +206,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     memberQueuesBySessionAgentId,
     queuedUserMessagesById,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     members,
     locale,
     chatInputMode,
@@ -2681,6 +2683,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         )}
                         {formatMsgText(msg.text)}
                       </div>
+                      {msg.sendFailed && activeSessionId && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-red-400">
+                          <span title={msg.sendFailed}>{t("chat.sendFailed")}</span>
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-3)]"
+                            onClick={() => retryFailedMessage(activeSessionId, msg.id)}
+                          >
+                            {t("chat.sendFailedRetry")}
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-3)]"
+                            onClick={() => discardFailedMessage(activeSessionId, msg.id)}
+                          >
+                            {t("chat.sendFailedDiscard")}
+                          </button>
+                        </div>
+                      )}
                       {compareGroupsBySourceId.has(msg.id) && (() => {
                         const group = compareGroupsBySourceId.get(msg.id)!;
                         const isExpanded = expandedCompareIds.has(msg.id);
