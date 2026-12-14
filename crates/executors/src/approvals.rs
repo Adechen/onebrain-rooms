@@ -33,6 +33,8 @@ pub enum ExecutorApprovalError {
     ServiceUnavailable,
     #[error("executor approval request cancelled")]
     Cancelled,
+    #[error("blocked by project rule: {reason}")]
+    BlockedByPolicy { reason: String },
 }
 
 impl ExecutorApprovalError {
@@ -55,6 +57,13 @@ pub trait ExecutorApprovalService: Send + Sync {
         tool_call_id: &str,
         cancel: CancellationToken,
     ) -> Result<ApprovalStatus, ExecutorApprovalError>;
+
+    /// Checks whether an enforced project policy blocks this tool call before
+    /// interactive prompts or auto-allow policies are applied. Returns `Some(reason)`
+    /// when blocked.
+    async fn check_policy_block(&self, _request: &ExecutorApprovalRequest) -> Option<String> {
+        None
+    }
 
     /// Requests an ACP permission decision while preserving the Agent's opaque
     /// option IDs. Non-ACP backends keep working through the compatibility

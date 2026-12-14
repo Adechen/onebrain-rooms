@@ -1596,7 +1596,7 @@ async fn process_event_stream(
                 let auto_approve = ctx.auto_approve;
                 let cancel = ctx.cancel.clone();
                 tokio::spawn(async move {
-                    let reply = match request_permission_approval(
+                    let (reply, policy_reason) = match request_permission_approval(
                         auto_approve,
                         approvals,
                         &permission,
@@ -1606,7 +1606,10 @@ async fn process_event_stream(
                     )
                     .await
                     {
-                        Ok(reply) => reply,
+                        Ok(reply) => (reply, None),
+                        Err(ExecutorApprovalError::BlockedByPolicy { reason }) => {
+                            (OpencodePermissionReply::Reject, Some(reason))
+                        }
                         Err(ExecutorApprovalError::Cancelled) => {
                             tracing::debug!(
                                 "OpenCode approval cancelled for tool_call_id={}",
@@ -1628,8 +1631,15 @@ async fn process_event_stream(
                             (ApprovalStatus::Approved, None)
                         }
                         OpencodePermissionReply::Reject => {
-                            let message = "User denied this tool use request".to_string();
-                            (ApprovalStatus::Denied { reason: None }, Some(message))
+                            let message = policy_reason
+                                .clone()
+                                .unwrap_or_else(|| "User denied this tool use request".to_string());
+                            (
+                                ApprovalStatus::Denied {
+                                    reason: policy_reason,
+                                },
+                                Some(message),
+                            )
                         }
                     };
 
@@ -1727,6 +1737,35 @@ async fn request_permission_approval(
     tool_call_id: &str,
     cancel: CancellationToken,
 ) -> Result<OpencodePermissionReply, ExecutorApprovalError> {
+    let approval_request = ExecutorApprovalRequest {
+        tool_name: tool_name.to_string(),
+        tool_input,
+        tool_call_id: tool_call_id.to_string(),
+        options: vec![
+            ExecutorApprovalOption {
+                option_id: "once".to_string(),
+                kind: "allow_once".to_string(),
+                label: "Allow once".to_string(),
+            },
+            ExecutorApprovalOption {
+                option_id: "always".to_string(),
+                kind: "allow_always".to_string(),
+                label: "Always allow".to_string(),
+            },
+            ExecutorApprovalOption {
+                option_id: "reject".to_string(),
+                kind: "reject_once".to_string(),
+                label: "Reject".to_string(),
+            },
+        ],
+    };
+
+    if let Some(approvals) = approvals.as_ref()
+        && let Some(reason) = approvals.check_policy_block(&approval_request).await
+    {
+        return Err(ExecutorApprovalError::BlockedByPolicy { reason });
+    }
+
     if auto_approve {
         return Ok(OpencodePermissionReply::Once);
     }
@@ -1738,31 +1777,7 @@ async fn request_permission_approval(
     // Reuse the option-preserving approval bridge so `always` is not collapsed into
     // the same binary approved status as `once`.
     match approvals
-        .request_acp_tool_approval(
-            ExecutorApprovalRequest {
-                tool_name: tool_name.to_string(),
-                tool_input,
-                tool_call_id: tool_call_id.to_string(),
-                options: vec![
-                    ExecutorApprovalOption {
-                        option_id: "once".to_string(),
-                        kind: "allow_once".to_string(),
-                        label: "Allow once".to_string(),
-                    },
-                    ExecutorApprovalOption {
-                        option_id: "always".to_string(),
-                        kind: "allow_always".to_string(),
-                        label: "Always allow".to_string(),
-                    },
-                    ExecutorApprovalOption {
-                        option_id: "reject".to_string(),
-                        kind: "reject_once".to_string(),
-                        label: "Reject".to_string(),
-                    },
-                ],
-            },
-            cancel,
-        )
+        .request_acp_tool_approval(approval_request, cancel)
         .await
     {
         Ok(option_id) => OpencodePermissionReply::from_option_id(&option_id),

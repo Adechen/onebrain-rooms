@@ -467,6 +467,22 @@ impl AppServerClient {
         tool_call_id: &str,
         allow_session: bool,
     ) -> Result<(ApprovalStatus, bool), ExecutorError> {
+        let approval_request = ExecutorApprovalRequest {
+            tool_name: tool_name.to_string(),
+            tool_input,
+            tool_call_id: tool_call_id.to_string(),
+            options: codex_approval_options(allow_session),
+        };
+        if let Some(approval_service) = self.approvals.as_ref()
+            && let Some(reason) = approval_service.check_policy_block(&approval_request).await
+        {
+            return Ok((
+                ApprovalStatus::Denied {
+                    reason: Some(reason),
+                },
+                false,
+            ));
+        }
         if self.auto_approve {
             return Ok((ApprovalStatus::Approved, allow_session));
         }
@@ -475,18 +491,19 @@ impl AppServerClient {
             .as_ref()
             .ok_or(ExecutorApprovalError::ServiceUnavailable)?;
 
-        let selected = approval_service
-            .request_acp_tool_approval(
-                ExecutorApprovalRequest {
-                    tool_name: tool_name.to_string(),
-                    tool_input,
-                    tool_call_id: tool_call_id.to_string(),
-                    options: codex_approval_options(allow_session),
+        match approval_service
+            .request_acp_tool_approval(approval_request, self.cancel.clone())
+            .await
+        {
+            Ok(selected) => Ok(codex_approval_from_option(&selected)),
+            Err(ExecutorApprovalError::BlockedByPolicy { reason }) => Ok((
+                ApprovalStatus::Denied {
+                    reason: Some(reason),
                 },
-                self.cancel.clone(),
-            )
-            .await?;
-        Ok(codex_approval_from_option(&selected))
+                false,
+            )),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub async fn register_session(&self, thread_id: &str) -> Result<(), ExecutorError> {

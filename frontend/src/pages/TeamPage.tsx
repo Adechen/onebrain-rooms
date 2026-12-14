@@ -1679,6 +1679,7 @@ export function TeamPage() {
               skills={runtimeSkills}
               skillsError={runtimeSkillsError}
               skillsLoading={runtimeSkillsLoading}
+              projectId={selectedProjectId ?? null}
               teamProtocolContent={teamProtocolContent}
               teamProtocolDirty={teamProtocolDirty}
               teamProtocolError={teamProtocolError}

@@ -5,7 +5,7 @@ use workspace_utils::approvals::ApprovalStatus;
 
 use super::types::PermissionMode;
 use crate::{
-    approvals::{ExecutorApprovalError, ExecutorApprovalService},
+    approvals::{ExecutorApprovalError, ExecutorApprovalRequest, ExecutorApprovalService},
     env::RepoContext,
     executors::{
         ExecutorError,
@@ -23,6 +23,10 @@ use crate::{
 const EXIT_PLAN_MODE_NAME: &str = "ExitPlanMode";
 pub const AUTO_APPROVE_CALLBACK_ID: &str = "AUTO_APPROVE_CALLBACK_ID";
 pub const STOP_GIT_CHECK_CALLBACK_ID: &str = "STOP_GIT_CHECK_CALLBACK_ID";
+/// Checks project deny rules for tool calls that never reach an approval
+/// prompt (plan mode's auto-approved tools, approvals turned off, skipped
+/// permissions). Blocks a match and otherwise leaves the decision to Claude.
+pub const POLICY_CHECK_CALLBACK_ID: &str = "POLICY_CHECK_CALLBACK_ID";
 // Prefix for denial messages from the user, mirrors claude code CLI behavior
 const TOOL_DENY_PREFIX: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said: ";
 
@@ -164,7 +168,7 @@ impl ClaudeAgentClient {
         &self,
         callback_id: String,
         input: serde_json::Value,
-        _tool_use_id: Option<String>,
+        tool_use_id: Option<String>,
     ) -> Result<serde_json::Value, ExecutorError> {
         // Stop hook git check - uses `decision` (approve/block) and `reason` fields
         if callback_id == STOP_GIT_CHECK_CALLBACK_ID {
@@ -184,6 +188,16 @@ impl ClaudeAgentClient {
                     "reason": format!("{}\n{}", self.commit_reminder_prompt, status)
                 })
             });
+        }
+
+        if callback_id == POLICY_CHECK_CALLBACK_ID || callback_id == AUTO_APPROVE_CALLBACK_ID {
+            if let Some(reason) = self.policy_block(&input, tool_use_id.as_deref()).await {
+                return Ok(policy_deny(&reason));
+            }
+            if callback_id == POLICY_CHECK_CALLBACK_ID {
+                // No decision: Claude's own permission mode still applies.
+                return Ok(serde_json::json!({}));
+            }
         }
 
         if self.auto_approve {
@@ -219,7 +233,150 @@ impl ClaudeAgentClient {
         }
     }
 
+    /// The reason a project deny rule blocks the tool call described by a
+    /// PreToolUse hook input, if one does.
+    async fn policy_block(
+        &self,
+        input: &serde_json::Value,
+        tool_use_id: Option<&str>,
+    ) -> Option<String> {
+        let approvals = self.approvals.as_ref()?;
+        let tool_name = input.get("tool_name").and_then(serde_json::Value::as_str)?;
+        let request = ExecutorApprovalRequest {
+            tool_name: tool_name.to_string(),
+            tool_input: input
+                .get("tool_input")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            tool_call_id: tool_use_id.unwrap_or_default().to_string(),
+            options: Vec::new(),
+        };
+        approvals.check_policy_block(&request).await
+    }
+
     pub async fn log_message(&self, line: &str) -> Result<(), ExecutorError> {
         self.log_writer.log_raw(line).await
+    }
+}
+
+fn policy_deny(reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason
+        }
+    })
+}
+
+#[cfg(test)]
+mod policy_hook_tests {
+    use async_trait::async_trait;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// Blocks `git push origin`, allows everything else, and fails the test
+    /// if an approval is ever requested.
+    struct BlockOriginPush;
+
+    #[async_trait]
+    impl ExecutorApprovalService for BlockOriginPush {
+        async fn request_tool_approval(
+            &self,
+            _tool_name: &str,
+            _tool_input: Value,
+            _tool_call_id: &str,
+            _cancel: CancellationToken,
+        ) -> Result<ApprovalStatus, ExecutorApprovalError> {
+            panic!("a policy hook must not ask for approval");
+        }
+
+        async fn check_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+            let command = request.tool_input.get("command")?.as_str()?;
+            command
+                .contains("git push origin")
+                .then(|| "Never push to origin.".to_string())
+        }
+    }
+
+    fn client(approvals: Option<Arc<dyn ExecutorApprovalService>>) -> Arc<ClaudeAgentClient> {
+        ClaudeAgentClient::new(
+            LogWriter::new(tokio::io::sink()),
+            approvals,
+            RepoContext::default(),
+            String::new(),
+            CancellationToken::new(),
+        )
+    }
+
+    fn bash(command: &str) -> Value {
+        json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": command }
+        })
+    }
+
+    #[tokio::test]
+    async fn the_policy_hook_blocks_a_matching_call_and_leaves_others_alone() {
+        let client = client(Some(Arc::new(BlockOriginPush)));
+        let blocked = client
+            .on_hook_callback(
+                POLICY_CHECK_CALLBACK_ID.to_string(),
+                bash("git push origin main"),
+                Some("toolu_1".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(
+            blocked["hookSpecificOutput"]["permissionDecisionReason"],
+            "Never push to origin."
+        );
+
+        // No decision, so Claude's own permission mode still applies.
+        let passed = client
+            .on_hook_callback(
+                POLICY_CHECK_CALLBACK_ID.to_string(),
+                bash("git push fork main"),
+                Some("toolu_2".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(passed, json!({}));
+    }
+
+    #[tokio::test]
+    async fn plan_mode_auto_approval_still_honours_deny_rules() {
+        let client = client(Some(Arc::new(BlockOriginPush)));
+        let blocked = client
+            .on_hook_callback(
+                AUTO_APPROVE_CALLBACK_ID.to_string(),
+                bash("git push origin main"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked["hookSpecificOutput"]["permissionDecision"], "deny");
+
+        let allowed = client
+            .on_hook_callback(AUTO_APPROVE_CALLBACK_ID.to_string(), bash("ls"), None)
+            .await
+            .unwrap();
+        assert_eq!(allowed["hookSpecificOutput"]["permissionDecision"], "allow");
+    }
+
+    #[tokio::test]
+    async fn without_an_approval_service_the_policy_hook_makes_no_decision() {
+        let passed = client(None)
+            .on_hook_callback(
+                POLICY_CHECK_CALLBACK_ID.to_string(),
+                bash("git push origin main"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(passed, json!({}));
     }
 }

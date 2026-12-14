@@ -193,6 +193,9 @@ import type {
   VersionCheckResponse as SharedVersionCheckResponse,
   ModelCatalog,
   ApprovalRule,
+  ProjectDenyRule,
+  CreateProjectDenyRule,
+  UpdateProjectDenyRule,
 } from "../../../shared/types";
 import {
   ApiError,
@@ -2527,6 +2530,44 @@ export const projectApi = {
       { method: "PUT", body: jsonBody(data) },
     );
     return handleApiResponse<TeamProtocolConfig>(r);
+  },
+  listDenyRules: async (projectId: string): Promise<ProjectDenyRule[]> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules`,
+      { cache: "no-store" },
+    );
+    return handleApiResponse<ProjectDenyRule[]>(r);
+  },
+  createDenyRule: async (
+    projectId: string,
+    data: CreateProjectDenyRule,
+  ): Promise<ProjectDenyRule> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules`,
+      { method: "POST", body: jsonBody(data) },
+    );
+    return handleApiResponse<ProjectDenyRule>(r);
+  },
+  updateDenyRule: async (
+    projectId: string,
+    ruleId: string,
+    data: UpdateProjectDenyRule,
+  ): Promise<ProjectDenyRule> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules/${encodeURIComponent(ruleId)}`,
+      { method: "PUT", body: jsonBody(data) },
+    );
+    return handleApiResponse<ProjectDenyRule>(r);
+  },
+  deleteDenyRule: async (
+    projectId: string,
+    ruleId: string,
+  ): Promise<boolean> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules/${encodeURIComponent(ruleId)}`,
+      { method: "DELETE" },
+    );
+    return handleApiResponse<boolean>(r);
   },
   createSession: async (
     projectId: string,
