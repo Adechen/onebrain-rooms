@@ -138,6 +138,10 @@ impl DeliveryAwareApprovalBridge {
 
 #[async_trait]
 impl ExecutorApprovalService for DeliveryAwareApprovalBridge {
+    async fn check_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+        self.inner.check_policy_block(request).await
+    }
+
     async fn request_tool_approval(
         &self,
         tool_name: &str,
@@ -2736,6 +2740,16 @@ impl ChatRunner {
                 } else {
                     None
                 };
+            // Agents that never ask OneBrain before running a tool cannot be
+            // stopped by the rules, so they are at least told about them.
+            let deny_rules = crate::services::approvals::policy::load_rules_for_scope(
+                &self.db.pool,
+                session.as_ref().and_then(|session| session.project_id),
+                Some(Path::new(&workspace_path)),
+            )
+            .await;
+            let team_protocol =
+                crate::services::approvals::policy::with_rules_section(team_protocol, &deny_rules);
 
             // Resolve builtin + user-configured skills for this agent.
             let prompt_context = if is_workflow_chat_input_mode(&source_message.meta.0) {
@@ -3037,6 +3051,7 @@ impl ChatRunner {
             let approval_bridge = ExecutorApprovalBridge::new(
                 self.db.clone(),
                 ExecutorApprovalScope {
+                    project_id: session.as_ref().and_then(|s| s.project_id),
                     session_id,
                     session_agent_id,
                     run_id,

@@ -30,7 +30,7 @@ use utils::{
 };
 use uuid::Uuid;
 
-use super::memory;
+use super::{memory, policy};
 use crate::services::inbox::InboxService;
 
 const APPROVAL_TIMEOUT: Duration = SESSION_INACTIVITY_TIMEOUT;
@@ -42,6 +42,7 @@ static EVENTS: LazyLock<DashMap<Uuid, broadcast::Sender<ExecutorApprovalEvent>>>
 
 #[derive(Debug, Clone)]
 pub struct ExecutorApprovalScope {
+    pub project_id: Option<Uuid>,
     pub session_id: Uuid,
     pub session_agent_id: Uuid,
     pub run_id: Uuid,
@@ -268,11 +269,60 @@ impl ExecutorApprovalBridge {
         Ok(count)
     }
 
+    async fn evaluate_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+        let rules = policy::load_rules_for_scope(
+            &self.db.pool,
+            self.scope.project_id,
+            self.scope.workspace_root.as_deref(),
+        )
+        .await;
+        if rules.is_empty() {
+            return None;
+        }
+        let normalized = normalize_display_input(request.tool_input.clone());
+        let matched = policy::find_matching_rule(&rules, &request.tool_name, &normalized)?;
+        let reason = policy::format_block_reason(matched);
+        let _ = db::models::project_deny_rule::ProjectDenyRule::mark_hit(&self.db.pool, matched.id)
+            .await;
+        let input = sanitize_display_input(request.tool_input.clone());
+        let _ = ChatAuditEvent::record(
+            &self.db.pool,
+            NewChatAuditEvent {
+                session_id: self.scope.session_id,
+                session_agent_id: Some(self.scope.session_agent_id),
+                run_id: Some(self.scope.run_id),
+                kind: ChatAuditKind::ApprovalResolved,
+                dangerous: true,
+                summary: format!(
+                    "Blocked by rule ({}): {}",
+                    matched.name,
+                    audit_summary(&request.tool_name, &input)
+                ),
+                detail: serde_json::json!({
+                    "runner": self.scope.runner,
+                    "tool_name": request.tool_name,
+                    "input": input,
+                    "rule_id": matched.id,
+                    "rule_name": matched.name,
+                    "pattern": matched.pattern,
+                    "match_kind": matched.match_kind,
+                    "reason": reason,
+                    "blocked_by_policy": true,
+                }),
+            },
+        )
+        .await;
+        Some(reason)
+    }
+
     async fn request_and_wait(
         &self,
         mut request: ExecutorApprovalRequest,
         cancel: CancellationToken,
     ) -> Result<String, ExecutorApprovalError> {
+        if let Some(reason) = self.evaluate_policy_block(&request).await {
+            return Err(ExecutorApprovalError::BlockedByPolicy { reason });
+        }
         if request.options.is_empty() {
             return Err(ExecutorApprovalError::Cancelled);
         }
@@ -573,6 +623,10 @@ impl ExecutorApprovalBridge {
 
 #[async_trait]
 impl ExecutorApprovalService for ExecutorApprovalBridge {
+    async fn check_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+        self.evaluate_policy_block(request).await
+    }
+
     async fn request_tool_approval(
         &self,
         tool_name: &str,
@@ -580,7 +634,7 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
         tool_call_id: &str,
         cancel: CancellationToken,
     ) -> Result<ApprovalStatus, ExecutorApprovalError> {
-        let selected = self
+        let selected = match self
             .request_and_wait(
                 ExecutorApprovalRequest {
                     tool_name: tool_name.to_string(),
@@ -601,7 +655,16 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
                 },
                 cancel,
             )
-            .await?;
+            .await
+        {
+            Ok(selected) => selected,
+            Err(ExecutorApprovalError::BlockedByPolicy { reason }) => {
+                return Ok(ApprovalStatus::Denied {
+                    reason: Some(reason),
+                });
+            }
+            Err(err) => return Err(err),
+        };
         Ok(if selected == "approve" {
             ApprovalStatus::Approved
         } else {
@@ -917,6 +980,7 @@ mod approval_flow_tests {
         (
             DBService { pool },
             ExecutorApprovalScope {
+                project_id: None,
                 session_id,
                 session_agent_id,
                 run_id,
@@ -1204,6 +1268,148 @@ mod approval_flow_tests {
         .await
         .unwrap();
         assert_eq!(after_revoke.await.unwrap().unwrap(), "once");
+    }
+
+    #[tokio::test]
+    async fn project_deny_rule_blocks_matching_calls_returns_reason_and_allows_non_matching() {
+        use db::models::project_deny_rule::{
+            CreateProjectDenyRule, ProjectDenyRule, ProjectDenyRuleMatchKind,
+        };
+
+        let (db, mut scope) = setup_bridge().await;
+        let project_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (?1, 'RulesTest')")
+            .bind(project_id)
+            .execute(&db.pool)
+            .await
+            .expect("insert project");
+        scope.project_id = Some(project_id);
+
+        let rule = ProjectDenyRule::create(
+            &db.pool,
+            project_id,
+            CreateProjectDenyRule {
+                name: "禁止 push 到 origin".to_string(),
+                pattern: "git push origin".to_string(),
+                match_kind: ProjectDenyRuleMatchKind::CommandContains,
+                reason: "Origin is read-only; never push to origin.".to_string(),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("create deny rule");
+
+        let bridge = ExecutorApprovalBridge::new(db.clone(), scope.clone());
+
+        // 1. Matching tool call via request_tool_approval -> immediately Denied with exact reason
+        let status = bridge
+            .request_tool_approval(
+                "bash",
+                json!({ "command": "git -C /repo push -u origin main" }),
+                "call-blocked-1",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("request_tool_approval returns Denied status");
+        match status {
+            ApprovalStatus::Denied {
+                reason: Some(reason),
+            } => {
+                assert!(
+                    reason.contains("Origin is read-only; never push to origin."),
+                    "denial reason must be returned to agent: {reason}"
+                );
+                assert!(reason.contains("禁止 push 到 origin"));
+            }
+            other => panic!("expected Denied with reason, got {other:?}"),
+        }
+        assert!(
+            ExecutorApprovalBridge::list_pending(&db.pool, scope.session_id)
+                .await
+                .expect("pending")
+                .is_empty(),
+            "blocked call must not wait for interactive approval"
+        );
+
+        // 2. Matching ACP tool call -> immediately returns BlockedByPolicy with exact reason
+        let acp_err = bridge
+            .request_acp_tool_approval(
+                ExecutorApprovalRequest {
+                    tool_name: "bash".to_string(),
+                    tool_input: json!({
+                        "tool_call": {
+                            "rawInput": { "command": "git push origin main" }
+                        }
+                    }),
+                    tool_call_id: "call-blocked-acp".to_string(),
+                    options: vec![
+                        ExecutorApprovalOption {
+                            option_id: "allow".to_string(),
+                            kind: "allow_once".to_string(),
+                            label: "Allow".to_string(),
+                        },
+                        ExecutorApprovalOption {
+                            option_id: "reject".to_string(),
+                            kind: "reject_once".to_string(),
+                            label: "Reject".to_string(),
+                        },
+                    ],
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("ACP call matching deny rule must be blocked");
+        match acp_err {
+            ExecutorApprovalError::BlockedByPolicy { reason } => {
+                assert!(reason.contains("Origin is read-only; never push to origin."));
+            }
+            other => panic!("expected BlockedByPolicy, got {other:?}"),
+        }
+
+        // Hit count and audit log recorded
+        let updated = ProjectDenyRule::find_by_id(&db.pool, project_id, rule.id)
+            .await
+            .expect("find rule")
+            .expect("rule exists");
+        assert_eq!(updated.hit_count, 2);
+        assert!(updated.last_hit_at.is_some());
+
+        // 3. Non-matching command is NOT blocked and proceeds normally to approval
+        let non_match = bridge
+            .check_policy_block(&ExecutorApprovalRequest {
+                tool_name: "bash".to_string(),
+                tool_input: json!({ "command": "git push fork feature" }),
+                tool_call_id: "call-allowed-check".to_string(),
+                options: Vec::new(),
+            })
+            .await;
+        assert!(non_match.is_none());
+
+        let waiter_bridge = bridge.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_bridge
+                .request_tool_approval(
+                    "bash",
+                    json!({ "command": "git push fork feature" }),
+                    "call-allowed-1",
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let pending = loop {
+            let items = ExecutorApprovalBridge::list_pending(&db.pool, scope.session_id)
+                .await
+                .expect("list pending");
+            if let Some(item) = items.into_iter().next() {
+                break item;
+            }
+            tokio::task::yield_now().await;
+        };
+        ExecutorApprovalBridge::resolve(&db.pool, scope.session_id, pending.id, "approve", "user")
+            .await
+            .expect("resolve");
+        let allowed_status = waiter.await.expect("join").expect("approval result");
+        assert!(matches!(allowed_status, ApprovalStatus::Approved));
     }
 }
 

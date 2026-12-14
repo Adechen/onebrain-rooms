@@ -25,7 +25,10 @@ use workspace_utils::{
 };
 
 use self::{
-    client::{AUTO_APPROVE_CALLBACK_ID, ClaudeAgentClient, STOP_GIT_CHECK_CALLBACK_ID},
+    client::{
+        AUTO_APPROVE_CALLBACK_ID, ClaudeAgentClient, POLICY_CHECK_CALLBACK_ID,
+        STOP_GIT_CHECK_CALLBACK_ID,
+    },
     protocol::{ClaudeExitSignalSender, ProtocolPeer},
     types::{ControlRequestType, ControlResponseType, PermissionMode},
 };
@@ -270,6 +273,23 @@ impl ClaudeCode {
                     {
                         "matcher": "^(?!(Glob|Grep|NotebookRead|Read|Task|TodoWrite)$).*",
                         "hookCallbackIds": ["tool_approval"],
+                    },
+                    {
+                        // Never asked about, so only the deny rules apply.
+                        "matcher": "^(Glob|Grep|NotebookRead|Read|Task|TodoWrite)$",
+                        "hookCallbackIds": [POLICY_CHECK_CALLBACK_ID],
+                    }
+                ]),
+            );
+        } else {
+            // No approval prompt reaches OneBrain here, so project deny rules
+            // are checked by a hook that only ever blocks.
+            hooks.insert(
+                "PreToolUse".to_string(),
+                serde_json::json!([
+                    {
+                        "matcher": ".*",
+                        "hookCallbackIds": [POLICY_CHECK_CALLBACK_ID],
                     }
                 ]),
             );
@@ -3302,6 +3322,38 @@ mod tests {
             .build_initial()
             .expect("command")
             .redacted_display()
+    }
+
+    #[test]
+    fn deny_rules_are_checked_by_a_hook_when_no_approval_prompt_is_asked() {
+        let callbacks = |executor: &ClaudeCode| {
+            executor.get_hooks(false).unwrap()["PreToolUse"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|entry| entry["hookCallbackIds"].as_array().unwrap().clone())
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+
+        // Approvals on: asked-about tools go through the approval bridge,
+        // which applies the rules itself; the read-only ones get the policy hook.
+        assert_eq!(
+            callbacks(&test_executor()),
+            vec!["tool_approval", POLICY_CHECK_CALLBACK_ID]
+        );
+
+        // Approvals off, or permissions skipped: a policy-only hook.
+        let mut executor = test_executor();
+        executor.approvals = Some(false);
+        assert_eq!(callbacks(&executor), vec![POLICY_CHECK_CALLBACK_ID]);
+        executor.dangerously_skip_permissions = Some(true);
+        assert_eq!(callbacks(&executor), vec![POLICY_CHECK_CALLBACK_ID]);
+
+        // Plan mode: the auto-approve callback checks the rules first.
+        let mut executor = test_executor();
+        executor.plan = Some(true);
+        assert!(callbacks(&executor).contains(&AUTO_APPROVE_CALLBACK_ID.to_string()));
     }
 
     #[tokio::test]

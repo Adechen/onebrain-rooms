@@ -197,6 +197,41 @@ impl AcpClient {
         self.send_event(AcpEvent::RequestPermission(request.clone()))
             .await;
 
+        let tool_call_id = request.tool_call.tool_call_id.0.to_string();
+        let approval_request = ExecutorApprovalRequest {
+            tool_name: request
+                .tool_call
+                .fields
+                .title
+                .clone()
+                .unwrap_or_else(|| "tool".to_string()),
+            tool_input: serde_json::json!({ "tool_call": request.tool_call }),
+            tool_call_id: tool_call_id.clone(),
+            options: request
+                .options
+                .iter()
+                .map(|option| ExecutorApprovalOption {
+                    option_id: option.option_id.0.to_string(),
+                    kind: permission_option_kind_wire(option.kind).to_string(),
+                    label: option.name.clone(),
+                })
+                .collect(),
+        };
+
+        // Enforced project deny rules take precedence even over AutoAllow.
+        if let Some(approval_service) = self.approvals.as_ref()
+            && let Some(reason) = approval_service.check_policy_block(&approval_request).await
+        {
+            self.send_event(AcpEvent::ApprovalResponse(ApprovalResponse {
+                tool_call_id,
+                status: ApprovalStatus::Denied {
+                    reason: Some(reason.clone()),
+                },
+            }))
+            .await;
+            return Ok(policy_block_permission_response(&request, &reason));
+        }
+
         match self.approval_policy {
             AcpApprovalPolicy::AutoAllow => {
                 return Ok(select_option(
@@ -219,7 +254,6 @@ impl AcpClient {
             AcpApprovalPolicy::Ask => {}
         }
 
-        let tool_call_id = request.tool_call.tool_call_id.0.to_string();
         let Some(approval_service) = self.approvals.as_ref() else {
             warn!("ACP approval service unavailable; cancelling permission request");
             return Ok(RequestPermissionResponse::new(
@@ -228,31 +262,20 @@ impl AcpClient {
         };
 
         let selected_option_id = match approval_service
-            .request_acp_tool_approval(
-                ExecutorApprovalRequest {
-                    tool_name: request
-                        .tool_call
-                        .fields
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| "tool".to_string()),
-                    tool_input: serde_json::json!({ "tool_call": request.tool_call }),
-                    tool_call_id: tool_call_id.clone(),
-                    options: request
-                        .options
-                        .iter()
-                        .map(|option| ExecutorApprovalOption {
-                            option_id: option.option_id.0.to_string(),
-                            kind: permission_option_kind_wire(option.kind).to_string(),
-                            label: option.name.clone(),
-                        })
-                        .collect(),
-                },
-                self.cancel.clone(),
-            )
+            .request_acp_tool_approval(approval_request, self.cancel.clone())
             .await
         {
             Ok(option_id) => option_id,
+            Err(ExecutorApprovalError::BlockedByPolicy { reason }) => {
+                self.send_event(AcpEvent::ApprovalResponse(ApprovalResponse {
+                    tool_call_id,
+                    status: ApprovalStatus::Denied {
+                        reason: Some(reason.clone()),
+                    },
+                }))
+                .await;
+                return Ok(policy_block_permission_response(&request, &reason));
+            }
             Err(ExecutorApprovalError::Cancelled) => {
                 return Ok(RequestPermissionResponse::new(
                     RequestPermissionOutcome::Cancelled,
@@ -392,6 +415,20 @@ impl AcpClient {
     ) -> Result<CreateTerminalResponse, Error> {
         if !self.services.terminal {
             return Err(Error::method_not_found());
+        }
+        if let Some(approval_service) = self.approvals.as_ref() {
+            let mut argv = Vec::with_capacity(1 + request.args.len());
+            argv.push(request.command.clone());
+            argv.extend(request.args.iter().cloned());
+            let policy_request = ExecutorApprovalRequest {
+                tool_name: "bash".to_string(),
+                tool_input: serde_json::json!({ "command": argv }),
+                tool_call_id: format!("terminal-{}", uuid::Uuid::new_v4()),
+                options: Vec::new(),
+            };
+            if let Some(reason) = approval_service.check_policy_block(&policy_request).await {
+                return Err(Error::invalid_params().data(reason));
+            }
         }
         let cwd = match request.cwd.as_deref() {
             Some(path) => self.resolve_existing_path(path).await?,
@@ -888,6 +925,29 @@ async fn drain_terminal_readers(record: &TerminalRecord) {
 fn terminal_exit_status(status: ExitStatus) -> TerminalExitStatus {
     let code = status.code().and_then(|code| u32::try_from(code).ok());
     TerminalExitStatus::new().exit_code(code)
+}
+
+fn policy_block_permission_response(
+    request: &RequestPermissionRequest,
+    reason: &str,
+) -> RequestPermissionResponse {
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        "blocked_by_policy".to_string(),
+        serde_json::Value::Bool(true),
+    );
+    meta.insert(
+        "reason".to_string(),
+        serde_json::Value::String(reason.to_string()),
+    );
+    select_option(
+        request,
+        &[
+            PermissionOptionKind::RejectOnce,
+            PermissionOptionKind::RejectAlways,
+        ],
+    )
+    .meta(Some(meta))
 }
 
 fn select_option(
@@ -1603,5 +1663,148 @@ mod tests {
         drop(output);
         output_task.await.expect("output task").expect("flush");
         tokio::fs::remove_dir_all(root).await.expect("remove root");
+    }
+
+    #[tokio::test]
+    async fn acp_policy_block_denies_with_reason_even_under_auto_allow_and_allows_non_matching() {
+        struct CommandPolicyApprovals {
+            blocked_substring: String,
+            reason: String,
+        }
+
+        #[async_trait::async_trait]
+        impl ExecutorApprovalService for CommandPolicyApprovals {
+            async fn check_policy_block(
+                &self,
+                request: &ExecutorApprovalRequest,
+            ) -> Option<String> {
+                let normalized = match request.tool_input.get("command") {
+                    Some(serde_json::Value::Array(parts)) => parts
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => request.tool_input.to_string(),
+                };
+                normalized
+                    .contains(&self.blocked_substring)
+                    .then(|| self.reason.clone())
+            }
+
+            async fn request_tool_approval(
+                &self,
+                _tool_name: &str,
+                _tool_input: serde_json::Value,
+                _tool_call_id: &str,
+                _cancel: CancellationToken,
+            ) -> Result<ApprovalStatus, ExecutorApprovalError> {
+                Ok(ApprovalStatus::Approved)
+            }
+        }
+
+        let (writer, mut reader) = tokio::io::duplex(16 * 1024);
+        let (output, output_task) = AcpOutput::start(writer, SensitiveValueRedactor::default());
+        let approvals: Arc<dyn ExecutorApprovalService> = Arc::new(CommandPolicyApprovals {
+            blocked_substring: "git push origin".to_string(),
+            reason: "Blocked by project rule: never push to origin.".to_string(),
+        });
+        let client = AcpClient::new(
+            output.clone(),
+            Some(approvals),
+            AcpApprovalPolicy::AutoAllow,
+            CancellationToken::new(),
+            std::env::temp_dir(),
+            Vec::new(),
+            AcpClientServicePolicy {
+                terminal: true,
+                ..AcpClientServicePolicy::default()
+            },
+            HashMap::new(),
+        );
+
+        // 1. Matching permission request is rejected with reason in _meta even under AutoAllow.
+        let blocked_req = RequestPermissionRequest::new(
+            SessionId::new("session"),
+            ToolCallUpdate::new(
+                ToolCallId::new("tc-blocked"),
+                ToolCallUpdateFields::new()
+                    .title("bash")
+                    .raw_input(serde_json::json!({ "command": "git push origin main" })),
+            ),
+            vec![
+                PermissionOption::new("allow-once", "Allow", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("reject-once", "Reject", PermissionOptionKind::RejectOnce),
+            ],
+        );
+        let resp = client
+            .request_permission(blocked_req)
+            .await
+            .expect("blocked request returns reject response");
+        let RequestPermissionOutcome::Selected(selected) = resp.outcome else {
+            panic!("expected Selected reject outcome, got {:?}", resp.outcome);
+        };
+        assert_eq!(selected.option_id.0.as_ref(), "reject-once");
+        let meta = resp.meta.expect("policy block attaches _meta");
+        assert_eq!(
+            meta.get("blocked_by_policy"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            meta.get("reason"),
+            Some(&serde_json::json!(
+                "Blocked by project rule: never push to origin."
+            ))
+        );
+
+        // 2. Non-matching permission request is allowed normally under AutoAllow.
+        let allowed_req = RequestPermissionRequest::new(
+            SessionId::new("session"),
+            ToolCallUpdate::new(
+                ToolCallId::new("tc-ok"),
+                ToolCallUpdateFields::new()
+                    .title("bash")
+                    .raw_input(serde_json::json!({ "command": "git status" })),
+            ),
+            vec![
+                PermissionOption::new("allow-once", "Allow", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("reject-once", "Reject", PermissionOptionKind::RejectOnce),
+            ],
+        );
+        let ok_resp = client
+            .request_permission(allowed_req)
+            .await
+            .expect("non-matching request succeeds");
+        let RequestPermissionOutcome::Selected(ok_selected) = ok_resp.outcome else {
+            panic!("expected Selected allow outcome");
+        };
+        assert_eq!(ok_selected.option_id.0.as_ref(), "allow-once");
+
+        // 3. Matching ACP create_terminal is blocked with the rule reason in error data.
+        let err = client
+            .create_terminal(
+                CreateTerminalRequest::new(SessionId::new("session"), "git").args(vec![
+                    "push".to_string(),
+                    "origin".to_string(),
+                    "main".to_string(),
+                ]),
+            )
+            .await
+            .expect_err("terminal command matching deny rule must fail");
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!(
+                "Blocked by project rule: never push to origin."
+            ))
+        );
+
+        drop(client);
+        drop(output);
+        output_task.await.expect("output task").expect("flush");
+        let mut body = String::new();
+        reader.read_to_string(&mut body).await.expect("read events");
+        assert!(
+            body.contains("Blocked by project rule: never push to origin."),
+            "emitted ACP approval event must carry denial reason: {body}"
+        );
     }
 }

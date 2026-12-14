@@ -1,5 +1,6 @@
 import { LanAccessSettings } from "./LanAccessSettings";
 import { ApprovalRulesSettings } from "./ApprovalRulesSettings";
+import { ProjectDenyRulesSettings } from "./ProjectDenyRulesSettings";
 import { ContextEconomySettings } from "./ContextEconomySettings";
 import type React from 'react';
 import { useEffect, useState } from 'react';
@@ -917,6 +918,7 @@ export const SettingsWorkspace: React.FC = () => {
             <ContextEconomySettings />
             <LanAccessSettings />
             <ApprovalRulesSettings />
+            <ProjectDenyRulesSettings />
 
             <section className="space-y-2.5">
               <h4 className="settings-section-header">

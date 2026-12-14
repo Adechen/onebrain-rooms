@@ -34,6 +34,7 @@ pub mod onboarding_state;
 pub mod project;
 pub mod project_delivery_event;
 pub mod project_delivery_record;
+pub mod project_deny_rule;
 pub mod project_member;
 pub mod project_path;
 pub mod project_repo;

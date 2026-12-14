@@ -676,6 +676,7 @@ async fn run_workflow_agent_prompt_inner(
     executor.use_approvals(ExecutorApprovalBridge::new(
         db.clone(),
         ExecutorApprovalScope {
+            project_id: session.project_id,
             session_id: session.id,
             session_agent_id: effective_session_agent.id,
             run_id: run_record.run_id,

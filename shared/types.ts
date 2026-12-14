@@ -965,6 +965,14 @@ agent_name: string | null, session_title: string | null, };
 
 export enum ApprovalRuleScope { session = "session", project = "project" }
 
+export type ProjectDenyRule = { id: string, project_id: string, name: string, pattern: string, match_kind: ProjectDenyRuleMatchKind, reason: string, enabled: boolean, hit_count: number, last_hit_at: string | null, created_at: string, updated_at: string, };
+
+export enum ProjectDenyRuleMatchKind { command_contains = "command_contains", command_regex = "command_regex", tool_name = "tool_name" }
+
+export type CreateProjectDenyRule = { name: string, pattern: string, match_kind: ProjectDenyRuleMatchKind, reason: string, enabled: boolean, };
+
+export type UpdateProjectDenyRule = { name?: string, pattern?: string, match_kind?: ProjectDenyRuleMatchKind, reason?: string, enabled?: boolean, };
+
 export type ApprovalRisk = { dangerous: boolean, reasons: Array<string>, };
 
 export type ChatRunFilesQuery = {

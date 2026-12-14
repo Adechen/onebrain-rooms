@@ -10,6 +10,7 @@ use db::models::{
     chat_session::{ChatSession, ChatSessionWorktreeMode, CreateChatSession},
     member_execution_config::MemberExecutionConfig,
     project::{CreateProject, Project, ProjectError, UpdateProject},
+    project_deny_rule::{CreateProjectDenyRule, ProjectDenyRule, UpdateProjectDenyRule},
     project_member::{ProjectMember, ProjectMemberType},
     project_path::ProjectPath,
     project_repo::CreateProjectRepo,
@@ -188,6 +189,14 @@ pub fn router() -> Router<DeploymentImpl> {
             "/projects/{project_id}/team-protocol",
             get(get_project_team_protocol).put(update_project_team_protocol),
         )
+        .route(
+            "/projects/{project_id}/deny-rules",
+            get(list_project_deny_rules).post(create_project_deny_rule),
+        )
+        .route(
+            "/projects/{project_id}/deny-rules/{rule_id}",
+            put(update_project_deny_rule).delete(delete_project_deny_rule),
+        )
         .route("/projects/{project_id}/repos", get(list_project_repos))
         .route("/projects/{project_id}/stats", get(get_project_stats))
 }
@@ -239,6 +248,81 @@ pub async fn update_project_team_protocol(
         content: protocol.content,
         enabled: protocol.enabled,
     })))
+}
+
+pub async fn list_project_deny_rules(
+    State(deployment): State<DeploymentImpl>,
+    Path(project_id): Path<Uuid>,
+) -> Result<ResponseJson<ApiResponse<Vec<ProjectDenyRule>>>, ApiError> {
+    ensure_project_exists(&deployment, project_id).await?;
+    let rules = ProjectDenyRule::list_by_project(&deployment.db().pool, project_id).await?;
+    Ok(ResponseJson(ApiResponse::success(rules)))
+}
+
+pub async fn create_project_deny_rule(
+    State(deployment): State<DeploymentImpl>,
+    Path(project_id): Path<Uuid>,
+    Json(payload): Json<CreateProjectDenyRule>,
+) -> Result<ResponseJson<ApiResponse<ProjectDenyRule>>, ApiError> {
+    ensure_project_exists(&deployment, project_id).await?;
+    if payload.name.trim().is_empty() {
+        return Err(ApiError::BadRequest(
+            "Rule name cannot be empty".to_string(),
+        ));
+    }
+    if payload.reason.trim().is_empty() {
+        return Err(ApiError::BadRequest(
+            "Rule refusal reason cannot be empty".to_string(),
+        ));
+    }
+    services::services::approvals::policy::validate_pattern(payload.match_kind, &payload.pattern)
+        .map_err(ApiError::BadRequest)?;
+    let rule = ProjectDenyRule::create(&deployment.db().pool, project_id, payload).await?;
+    Ok(ResponseJson(ApiResponse::success(rule)))
+}
+
+pub async fn update_project_deny_rule(
+    State(deployment): State<DeploymentImpl>,
+    Path((project_id, rule_id)): Path<(Uuid, Uuid)>,
+    Json(payload): Json<UpdateProjectDenyRule>,
+) -> Result<ResponseJson<ApiResponse<ProjectDenyRule>>, ApiError> {
+    ensure_project_exists(&deployment, project_id).await?;
+    let Some(existing) =
+        ProjectDenyRule::find_by_id(&deployment.db().pool, project_id, rule_id).await?
+    else {
+        return Err(ApiError::Database(sqlx::Error::RowNotFound));
+    };
+    if let Some(name) = &payload.name
+        && name.trim().is_empty()
+    {
+        return Err(ApiError::BadRequest(
+            "Rule name cannot be empty".to_string(),
+        ));
+    }
+    if let Some(reason) = &payload.reason
+        && reason.trim().is_empty()
+    {
+        return Err(ApiError::BadRequest(
+            "Rule refusal reason cannot be empty".to_string(),
+        ));
+    }
+    let next_kind = payload.match_kind.unwrap_or(existing.match_kind);
+    let next_pattern = payload.pattern.as_deref().unwrap_or(&existing.pattern);
+    services::services::approvals::policy::validate_pattern(next_kind, next_pattern)
+        .map_err(ApiError::BadRequest)?;
+    let updated = ProjectDenyRule::update(&deployment.db().pool, project_id, rule_id, payload)
+        .await?
+        .ok_or_else(|| ApiError::Database(sqlx::Error::RowNotFound))?;
+    Ok(ResponseJson(ApiResponse::success(updated)))
+}
+
+pub async fn delete_project_deny_rule(
+    State(deployment): State<DeploymentImpl>,
+    Path((project_id, rule_id)): Path<(Uuid, Uuid)>,
+) -> Result<ResponseJson<ApiResponse<bool>>, ApiError> {
+    ensure_project_exists(&deployment, project_id).await?;
+    let deleted = ProjectDenyRule::delete(&deployment.db().pool, project_id, rule_id).await?;
+    Ok(ResponseJson(ApiResponse::success(deleted)))
 }
 
 async fn ensure_member_belongs_to_project(
