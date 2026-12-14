@@ -193,6 +193,9 @@ import type {
   VersionCheckResponse as SharedVersionCheckResponse,
   ModelCatalog,
   ApprovalRule,
+  ProjectBuild,
+  ProjectBuildSettings,
+  UpdateProjectBuildSettings,
 } from "../../../shared/types";
 import {
   ApiError,
@@ -2527,6 +2530,52 @@ export const projectApi = {
       { method: "PUT", body: jsonBody(data) },
     );
     return handleApiResponse<TeamProtocolConfig>(r);
+  },
+  getBuildSettings: async (
+    projectId: string,
+  ): Promise<ProjectBuildSettings | null> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/build-settings`,
+      { cache: "no-store" },
+    );
+    return handleApiResponse<ProjectBuildSettings | null>(r);
+  },
+  updateBuildSettings: async (
+    projectId: string,
+    data: UpdateProjectBuildSettings,
+  ): Promise<ProjectBuildSettings> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/build-settings`,
+      { method: "PUT", body: jsonBody(data) },
+    );
+    return handleApiResponse<ProjectBuildSettings>(r);
+  },
+  listBuilds: async (projectId: string): Promise<ProjectBuild[]> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/builds`,
+      { cache: "no-store" },
+    );
+    return handleApiResponse<ProjectBuild[]>(r);
+  },
+  startBuild: async (
+    projectId: string,
+    sessionId: string | null,
+  ): Promise<ProjectBuild> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/builds`,
+      {
+        method: "POST",
+        body: jsonBody(sessionId ? { session_id: sessionId } : {}),
+      },
+    );
+    return handleApiResponse<ProjectBuild>(r);
+  },
+  cancelBuild: async (projectId: string, buildId: string): Promise<boolean> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/builds/${encodeURIComponent(buildId)}/cancel`,
+      { method: "POST" },
+    );
+    return handleApiResponse<boolean>(r);
   },
   createSession: async (
     projectId: string,

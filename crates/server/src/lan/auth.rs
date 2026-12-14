@@ -163,6 +163,11 @@ fn blocked(path: &str) -> bool {
         // Remembered approvals (and the commands they hold) are managed on the Mac.
         || path == "/api/approval-rules"
         || path.starts_with("/api/approval-rules/")
+        // Packaging runs a command on the Mac; it is started and set up there.
+        || (path.starts_with("/api/projects/")
+            && (path.ends_with("/build-settings")
+                || path.ends_with("/builds")
+                || path.contains("/builds/")))
         // Terminal conversations on the Mac list other projects' requests.
         || (path.starts_with("/api/chat/sessions/")
             && (path.ends_with("/cli-sessions") || path.ends_with("/resume-cli-session")))

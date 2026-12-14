@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { ActivityLogSheet } from './ActivityLogSheet';
+import { ProjectBuildSheet } from './ProjectBuildSheet';
 import { QuotaOverviewSheet } from './QuotaOverviewSheet';
 import { RecallQuickSheet } from './RecallQuickSheet';
 import { SchedulesSheet } from './SchedulesSheet';
 
-export type AppPanel = 'schedules' | 'activity' | 'brain' | 'recall' | 'quota';
+export type AppPanel = 'schedules' | 'activity' | 'brain' | 'recall' | 'quota' | 'build';
 
 const EVENT = 'onebrain:open-panel';
 
@@ -44,6 +45,7 @@ export function AppPanels() {
   if (panel === 'schedules') return <SchedulesSheet sessionId={activeSessionId} onClose={close} />;
   if (panel === 'activity') return <ActivityLogSheet sessionId={activeSessionId} onClose={close} />;
   if (panel === 'quota') return <QuotaOverviewSheet sessionId={activeSessionId} onClose={close} />;
+  if (panel === 'build') return <ProjectBuildSheet sessionId={activeSessionId} onClose={close} />;
   return (
     <RecallQuickSheet
       sessionId={activeSessionId}

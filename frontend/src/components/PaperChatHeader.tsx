@@ -1,4 +1,4 @@
-import { Activity, Brain, CalendarClock, ClipboardList, Database, Eraser, History, ListRestart, PanelRight, Users } from 'lucide-react';
+import { Activity, Brain, CalendarClock, ClipboardList, Database, Eraser, History, ListRestart, Package, PanelRight, Users } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { openGroupMemberPicker } from '@/lib/teamNavigation';
@@ -61,6 +61,7 @@ export function PaperChatHeader({ filesOpen, filesAvailable, onToggleFiles, scre
       {tool(zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules', () => openAppPanel('schedules'), <CalendarClock size={20} />)}
       {tool(zh ? (locale === 'zh-TW' ? '活動記錄' : '活动记录') : 'Activity log', () => openAppPanel('activity'), <History size={20} />)}
       {onToggleOverview && tool(t('overview.title'), onToggleOverview, <ClipboardList size={20} />)}
+      {tool(t('build.panel.title'), () => openAppPanel('build'), <Package size={20} />)}
       {tool(screenCleared ? t('chat.screenClear.restore') : t('chat.screenClear.action'), onToggleScreenClear, screenCleared ? <ListRestart size={20} /> : <Eraser size={20} />)}
       <span className="paper-chat-actions-divider" aria-hidden="true" />
       {tool(zh ? (locale === 'zh-TW' ? '新增成員' : '添加成员') : 'Add members', openGroupMemberPicker, <Users size={20} />)}

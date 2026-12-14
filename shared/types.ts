@@ -1407,6 +1407,30 @@ export type CustomProviderProbeResponse = { status: CustomProviderProbeStatus, v
 
 export type TeamProtocolConfig = { content: string, enabled: boolean, };
 
+export type ProjectBuildSettings = { project_id: string, command: string,
+/**
+ * Paths relative to the workspace where the build leaves its products.
+ */
+artifact_paths: string[], updated_at: string, };
+
+export type UpdateProjectBuildSettings = { command: string, artifact_paths: Array<string>, };
+
+export enum ProjectBuildStatus { running = "running", succeeded = "succeeded", failed = "failed", cancelled = "cancelled", interrupted = "interrupted" }
+
+export type ProjectBuildArtifact = { path: string, size_bytes: number, };
+
+export type ProjectBuild = { id: string, project_id: string, session_id: string | null, command: string, workspace_path: string, commit_sha: string | null,
+/**
+ * The workspace had uncommitted changes when the build started.
+ */
+dirty: boolean, status: ProjectBuildStatus, exit_code: number | null, log_tail: string, artifacts: ProjectBuildArtifact[], started_at: string, finished_at: string | null, };
+
+export type StartProjectBuildRequest = {
+/**
+ * The chat the build is started from; it gets the result.
+ */
+session_id?: string, };
+
 export type TeamPresetMemberSummary = { id: string, name: string, description: string, runner_type: string | null, recommended_model: string | null, is_builtin: boolean, enabled: boolean, };
 
 export type TeamPresetSummary = { id: string, name: string, description: string, lead_member_id: string | null, team_protocol: string, is_builtin: boolean, enabled: boolean, tier: ChatTeamTemplateTier, member_count: number, members: Array<TeamPresetMemberSummary>, };

@@ -32,6 +32,7 @@ pub mod model_price_cache;
 pub mod model_pricing;
 pub mod onboarding_state;
 pub mod project;
+pub mod project_build;
 pub mod project_delivery_event;
 pub mod project_delivery_record;
 pub mod project_member;

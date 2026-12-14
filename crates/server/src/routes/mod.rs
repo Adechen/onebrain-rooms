@@ -20,6 +20,7 @@ pub mod images;
 pub mod inbox;
 pub mod onboarding;
 pub mod output_validation;
+pub mod project_builds;
 pub mod project_github;
 pub mod project_source_control;
 pub mod projects;
@@ -70,6 +71,7 @@ pub(crate) fn application(deployment: DeploymentImpl) -> Router {
         .merge(agents::router())
         .merge(approvals::router())
         .merge(projects::router())
+        .merge(project_builds::router())
         .merge(github::router())
         .merge(project_github::router())
         .merge(project_source_control::router())
