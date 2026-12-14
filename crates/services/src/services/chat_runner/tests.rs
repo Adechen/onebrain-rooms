@@ -1197,6 +1197,63 @@ async fn an_unmentioned_message_quoting_an_agent_replies_to_that_agent() {
 }
 
 #[tokio::test]
+async fn a_quote_from_another_chat_does_not_pick_the_member() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let other_session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, other_session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    // An old message from the reviewer in another chat, recorded only by
+    // its agent id, which this chat's reviewer shares.
+    let quoted_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO chat_messages (
+               id, session_id, sender_type, sender_id, content, mentions, meta, created_at
+           ) VALUES (?1, ?2, 'agent', ?3, 'update', '[]', '{}', ?4)"#,
+    )
+    .bind(quoted_id)
+    .bind(other_session_id)
+    .bind(reviewer_agent.id)
+    .bind(start)
+    .execute(&db.pool)
+    .await
+    .expect("insert other chat message");
+    // The builder spoke last here.
+    sqlx::query(
+        r#"INSERT INTO chat_messages (
+               id, session_id, sender_type, sender_id, sender_session_agent_id,
+               content, mentions, meta, created_at
+           ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(session_id)
+    .bind(builder_agent.id)
+    .bind(builder.id)
+    .bind(start + chrono::Duration::minutes(1))
+    .execute(&db.pool)
+    .await
+    .expect("insert builder message");
+
+    let quoting = test_message(
+        "please package it",
+        json!({ "reference": { "message_id": quoted_id.to_string() } }),
+    );
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &quoting)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
+}
+
+#[tokio::test]
 async fn missing_mentioned_member_emits_correlated_error_and_marks_mention_failed() {
     let db = setup_chat_runner_db().await;
     let runner = ChatRunner::new(db.clone());

@@ -1611,23 +1611,23 @@ impl ChatRunner {
     }
 
     /// The live member who wrote the message this one quotes
-    /// (`meta.reference.message_id`), if it is an agent's message.
+    /// (`meta.reference.message_id`), if it is an agent's message from the
+    /// same chat.
     async fn quoted_agent_member(
         &self,
+        session_id: Uuid,
         meta: &serde_json::Value,
         session_agents: &[ChatSessionAgent],
     ) -> Result<Option<ResolvedSessionMember>, ChatRunnerError> {
-        let Some(reference_id) = meta
-            .get("reference")
-            .and_then(|reference| reference.get("message_id"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(|id| Uuid::parse_str(id).ok())
-        else {
+        let Some(reference_id) = chat::extract_reference_message_id(meta) else {
             return Ok(None);
         };
         let Some(quoted) = ChatMessage::find_by_id(&self.db.pool, reference_id).await? else {
             return Ok(None);
         };
+        if quoted.session_id != session_id {
+            return Ok(None);
+        }
         Ok(quoted_agent_member_in(&quoted, session_agents).map(Self::resolved_session_member))
     }
 
@@ -1657,7 +1657,7 @@ impl ChatRunner {
             // Quoting an agent's message replies to that agent: forwarding
             // to someone else is a separate action.
             if let Some(member) = self
-                .quoted_agent_member(&message.meta, &session_agents)
+                .quoted_agent_member(session.id, &message.meta, &session_agents)
                 .await?
             {
                 return Ok(Some(member));

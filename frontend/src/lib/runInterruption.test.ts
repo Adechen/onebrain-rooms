@@ -1,5 +1,7 @@
 // Run with: pnpm exec tsx src/lib/runInterruption.test.ts
 import assert from 'node:assert/strict';
+import { mapAgentToMember } from './mappers';
+import type { BackendChatAgent, BackendChatSessionAgent } from '../types';
 import {
   interruptionFromMeta,
   latestMessageIdBySessionAgent,
@@ -41,8 +43,8 @@ assert.equal(latest.get('sa-claude'), '3');
 const context = {
   latestIds: latest,
   members: [
-    { id: 'sa-codex', name: '@codex', status: 'i' },
-    { id: 'sa-claude', name: '@claude-renamed', status: 'i' },
+    { id: 'sa-codex', name: '@codex', status: 'on' },
+    { id: 'sa-claude', name: '@claude-renamed', status: 'on' },
   ],
   queueStatuses: {} as Record<string, string | undefined>,
   pending: new Set<string>(),
@@ -74,6 +76,24 @@ assert.equal(
   resumeTargetFor(interrupted, { ...context, queueStatuses: { 'sa-codex': 'empty' } }),
   '@codex',
 );
+// Only an idle member, as mapped from its session state, can continue.
+const memberIn = (state: string) =>
+  mapAgentToMember({ id: 'agent-codex', name: 'codex' } as BackendChatAgent, {
+    sessionAgent: { id: 'sa-codex', state } as BackendChatSessionAgent,
+  });
+for (const [state, expected] of [
+  ['idle', '@codex'],
+  ['running', null],
+  ['stopping', null],
+  ['waitingapproval', null],
+  ['dead', null],
+] as const) {
+  assert.equal(
+    resumeTargetFor(interrupted, { ...context, members: [memberIn(state)] }),
+    expected,
+    state,
+  );
+}
 // The member left the chat, or the message has no member.
 assert.equal(resumeTargetFor(interrupted, { ...context, members: [] }), null);
 assert.equal(resumeTargetFor({ id: '4', interruption: 'timeout' }, context), null);

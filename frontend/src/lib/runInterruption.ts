@@ -90,7 +90,9 @@ export const resumeTargetFor = (
   if (context.latestIds.get(sessionAgentId) !== message.id) return null;
   if (context.pending.has(sessionAgentId)) return null;
   const member = context.members.find((candidate) => candidate.id === sessionAgentId);
-  if (!member || member.status === 'run') return null;
+  // Only a member known to be idle: running, stopping, waiting for approval
+  // and dead members all refuse a new turn or are busy with one.
+  if (!member || member.status !== 'on') return null;
   const queueStatus = context.queueStatuses[sessionAgentId];
   if (queueStatus && BUSY_QUEUE_STATUSES.has(queueStatus)) return null;
   return member.name;
