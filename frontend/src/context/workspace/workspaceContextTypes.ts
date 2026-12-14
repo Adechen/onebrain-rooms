@@ -40,6 +40,8 @@ export interface SendMessageOptions {
   placeholderMember?: Pick<Member, 'avatar' | 'name' | 'modelName'> | null;
   /** Each member answers without seeing the others' replies to this message. */
   independent?: boolean;
+  /** The held agent reply this message passes on by hand. */
+  handoffReleaseOf?: string;
   /**
    * Called once the send settles: true when the message reached the backend
    * (or the local mock), false when it was not sent. A send waiting for a

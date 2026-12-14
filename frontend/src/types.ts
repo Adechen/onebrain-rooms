@@ -124,6 +124,8 @@ export interface Message {
   protocolRawOutput?: string;
   /** Why this agent run ended without finishing (timeout, quota, stopped, ...). */
   interruption?: import('@/lib/runInterruption').InterruptionReason;
+  /** On a user message: the held agent reply it passed on by hand. */
+  handoffReleaseOf?: string;
   /** Set when the backend posted an agent-to-agent handoff without waking the target. */
   handoffHeld?: {
     reason: string;

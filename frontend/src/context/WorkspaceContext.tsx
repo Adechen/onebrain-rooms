@@ -2050,6 +2050,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     if (options.independent) {
       meta.independent = true;
     }
+    if (options.handoffReleaseOf) {
+      meta.handoff_release_of = options.handoffReleaseOf;
+    }
     if (options.quotedMessage) {
       meta.reference = { message_id: options.quotedMessage.id };
     }

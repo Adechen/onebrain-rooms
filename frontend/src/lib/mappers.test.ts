@@ -19,6 +19,7 @@ import {
   mapProvider,
   mapSession,
   mapSessionAgentsToMembers,
+  handoffReleaseOfFromMeta,
   monogramFromName,
   renderKeyMask,
 } from './mappers';
@@ -413,6 +414,11 @@ eq(
 );
 
 // ---- Result ----------------------------------------------------------------
+// A manual handoff release is remembered on the user message.
+eq('handoff release id', handoffReleaseOfFromMeta({ handoff_release_of: 'm-1' }), 'm-1');
+eq('blank handoff release id', handoffReleaseOfFromMeta({ handoff_release_of: ' ' }), undefined);
+eq('no handoff release', handoffReleaseOfFromMeta({ reference: { message_id: 'm-1' } }), undefined);
+
 if (failures > 0) {
   // eslint-disable-next-line no-console
   console.error(`\n${failures} assertion(s) failed.`);
