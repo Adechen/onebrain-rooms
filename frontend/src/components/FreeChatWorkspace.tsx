@@ -21,6 +21,7 @@ import {
   useChatClearedAt,
 } from "@/context/workspace/chatScreenClear";
 import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
+import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
@@ -423,6 +424,11 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     [displayedMessages, renderStartIndex],
   );
   const earlierMessageCount = renderStartIndex;
+  // Only a member's latest message offers to continue an interrupted run.
+  const latestAgentMessageIds = useMemo(
+    () => latestMessageIdBySessionAgent(messages),
+    [messages],
+  );
   // Older messages the backend has that are not loaded yet (a long chat
   // loads its latest page first) and that would be shown.
   const canLoadEarlierMessages = canLoadEarlier({
@@ -1920,16 +1926,87 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const [independentRound, setIndependentRound] = useState(false);
   useEffect(() => setIndependentRound(false), [activeSessionId]);
 
+  // A new message starts a new round: leave "only this round" so it and its
+  // replies show, and follow them at the bottom.
+  const prepareViewForNewMessage = useCallback(() => {
+    chatAutoFollowRef.current = true;
+    roundReturnRef.current = null;
+    setFocusedRoundId(null);
+  }, []);
+
+  // Members a "Continue" was just sent to. It stays until a newer message
+  // from them arrives (the button then belongs to that one), and is dropped
+  // at once if the send fails so it can be retried. Cleared per chat.
+  // Keyed by session agent, holding the interrupted message the continue
+  // was for, so a newer interruption of the same member is not held back.
+  const [resumePendingMap, setResumePendingMap] = useState<ReadonlyMap<string, string>>(
+    new Map(),
+  );
+  const resumePendingRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    resumePendingRef.current = new Map();
+    setResumePendingMap(new Map());
+  }, [activeSessionId]);
+  const resumePending = useMemo(
+    () =>
+      new Set(
+        [...resumePendingMap]
+          .filter(([sessionAgentId, messageId]) => latestAgentMessageIds.get(sessionAgentId) === messageId)
+          .map(([sessionAgentId]) => sessionAgentId),
+      ),
+    [latestAgentMessageIds, resumePendingMap],
+  );
+  const queueStatusBySessionAgentId = useMemo(() => {
+    const statuses: Record<string, string | undefined> = {};
+    for (const queue of Object.values(memberQueuesBySessionAgentId)) {
+      if (queue.session_id === activeSessionId) {
+        statuses[queue.session_agent_id] = String(queue.status);
+      }
+    }
+    return statuses;
+  }, [activeSessionId, memberQueuesBySessionAgentId]);
+  const handleResumeInterrupted = useCallback(
+    (message: Message, handle: string) => {
+      const sessionAgentId = message.sessionAgentId;
+      if (!sessionAgentId || !message.interruption) return;
+      // Synchronous guard: a second click before the state updates is ignored.
+      if (resumePendingRef.current.get(sessionAgentId) === message.id) return;
+      resumePendingRef.current.set(sessionAgentId, message.id);
+      setResumePendingMap(new Map(resumePendingRef.current));
+      // The map is replaced when the chat changes, so an answer to a click
+      // from before leaving and coming back cannot release a newer one.
+      const pendingAtClick = resumePendingRef.current;
+      prepareViewForNewMessage();
+      const reason = t(`chat.interruption.${message.interruption}`);
+      sendMessage(
+        t("chat.interruption.resumePrompt", { agent: handle, reason }),
+        {
+          // Quote the interrupted reply so its context survives other talk.
+          quotedMessage: {
+            id: message.id,
+            sender: handle,
+            content: message.text,
+            summary: summarizeMessage(message.text),
+          },
+          onSettled: (sent) => {
+            if (sent) return;
+            if (pendingAtClick !== resumePendingRef.current) return;
+            if (pendingAtClick.get(sessionAgentId) !== message.id) return;
+            resumePendingRef.current.delete(sessionAgentId);
+            setResumePendingMap(new Map(resumePendingRef.current));
+          },
+        },
+      );
+    },
+    [prepareViewForNewMessage, sendMessage, t],
+  );
+
   const handleComposerSubmit = useCallback(
     async (
       payload: ChatComposerSubmit,
     ): Promise<ChatComposerSubmitResult> => {
       if (payload.sessionId !== activeSessionId) return "rejected";
-      chatAutoFollowRef.current = true;
-      // A new message starts a new round: leave "only this round" so it
-      // and its replies show, and follow them at the bottom.
-      roundReturnRef.current = null;
-      setFocusedRoundId(null);
+      prepareViewForNewMessage();
 
       if (payload.files.length === 0) {
         if (payload.quotedMessageId !== quotedMessage?.id) return "rejected";
@@ -2642,6 +2719,45 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                       messageFontSize={chatMessageFontSize}
                       onOpenArtifact={handleOpenArtifact}
                     />
+                  )}
+
+                  {msg.interruption && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-muted)]">
+                      <span>
+                        {t("chat.interruption.label", {
+                          reason: t(`chat.interruption.${msg.interruption}`),
+                        })}
+                      </span>
+                      {(() => {
+                        const handle = resumeTargetFor(msg, {
+                          latestIds: latestAgentMessageIds,
+                          members,
+                          queueStatuses: queueStatusBySessionAgentId,
+                          pending: resumePending,
+                        });
+                        return handle ? (
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-2 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-2)]"
+                            onClick={() => handleResumeInterrupted(msg, handle)}
+                          >
+                            {t("chat.interruption.resume")}
+                          </button>
+                        ) : null;
+                      })()}
+                    </div>
+                  )}
+
+                  {msg.protocolRawOutput && (
+                    // The reply could not be processed; its text stays readable.
+                    <details className="mt-2 rounded border border-[var(--hairline)] px-2 py-1 text-[12px]">
+                      <summary className="cursor-pointer text-[var(--ink-muted)]">
+                        {t("chat.protocolRawOutput")}
+                      </summary>
+                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--ink)]">
+                        {msg.protocolRawOutput}
+                      </pre>
+                    </details>
                   )}
 
                   {msg.attachments && msg.attachments.length > 0 && (

@@ -1142,6 +1142,118 @@ async fn an_unmentioned_follow_up_goes_to_the_member_who_spoke_last_in_a_long_ch
 }
 
 #[tokio::test]
+async fn an_unmentioned_message_quoting_an_agent_replies_to_that_agent() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    let reviewer = insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    // The reviewer wrote the quoted message; the builder spoke last.
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let quoted_id = Uuid::new_v4();
+    for (id, agent, member, minute) in [
+        (quoted_id, &reviewer_agent, &reviewer, 0),
+        (Uuid::new_v4(), &builder_agent, &builder, 1),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO chat_messages (
+                   id, session_id, sender_type, sender_id, sender_session_agent_id,
+                   content, mentions, meta, created_at
+               ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+        )
+        .bind(id)
+        .bind(session_id)
+        .bind(agent.id)
+        .bind(member.id)
+        .bind(start + chrono::Duration::minutes(minute))
+        .execute(&db.pool)
+        .await
+        .expect("insert earlier message");
+    }
+
+    let quoting = test_message(
+        "please package it",
+        json!({ "reference": { "message_id": quoted_id.to_string() } }),
+    );
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &quoting)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, reviewer.id);
+
+    // Without the quote, the follow-up still goes to the last speaker.
+    let plain = test_message("please package it", json!({}));
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &plain)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
+}
+
+#[tokio::test]
+async fn a_quote_from_another_chat_does_not_pick_the_member() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let other_session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, other_session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    // An old message from the reviewer in another chat, recorded only by
+    // its agent id, which this chat's reviewer shares.
+    let quoted_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO chat_messages (
+               id, session_id, sender_type, sender_id, content, mentions, meta, created_at
+           ) VALUES (?1, ?2, 'agent', ?3, 'update', '[]', '{}', ?4)"#,
+    )
+    .bind(quoted_id)
+    .bind(other_session_id)
+    .bind(reviewer_agent.id)
+    .bind(start)
+    .execute(&db.pool)
+    .await
+    .expect("insert other chat message");
+    // The builder spoke last here.
+    sqlx::query(
+        r#"INSERT INTO chat_messages (
+               id, session_id, sender_type, sender_id, sender_session_agent_id,
+               content, mentions, meta, created_at
+           ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(session_id)
+    .bind(builder_agent.id)
+    .bind(builder.id)
+    .bind(start + chrono::Duration::minutes(1))
+    .execute(&db.pool)
+    .await
+    .expect("insert builder message");
+
+    let quoting = test_message(
+        "please package it",
+        json!({ "reference": { "message_id": quoted_id.to_string() } }),
+    );
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &quoting)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
+}
+
+#[tokio::test]
 async fn missing_mentioned_member_emits_correlated_error_and_marks_mention_failed() {
     let db = setup_chat_runner_db().await;
     let runner = ChatRunner::new(db.clone());
@@ -2890,10 +3002,81 @@ fn parse_agent_protocol_messages_rejects_missing_send_target() {
 }
 
 #[test]
-fn parse_agent_protocol_messages_rejects_invalid_send_intent() {
-    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"}]"#;
-    let err = ChatRunner::parse_agent_protocol_messages(content).expect_err("error");
-    assert_eq!(err.code, ChatProtocolNoticeCode::InvalidSendIntent);
+fn parse_agent_protocol_messages_replaces_an_unknown_send_intent() {
+    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"},{"type":"send","to":"you","intent":"review_request","content":"done"}]"#;
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("parsed");
+    assert_eq!(messages.len(), 2);
+    // To a member it becomes `request`, which still routes the handoff.
+    assert_eq!(messages[0].to.as_deref(), Some("backend"));
+    assert_eq!(messages[0].intent.as_deref(), Some("request"));
+    assert_eq!(messages[0].content, "hello");
+    assert_eq!(
+        crate::services::chat::parse_agent_send_mentions(&json!({
+            "protocol": { "type": "send", "to": "backend", "intent": messages[0].intent }
+        })),
+        vec!["backend".to_string()]
+    );
+    // To the user it is dropped.
+    assert_eq!(messages[1].intent, None);
+}
+
+#[test]
+fn protocol_retry_input_quotes_the_original_and_keeps_its_mode() {
+    let original = ChatMessage {
+        client_op_key: None,
+        id: Uuid::new_v4(),
+        session_id: Uuid::new_v4(),
+        sender_type: ChatSenderType::User,
+        sender_id: None,
+        sender_session_agent_id: None,
+        content: "@lead plan the release".to_string(),
+        mentions: sqlx::types::Json(vec!["lead".to_string()]),
+        meta: sqlx::types::Json(json!({ "chat_input_mode": "workflow" })),
+        created_at: chrono::Utc::now(),
+    };
+    let run_id = Uuid::new_v4();
+    // A second retry is built from the original, not from the first retry's prompt.
+    let (content, meta) = ChatRunner::protocol_retry_input(
+        Some(&original),
+        "Your previous response did not follow the message protocol. (first retry)",
+        "Protocol error: send target 'x' is not available in this chat; available targets: you.",
+        2,
+        run_id,
+        "InvalidSendTarget",
+        0,
+        "lead",
+    );
+    assert!(content.contains("<BEGIN_INPUT_MESSAGE>\n@lead plan the release\n<END_INPUT_MESSAGE>"));
+    assert!(!content.contains("(first retry)"));
+    assert!(content.contains("available targets: you"));
+    assert!(content.contains("do not repeat actions that already succeeded"));
+    assert_eq!(meta["chat_input_mode"], json!("workflow"));
+    assert_eq!(meta["protocol_retry"]["attempt"], json!(2));
+
+    let (fallback, meta) =
+        ChatRunner::protocol_retry_input(None, "plain input", "bad", 1, run_id, "InvalidJson", 0, "lead");
+    assert!(fallback.contains("plain input"));
+    assert!(meta.get("chat_input_mode").is_none());
+}
+
+#[test]
+fn an_unavailable_target_is_named_once_with_the_available_ones() {
+    let failure = crate::services::output_validation::validate_chat_protocol_context(
+        &ChatRunner::parse_agent_protocol_messages(
+            r#"[{"type":"send","to":"ghost","intent":"request","content":"hi"}]"#,
+        )
+        .expect("parsed"),
+        &["codex".to_string(), "you".to_string()],
+        false,
+    )
+    .expect_err("ghost is not in this chat");
+    let error =
+        crate::services::output_validation::chat_validation_failure_as_protocol_error(failure);
+    assert_eq!(error.code, ChatProtocolNoticeCode::InvalidSendTarget);
+    assert_eq!(error.target.as_deref(), Some("ghost"));
+    let reason = ChatRunner::protocol_notice_reason(&error);
+    assert_eq!(reason.matches("ghost").count(), 1, "{reason}");
+    assert!(reason.contains("available targets: codex, you"), "{reason}");
 }
 
 #[test]
@@ -3723,7 +3906,7 @@ fn parse_agent_protocol_messages_repairs_unescaped_quotes_from_run_0005() {
 }
 
 #[test]
-fn should_handle_protocol_error_as_raw_output_only_for_json_shape_errors() {
+fn should_handle_protocol_error_as_raw_output_for_shape_and_target_errors() {
     let invalid_json = AgentProtocolError {
         code: ChatProtocolNoticeCode::InvalidJson,
         target: None,
@@ -3754,9 +3937,18 @@ fn should_handle_protocol_error_as_raw_output_only_for_json_shape_errors() {
     assert!(!ChatRunner::should_handle_protocol_error_as_raw_output(
         &empty_message
     ));
-    assert!(!ChatRunner::should_handle_protocol_error_as_raw_output(
+    assert!(ChatRunner::should_handle_protocol_error_as_raw_output(
         &missing_target
     ));
+    let invalid_target = AgentProtocolError {
+        code: ChatProtocolNoticeCode::InvalidSendTarget,
+        target: Some("code x".to_string()),
+        detail: None,
+    };
+    assert!(ChatRunner::should_handle_protocol_error_as_raw_output(
+        &invalid_target
+    ));
+    assert!(ChatRunner::protocol_notice_reason(&invalid_target).contains("'code x'"));
 }
 
 #[tokio::test]
@@ -3805,6 +3997,50 @@ async fn process_agent_protocol_output_requests_retry_for_first_json_shape_failu
         .await
         .expect("list messages");
     assert!(messages.is_empty());
+}
+
+#[tokio::test]
+async fn process_agent_protocol_output_retries_an_invalid_target_and_names_it() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+
+    let result = runner
+        .process_agent_protocol_output(
+            session_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "coder",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            None,
+            0,
+            ResolvedPromptLanguage {
+                setting: "english",
+                code: "en",
+                instruction: "You MUST respond in English.",
+            },
+            r#"[{"type":"send","to":"the reviewer","content":"please check"}]"#,
+            None,
+            None,
+            RunCompletionStatus::Succeeded,
+            false,
+            None,
+            None,
+            0,
+            None,
+        )
+        .await
+        .expect("process protocol output");
+
+    match result {
+        super::ProtocolProcessResult::RetryableParseFailure { code, detail } => {
+            assert_eq!(code, ChatProtocolNoticeCode::InvalidSendTarget);
+            assert!(detail.expect("detail").contains("'the reviewer'"));
+        }
+        other => panic!("expected retryable parse failure, got {other:?}"),
+    }
 }
 
 #[tokio::test]

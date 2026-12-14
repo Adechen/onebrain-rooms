@@ -1971,10 +1971,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     text: string,
     options: SendMessageOptions = {},
   ) => {
-    if (!text.trim()) return;
+    if (!text.trim() || !sessionId) {
+      options.onSettled?.(false);
+      return;
+    }
 
     const sid = sessionId;
-    if (!sid) return;
     const effectiveChatInputMode =
       options.chatInputMode ??
       chatInputModeBySessionId[sid] ??
@@ -2024,6 +2026,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     // Mock-only session (e.g., backend offline): use the local cascade.
     if (!shouldPersistToBackend) {
       dispatchMockReply(text, sid);
+      options.onSettled?.(true);
       return;
     }
 
@@ -2073,6 +2076,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         const incomingMessage = mapBackendChatMessage(response.message);
         upsertStreamedMessage(sid, incomingMessage);
         applyChatRuntimeSnapshot(response.runtime);
+        options.onSettled?.(true);
       })
       .catch((err) => {
         if (err instanceof NeedsAckError) {
@@ -2080,9 +2084,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
             const response = await persistMessage(true);
             upsertStreamedMessage(sid, mapBackendChatMessage(response.message));
             applyChatRuntimeSnapshot(response.runtime);
+            options.onSettled?.(true);
           });
           return;
         }
+        options.onSettled?.(false);
         setAllMessages((prev) => {
           const current = filterMessagesForSession(sid, prev[sid] ?? []);
           const hasUserMessage = current.some(

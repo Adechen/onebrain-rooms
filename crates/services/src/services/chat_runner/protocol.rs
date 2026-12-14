@@ -148,10 +148,16 @@ impl ChatRunner {
             ChatProtocolNoticeCode::MissingSendTarget => {
                 "Protocol error: send messages must include a 'to' field.".to_string()
             }
-            ChatProtocolNoticeCode::InvalidSendTarget => format!(
-                "Protocol error: invalid send target '{}'.",
-                error.target.as_deref().unwrap_or_default()
-            ),
+            ChatProtocolNoticeCode::InvalidSendTarget => match error.detail.as_deref() {
+                // Not a member of this chat: the detail names the available targets.
+                Some(detail) => format!("Protocol error: {detail}."),
+                // Not a valid name at all.
+                None => format!(
+                    "Protocol error: invalid send target '{}'. Use a group member name or \
+                     \"you\", written with letters, digits, '_' or '-' only.",
+                    error.target.as_deref().unwrap_or_default()
+                ),
+            },
             ChatProtocolNoticeCode::InvalidSendIntent => match error.detail.as_deref() {
                 Some(detail) => format!(
                     "Protocol error: invalid send intent '{}'. {}",
@@ -166,10 +172,58 @@ impl ChatRunner {
         }
     }
 
+    /// The prompt and meta for a protocol retry. Every retry quotes the
+    /// original input (`original`, read back from the database) and keeps its
+    /// `chat_input_mode`, so a second retry neither nests the first retry's
+    /// prompt nor loses the workflow schema. `fallback_content` is used only
+    /// when the original could not be read.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn protocol_retry_input(
+        original: Option<&ChatMessage>,
+        fallback_content: &str,
+        error_desc: &str,
+        attempt: u32,
+        previous_run_id: Uuid,
+        error_code: &str,
+        chain_depth: u32,
+        agent_name: &str,
+    ) -> (String, serde_json::Value) {
+        let input_content = original
+            .map(|message| message.content.as_str())
+            .unwrap_or(fallback_content);
+        let content = format!(
+            "Your previous response did not follow the message protocol.\n\
+             Error: {error_desc}\n\n\
+             Respond to the same input message below with ONLY a JSON array matching the protocol format. \
+             Fix only the format of your reply: do not repeat actions that already succeeded, \
+             such as file edits, commits or pushes.\n\n\
+             Previous input message:\n\
+             <BEGIN_INPUT_MESSAGE>\n\
+             {input_content}\n\
+             <END_INPUT_MESSAGE>"
+        );
+        let mut meta = serde_json::json!({
+            "protocol_retry": {
+                "attempt": attempt,
+                "previous_run_id": previous_run_id,
+                "error_code": error_code,
+            },
+            "chain_depth": chain_depth,
+            "mentions": [agent_name],
+        });
+        if let Some(mode) = original.and_then(|message| message.meta.0.get("chat_input_mode")) {
+            meta["chat_input_mode"] = mode.clone();
+        }
+        (content, meta)
+    }
+
     pub(super) fn should_handle_protocol_error_as_raw_output(error: &AgentProtocolError) -> bool {
         matches!(
             error.code,
-            ChatProtocolNoticeCode::InvalidJson | ChatProtocolNoticeCode::NotJsonArray
+            ChatProtocolNoticeCode::InvalidJson
+                | ChatProtocolNoticeCode::NotJsonArray
+                | ChatProtocolNoticeCode::MissingSendTarget
+                | ChatProtocolNoticeCode::InvalidSendTarget
         )
     }
 
@@ -897,9 +951,11 @@ impl ChatRunner {
                             max_retries = MAX_PROTOCOL_PARSE_RETRIES,
                             "retryable protocol parse failure; signaling retry"
                         );
+                        // The retry prompt tells the agent exactly what was wrong.
+                        let detail = Some(Self::protocol_notice_reason(&err));
                         return Ok(ProtocolProcessResult::RetryableParseFailure {
                             code: err.code,
-                            detail: err.detail,
+                            detail,
                         });
                     }
 

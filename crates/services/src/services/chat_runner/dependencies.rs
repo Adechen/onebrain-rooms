@@ -39,10 +39,11 @@ const RUNS_MAX_TOTAL_BYTES_PER_WORKSPACE: u64 = 500 * 1024 * 1024;
 const RUNS_PRUNE_TARGET_BYTES_PER_WORKSPACE: u64 = 200 * 1024 * 1024;
 const _: () = assert!(RUNS_PRUNE_TARGET_BYTES_PER_WORKSPACE < RUNS_MAX_TOTAL_BYTES_PER_WORKSPACE);
 const OPENTEAMS_GITIGNORE_ENTRY: &str = ".openteams/";
-/// Maximum number of auto-retries when agent output fails JSON protocol parsing.
-/// Only `InvalidJson` and `NotJsonArray` errors trigger a retry; semantic errors
-/// (e.g. `EmptyMessage`, `MissingSendTarget`) are not retried.
-const MAX_PROTOCOL_PARSE_RETRIES: u32 = 1;
+/// Maximum number of auto-retries when agent output does not follow the message
+/// protocol. `InvalidJson`, `NotJsonArray`, `MissingSendTarget` and
+/// `InvalidSendTarget` trigger a retry whose prompt names the problem; once the
+/// retries are spent the raw output is kept as the agent's message.
+const MAX_PROTOCOL_PARSE_RETRIES: u32 = 2;
 pub(crate) const PROTOCOL_OUTPUT_SCHEMA_JSON_WORKFLOW_PLAN: &str = r#"{
   "type": "array",
   "items": {

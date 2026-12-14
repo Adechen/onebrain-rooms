@@ -2049,18 +2049,21 @@ impl ChatRunner {
                     };
                     let intent = match message.intent.as_deref() {
                         Some(raw_intent) if !raw_intent.trim().is_empty() => {
-                            let Some(intent) = Self::normalize_protocol_send_intent(raw_intent)
-                            else {
-                                return Err(AgentProtocolError {
-                                    code: ChatProtocolNoticeCode::InvalidSendIntent,
-                                    target: Some(raw_intent.trim().to_string()),
-                                    detail: Some(format!(
-                                        "Allowed values: {}.",
-                                        PROTOCOL_SEND_INTENT_VALUES.join(", ")
-                                    )),
-                                });
-                            };
-                            Some(intent)
+                            // An unknown intent does not throw away the reply. To a
+                            // member it becomes `request`, so the handoff still wakes
+                            // them; to the user it is dropped (the intent is optional).
+                            match Self::normalize_protocol_send_intent(raw_intent) {
+                                Some(intent) => Some(intent),
+                                None => {
+                                    tracing::warn!(
+                                        intent = raw_intent.trim(),
+                                        allowed = %PROTOCOL_SEND_INTENT_VALUES.join(", "),
+                                        "replacing an unknown send intent"
+                                    );
+                                    (!target.eq_ignore_ascii_case(RESERVED_USER_HANDLE))
+                                        .then(|| "request".to_string())
+                                }
+                            }
                         }
                         _ => None,
                     };

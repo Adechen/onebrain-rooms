@@ -1610,6 +1610,27 @@ impl ChatRunner {
         expanded
     }
 
+    /// The live member who wrote the message this one quotes
+    /// (`meta.reference.message_id`), if it is an agent's message from the
+    /// same chat.
+    async fn quoted_agent_member(
+        &self,
+        session_id: Uuid,
+        meta: &serde_json::Value,
+        session_agents: &[ChatSessionAgent],
+    ) -> Result<Option<ResolvedSessionMember>, ChatRunnerError> {
+        let Some(reference_id) = chat::extract_reference_message_id(meta) else {
+            return Ok(None);
+        };
+        let Some(quoted) = ChatMessage::find_by_id(&self.db.pool, reference_id).await? else {
+            return Ok(None);
+        };
+        if quoted.session_id != session_id {
+            return Ok(None);
+        }
+        Ok(quoted_agent_member_in(&quoted, session_agents).map(Self::resolved_session_member))
+    }
+
     async fn resolve_default_mention_for_unmentioned_user_message(
         &self,
         session: &ChatSession,
@@ -1633,6 +1654,14 @@ impl ChatRunner {
         let agents = ChatAgent::find_all(&self.db.pool).await?;
 
         if !is_workflow_mode {
+            // Quoting an agent's message replies to that agent: forwarding
+            // to someone else is a separate action.
+            if let Some(member) = self
+                .quoted_agent_member(session.id, &message.meta, &session_agents)
+                .await?
+            {
+                return Ok(Some(member));
+            }
             return self
                 .auto_route_chat_member(
                     session,
@@ -3425,4 +3454,27 @@ pub(super) fn member_state_accepts_queued_messages(state: &ChatSessionAgentState
             | ChatSessionAgentState::WaitingApproval
             | ChatSessionAgentState::Stopping
     )
+}
+
+/// The live member who wrote `quoted`, when it is an agent message: by its
+/// session agent, or by its agent when exactly one live member runs it.
+fn quoted_agent_member_in<'a>(
+    quoted: &ChatMessage,
+    session_agents: &'a [ChatSessionAgent],
+) -> Option<&'a ChatSessionAgent> {
+    if quoted.sender_type != ChatSenderType::Agent {
+        return None;
+    }
+    let live = || {
+        session_agents
+            .iter()
+            .filter(|member| member.state != ChatSessionAgentState::Dead)
+    };
+    if let Some(session_agent_id) = quoted.sender_session_agent_id {
+        return live().find(|member| member.id == session_agent_id);
+    }
+    let sender = quoted.sender_id?;
+    let mut matching = live().filter(|member| member.id == sender || member.agent_id == sender);
+    let member = matching.next()?;
+    matching.next().is_none().then_some(member)
 }

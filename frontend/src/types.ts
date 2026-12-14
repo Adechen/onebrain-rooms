@@ -120,6 +120,10 @@ export interface Message {
   sourceMessageId?: string;
   /** "Invalid reply, retrying" notice the runner posts before a protocol retry. */
   protocolRetryNotice?: boolean;
+  /** What an agent returned when its reply could not be processed. */
+  protocolRawOutput?: string;
+  /** Why this agent run ended without finishing (timeout, quota, stopped, ...). */
+  interruption?: import('@/lib/runInterruption').InterruptionReason;
   i18nKey?: string;
   i18nParams?: Record<string, string | number>;
   workflowCard?: WorkflowCardMessageReference;

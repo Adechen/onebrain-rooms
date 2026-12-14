@@ -40,6 +40,12 @@ export interface SendMessageOptions {
   placeholderMember?: Pick<Member, 'avatar' | 'name' | 'modelName'> | null;
   /** Each member answers without seeing the others' replies to this message. */
   independent?: boolean;
+  /**
+   * Called once the send settles: true when the message reached the backend
+   * (or the local mock), false when it was not sent. A send waiting for a
+   * dispatch acknowledgement settles when that is confirmed.
+   */
+  onSettled?: (sent: boolean) => void;
 }
 
 export type ToastTone = 'info' | 'success' | 'warning' | 'error';
