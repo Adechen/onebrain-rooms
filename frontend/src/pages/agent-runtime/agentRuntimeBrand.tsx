@@ -68,6 +68,7 @@ export const agentBrandMarks: Record<BaseCodingAgent, AgentBrandMark> = {
   },
   KIMI_CODE: { title: "Kimi", logoSrc: "/logos/kimi-logo.svg" },
   KIRO_CLI: { title: "Kiro CLI", logoSrc: "/logos/kiro-logo.svg" },
+  OMP: { title: "Oh My Pi", text: "OMP" },
   OPENCODE: {
     title: "OpenCode",
     logoSrc: "/logos/opencode.svg",

@@ -69,6 +69,7 @@ import geminiSchema from "../../../shared/schemas/gemini.json";
 import hermesSchema from "../../../shared/schemas/hermes.json";
 import kimiCodeSchema from "../../../shared/schemas/kimi_code.json";
 import kiroCliSchema from "../../../shared/schemas/kiro_cli.json";
+import ompSchema from "../../../shared/schemas/omp.json";
 import opencodeSchema from "../../../shared/schemas/opencode.json";
 import piSchema from "../../../shared/schemas/pi.json";
 import qoderCliSchema from "../../../shared/schemas/qoder_cli.json";
@@ -154,6 +155,7 @@ const agentBrandMarks: Record<BaseCodingAgent, AgentBrandMark> = {
   },
   KIMI_CODE: { title: "Kimi", logoSrc: "/logos/kimi-logo.svg" },
   KIRO_CLI: { title: "Kiro CLI", logoSrc: "/logos/kiro-logo.svg" },
+  OMP: { title: "Oh My Pi", text: "OMP" },
   OPENCODE: {
     title: "OpenCode",
     logoSrc: "/logos/opencode.svg",
@@ -207,6 +209,7 @@ const agentConfigSchemas: Record<BaseCodingAgent, AgentJsonSchema> = {
   HERMES: hermesSchema,
   KIMI_CODE: kimiCodeSchema,
   KIRO_CLI: kiroCliSchema,
+  OMP: ompSchema,
   OPENCODE: opencodeSchema,
   PI: piSchema,
   QODER_CLI: qoderCliSchema,
@@ -248,7 +251,8 @@ const isAcpRunner = (runner: BaseCodingAgent): boolean =>
   runner === "QODER_CLI" ||
   runner === "PI" ||
   runner === "KIRO_CLI" ||
-  runner === "ANTIGRAVITY";
+  runner === "ANTIGRAVITY" ||
+  runner === "OMP";
 
 const formatRunnerKey = (runner: BaseCodingAgent): string =>
   runner.toLowerCase().replaceAll("_", " ");

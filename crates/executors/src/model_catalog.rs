@@ -27,6 +27,10 @@ pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 pub const GEMINI_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
 /// Effort levels accepted by `agy --effort`.
 pub const ANTIGRAVITY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Thinking effort levels accepted by `omp --thinking`.
+pub const OMP_EFFORTS: &[&str] = &[
+    "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ModelChoice {
@@ -82,6 +86,7 @@ pub fn effort_is_supported(runner: &str, effort: &str) -> bool {
     match runner {
         "CLAUDE_CODE" => CLAUDE_EFFORTS.contains(&effort.as_str()),
         "ANTIGRAVITY" => ANTIGRAVITY_EFFORTS.contains(&effort.as_str()),
+        "OMP" => OMP_EFFORTS.contains(&effort.as_str()),
         "CODEX" => {
             serde_json::from_value::<CodexReasoningEffort>(Value::String(effort.clone())).is_ok()
         }
@@ -100,6 +105,7 @@ pub fn supported_efforts_for(runner: &str) -> &'static [&'static str] {
     match runner {
         "CLAUDE_CODE" => CLAUDE_EFFORTS,
         "ANTIGRAVITY" => ANTIGRAVITY_EFFORTS,
+        "OMP" => OMP_EFFORTS,
         "GEMINI" => GEMINI_EFFORTS,
         _ => &[],
     }

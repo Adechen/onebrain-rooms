@@ -554,6 +554,7 @@ fn generate_types_content() -> String {
         executors::executors::kiro::KiroCli::decl(),
         executors::executors::deepseek_harness::DeepseekHarness::decl(),
         executors::executors::antigravity::Antigravity::decl(),
+        executors::executors::omp::Omp::decl(),
         executors::executors::droid::Autonomy::decl(),
         executors::executors::droid::ReasoningEffortLevel::decl(),
         executors::executors::AppendPrompt::decl(),
@@ -693,6 +694,10 @@ fn generate_schemas() -> Result<HashMap<&'static str, String>, serde_json::Error
         (
             "antigravity",
             generate_json_schema::<executors::executors::antigravity::Antigravity>()?,
+        ),
+        (
+            "omp",
+            generate_json_schema::<executors::executors::omp::Omp>()?,
         ),
     ]);
     println!(

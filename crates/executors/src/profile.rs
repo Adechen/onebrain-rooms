@@ -624,6 +624,18 @@ mod tests {
     }
 
     #[test]
+    fn default_profiles_include_strongly_typed_omp() {
+        match ExecutorConfigs::from_defaults()
+            .get_coding_agent(&ExecutorProfileId::new(BaseCodingAgent::Omp))
+        {
+            Some(CodingAgent::Omp(crate::executors::omp::Omp { model, .. })) => {
+                assert_eq!(model, None);
+            }
+            other => panic!("expected Omp DEFAULT profile, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn default_profiles_include_supported_codex_models() {
         let profiles = ExecutorConfigs::from_defaults();
 
