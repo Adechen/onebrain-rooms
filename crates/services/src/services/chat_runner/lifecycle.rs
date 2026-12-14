@@ -1065,7 +1065,18 @@ impl ChatRunner {
             .and_then(serde_json::Value::as_str)
             != Some("workflow")
         {
-            // Chat mode: someone still answers, picked without a model call.
+            // Quoting an agent's message replies to that agent, as on the
+            // dispatch path; otherwise someone is picked without a model call.
+            if chat::extract_reference_message_id(meta).is_some() {
+                let session_agents =
+                    ChatSessionAgent::find_all_for_session(&self.db.pool, session.id).await?;
+                if let Some(member) = self
+                    .quoted_agent_member(session.id, meta, &session_agents)
+                    .await?
+                {
+                    return Ok(Some(member));
+                }
+            }
             return self.auto_route_chat_member(session, content, None).await;
         }
 

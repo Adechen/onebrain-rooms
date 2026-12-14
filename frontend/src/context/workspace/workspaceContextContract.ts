@@ -92,6 +92,10 @@ export interface WorkspaceContextProps {
     text: string,
     options?: SendMessageOptions,
   ) => void;
+  /** Send a message that failed again, with its original options. */
+  retryFailedMessage: (sessionId: string, messageId: string) => void;
+  /** Drop a message that failed to send. */
+  discardFailedMessage: (sessionId: string, messageId: string) => void;
   addMemberToOrganization: (name: string, model: string) => void;
   addProviderToKeychain: (name: string, key: string) => void;
   t: (key: string, replacements?: Record<string, string | number>) => string;

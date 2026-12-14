@@ -236,6 +236,13 @@ const referenceMessageIdFromMeta = (
   return typeof messageId === 'string' ? messageId : undefined;
 };
 
+export const handoffReleaseOfFromMeta = (
+  meta: JsonValue | undefined,
+): string | undefined => {
+  const released = jsonObject(meta)?.handoff_release_of;
+  return typeof released === 'string' && released.trim() ? released : undefined;
+};
+
 const clientMessageIdFromMeta = (
   meta: JsonValue | undefined,
 ): string | undefined => {
@@ -457,6 +464,7 @@ export const mapMessage = (
     interruption:
       backend.sender_type === 'agent' ? interruptionFromMeta(backend.meta) : undefined,
     handoffHeld: handoffHeldFromMeta(backend.meta, backend.mentions),
+    handoffReleaseOf: handoffReleaseOfFromMeta(backend.meta),
     i18nKey: i18n?.key,
     i18nParams: i18n?.params,
     workflowCard: workflowCardType

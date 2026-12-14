@@ -40,6 +40,13 @@ export interface SendMessageOptions {
   placeholderMember?: Pick<Member, 'avatar' | 'name' | 'modelName'> | null;
   /** Each member answers without seeing the others' replies to this message. */
   independent?: boolean;
+  /** The held agent reply this message passes on by hand. */
+  handoffReleaseOf?: string;
+  /**
+   * Idempotency key (must start with `msg-user-`). Reusing one makes the
+   * backend return the message it already saved instead of a second one.
+   */
+  clientMessageId?: string;
   /**
    * Called once the send settles: true when the message reached the backend
    * (or the local mock), false when it was not sent. A send waiting for a

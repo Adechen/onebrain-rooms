@@ -312,6 +312,49 @@ async fn admit_free_chat(
     Ok(_admission)
 }
 
+/// Why a manual handoff release (`meta.handoff_release_of`) cannot go
+/// through, if it cannot. It must pass on a held handoff from this chat, to
+/// exactly the member that handoff was for, who must still be a live member:
+/// otherwise the saved marker would record a handoff that never happened.
+fn handoff_release_problem(
+    session_id: Uuid,
+    meta: &serde_json::Value,
+    held: Option<&ChatMessage>,
+    members: &[ChatSessionAgent],
+) -> Option<&'static str> {
+    let normalize = |name: &str| name.trim().trim_start_matches('@').to_lowercase();
+    let Some(held) = held.filter(|held| held.session_id == session_id) else {
+        return Some("the held reply is not in this chat");
+    };
+    let Some(target) = held
+        .meta
+        .get("handoff_held")
+        .and_then(|value| value.get("target"))
+        .and_then(serde_json::Value::as_str)
+        .map(normalize)
+        .filter(|target| !target.is_empty())
+    else {
+        return Some("that reply has no held handoff");
+    };
+    let mentions: std::collections::BTreeSet<String> = meta
+        .get("mentions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(normalize)
+        .filter(|mention| !mention.is_empty())
+        .collect();
+    if mentions.len() != 1 || !mentions.contains(&target) {
+        return Some("a handoff release must mention exactly the held target");
+    }
+    let live = members.iter().any(|member| {
+        member.state != db::models::chat_session_agent::ChatSessionAgentState::Dead
+            && normalize(&member.member_name) == target
+    });
+    (!live).then_some("the handoff target is no longer in this chat")
+}
+
 pub async fn create_message(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
@@ -325,6 +368,20 @@ pub async fn create_message(
             .ok_or_else(|| ApiError::BadRequest("meta must be an object".into()))?;
         object.insert("opKey".into(), serde_json::json!(op_key));
         payload.meta = Some(meta);
+    }
+    if payload.sender_type == ChatSenderType::User
+        && let Some(meta) = payload.meta.as_ref()
+        && let Some(release_of) = meta.get("handoff_release_of")
+    {
+        let pool = &deployment.db().pool;
+        let held = match release_of.as_str().and_then(|id| Uuid::parse_str(id).ok()) {
+            Some(id) => ChatMessage::find_by_id(pool, id).await?,
+            None => None,
+        };
+        let members = ChatSessionAgent::find_all_for_session(pool, session.id).await?;
+        if let Some(problem) = handoff_release_problem(session.id, meta, held.as_ref(), &members) {
+            return Err(ApiError::Conflict(problem.to_string()));
+        }
     }
     let _admission = admit_free_chat(
         &deployment.db().pool,
@@ -1132,6 +1189,131 @@ mod tests {
 #[cfg(test)]
 mod message_page_tests {
     use super::*;
+
+    fn member(
+        name: &str,
+        state: db::models::chat_session_agent::ChatSessionAgentState,
+    ) -> ChatSessionAgent {
+        ChatSessionAgent {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(),
+            state,
+            workspace_path: None,
+            pty_session_key: None,
+            agent_session_id: None,
+            agent_message_id: None,
+            project_member_id: None,
+            member_name: name.to_string(),
+            execution_config: sqlx::types::Json(Default::default()),
+            allowed_skill_ids: sqlx::types::Json(Vec::new()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    fn held_reply(session_id: Uuid, target: Option<&str>) -> ChatMessage {
+        let meta = match target {
+            Some(target) => serde_json::json!({
+                "handoff_held": { "reason": "user_message_during_run", "target": target }
+            }),
+            None => serde_json::json!({}),
+        };
+        ChatMessage {
+            id: Uuid::new_v4(),
+            session_id,
+            sender_type: ChatSenderType::Agent,
+            sender_id: None,
+            sender_session_agent_id: None,
+            content: "@antigravity please review".to_string(),
+            client_op_key: None,
+            mentions: sqlx::types::Json(vec!["antigravity".to_string()]),
+            meta: sqlx::types::Json(meta),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_handoff_release_must_reach_exactly_the_held_target() {
+        use db::models::chat_session_agent::ChatSessionAgentState;
+        let session = Uuid::new_v4();
+        let members = vec![
+            member("antigravity", ChatSessionAgentState::Idle),
+            member("claude", ChatSessionAgentState::Idle),
+            member("codex", ChatSessionAgentState::Dead),
+        ];
+        let release = |mentions: serde_json::Value| serde_json::json!({ "handoff_release_of": Uuid::new_v4(), "mentions": mentions });
+        let held = held_reply(session, Some("antigravity"));
+        let check =
+            |meta: serde_json::Value, held: Option<&ChatMessage>, members: &[ChatSessionAgent]| {
+                handoff_release_problem(session, &meta, held, members)
+            };
+
+        assert_eq!(
+            check(
+                release(serde_json::json!(["@Antigravity"])),
+                Some(&held),
+                &members
+            ),
+            None
+        );
+        // Another live member, or the target plus someone else: refused.
+        assert!(
+            check(
+                release(serde_json::json!(["claude"])),
+                Some(&held),
+                &members
+            )
+            .is_some()
+        );
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity", "claude"])),
+                Some(&held),
+                &members
+            )
+            .is_some()
+        );
+        assert!(check(release(serde_json::json!([])), Some(&held), &members).is_some());
+        // The target left the chat, or is dead.
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity"])),
+                Some(&held),
+                &members[1..]
+            )
+            .is_some()
+        );
+        let held_for_codex = held_reply(session, Some("codex"));
+        assert!(
+            check(
+                release(serde_json::json!(["codex"])),
+                Some(&held_for_codex),
+                &members
+            )
+            .is_some()
+        );
+        // Not a held reply, from another chat, or missing.
+        let plain = held_reply(session, None);
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity"])),
+                Some(&plain),
+                &members
+            )
+            .is_some()
+        );
+        let elsewhere = held_reply(Uuid::new_v4(), Some("antigravity"));
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity"])),
+                Some(&elsewhere),
+                &members
+            )
+            .is_some()
+        );
+        assert!(check(release(serde_json::json!(["antigravity"])), None, &members).is_some());
+    }
 
     fn query(
         limit: Option<i64>,

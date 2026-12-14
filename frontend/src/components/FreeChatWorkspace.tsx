@@ -21,6 +21,8 @@ import {
   useChatClearedAt,
 } from "@/context/workspace/chatScreenClear";
 import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
+import { handoffReleaseView } from "@/lib/handoffRelease";
+import { stableClientMessageId } from "@/lib/failedSend";
 import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
@@ -205,6 +207,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     memberQueuesBySessionAgentId,
     queuedUserMessagesById,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     members,
     locale,
     chatInputMode,
@@ -1988,6 +1992,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             content: message.text,
             summary: summarizeMessage(message.text),
           },
+          clientMessageId: stableClientMessageId("resume", message.id),
           onSettled: (sent) => {
             if (sent) return;
             if (pendingAtClick !== resumePendingRef.current) return;
@@ -1999,6 +2004,67 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       );
     },
     [prepareViewForNewMessage, sendMessage, t],
+  );
+
+  // Held handoffs the user passed on by hand. A saved release carries
+  // `handoff_release_of`, so the history restores it after a reload; until
+  // then this map tracks sends in flight ("pending") and just confirmed
+  // ("sent"). Message ids are unique, so it is not cleared per chat, and a
+  // send still waiting when the user leaves keeps its button disabled.
+  const [handoffReleases, setHandoffReleases] = useState<
+    ReadonlyMap<string, "pending" | "sent">
+  >(new Map());
+  const handoffReleasesRef = useRef<Map<string, "pending" | "sent">>(new Map());
+  const releasedHandoffIds = useMemo(
+    () =>
+      new Set(
+        messages.flatMap((message) =>
+          message.handoffReleaseOf ? [message.handoffReleaseOf] : [],
+        ),
+      ),
+    [messages],
+  );
+  const memberNames = useMemo(() => members.map((member) => member.name), [members]);
+  const handoffViewFor = useCallback(
+    (message: Message) =>
+      handoffReleaseView(
+        message.handoffHeld?.target,
+        releasedHandoffIds.has(message.id) ? "sent" : handoffReleases.get(message.id),
+        memberNames,
+      ),
+    [handoffReleases, memberNames, releasedHandoffIds],
+  );
+  const handleReleaseHandoff = useCallback(
+    (message: Message, target: string) => {
+      // Synchronous guard: a second click before the state updates is ignored.
+      if (handoffReleasesRef.current.has(message.id)) return;
+      // A member who left would never get it.
+      if (!handoffViewFor(message).canRelease) return;
+      const update = (state: "pending" | "sent" | null) => {
+        if (state) handoffReleasesRef.current.set(message.id, state);
+        else handoffReleasesRef.current.delete(message.id);
+        setHandoffReleases(new Map(handoffReleasesRef.current));
+      };
+      update("pending");
+      prepareViewForNewMessage();
+      sendMessage(
+        // Only the target is named: every "@name" in the text is a recipient.
+        t("chat.handoffHeldReleasePrompt", { target: `@${target}` }),
+        {
+          // Quote the held reply so the target gets its full text.
+          quotedMessage: {
+            id: message.id,
+            sender: message.sender,
+            content: message.text,
+            summary: summarizeMessage(message.text),
+          },
+          handoffReleaseOf: message.id,
+          clientMessageId: stableClientMessageId("handoff", message.id),
+          onSettled: (sent) => update(sent ? "sent" : null),
+        },
+      );
+    },
+    [handoffViewFor, prepareViewForNewMessage, sendMessage, t],
   );
 
   const handleComposerSubmit = useCallback(
@@ -2620,6 +2686,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         )}
                         {formatMsgText(msg.text)}
                       </div>
+                      {msg.sendFailed && activeSessionId && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-red-400">
+                          <span title={msg.sendFailed}>{t("chat.sendFailed")}</span>
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-3)]"
+                            onClick={() => retryFailedMessage(activeSessionId, msg.id)}
+                          >
+                            {t("chat.sendFailedRetry")}
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-3)]"
+                            onClick={() => discardFailedMessage(activeSessionId, msg.id)}
+                          >
+                            {t("chat.sendFailedDiscard")}
+                          </button>
+                        </div>
+                      )}
                       {compareGroupsBySourceId.has(msg.id) && (() => {
                         const group = compareGroupsBySourceId.get(msg.id)!;
                         const isExpanded = expandedCompareIds.has(msg.id);
@@ -2721,14 +2806,40 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                     />
                   )}
                   {msg.handoffHeld && (
-                    <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2 py-1 text-[11px] text-[var(--ink-tertiary)]">
+                    <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2 py-1 text-[11px] text-[var(--ink-tertiary)]">
                       <span>
-                        {msg.handoffHeld.target
-                          ? t("chat.handoffHeldTarget", {
-                              target: `@${msg.handoffHeld.target}`,
-                            })
-                          : t("chat.handoffHeld")}
+                        {(() => {
+                          const target = msg.handoffHeld.target
+                            ? `@${msg.handoffHeld.target}`
+                            : "";
+                          switch (handoffViewFor(msg).note) {
+                            case "sent":
+                              return t("chat.handoffHeldReleased", { target });
+                            case "pending":
+                              return t("chat.handoffHeldReleasing", { target });
+                            case "gone":
+                              return t("chat.handoffHeldTargetGone", { target });
+                            case "held":
+                              return t("chat.handoffHeldTarget", { target });
+                            default:
+                              return t("chat.handoffHeld");
+                          }
+                        })()}
                       </span>
+                      {handoffViewFor(msg).canRelease &&
+                        sessionsAsync.source === "api" && (
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-3)]"
+                            onClick={() =>
+                              handleReleaseHandoff(msg, msg.handoffHeld!.target!)
+                            }
+                          >
+                            {t("chat.handoffHeldRelease", {
+                              target: `@${msg.handoffHeld.target}`,
+                            })}
+                          </button>
+                        )}
                     </div>
                   )}
 
@@ -2876,7 +2987,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 {!msg.isUser &&
                   (msg.mentions ?? []).some((name) => !["user", "you", "me"].includes(name.toLowerCase())) && (
                     <div className="ui-handoff">
-                      → {t("message.handedTo")}{" "}
+                      {/* A held handoff never reached its target. */}
+                      {msg.handoffHeld && handoffViewFor(msg).paused
+                        ? `⏸ ${t("message.handoffPaused")} `
+                        : `→ ${t("message.handedTo")} `}
                       {(msg.mentions ?? [])
                         .filter((name) => !["user", "you", "me"].includes(name.toLowerCase()))
                         .map((name) => `@${name}`)

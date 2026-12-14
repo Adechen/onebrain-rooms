@@ -1,4 +1,5 @@
 import { resolveUserMessageMentions } from "@/lib/userMessageRouting";
+import { failedSendOutcome } from "@/lib/failedSend";
 import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
 import { createSameTickRequests } from '@/lib/sameTickRequests';
@@ -1966,6 +1967,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const { dispatchAcknowledgements, requestDispatchAcknowledgement } = useDispatchAcknowledgements();
 
+  // Text and options of sends the backend refused, for "Send again".
+  const failedSendsRef = useRef(
+    new Map<string, { text: string; options: SendMessageOptions }>(),
+  );
+
   const sendMessageToSession = (
     sessionId: string,
     text: string,
@@ -1998,7 +2004,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       !hasRouteMentionOverride
         ? []
         : routeMentions;
-    const userMsgId = createClientMessageId();
+    const userMsgId = options.clientMessageId ?? createClientMessageId();
     const userMsg: Message = {
       id: userMsgId,
       sessionId: sid,
@@ -2050,6 +2056,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     if (options.independent) {
       meta.independent = true;
     }
+    if (options.handoffReleaseOf) {
+      meta.handoff_release_of = options.handoffReleaseOf;
+    }
     if (options.quotedMessage) {
       meta.reference = { message_id: options.quotedMessage.id };
     }
@@ -2088,27 +2097,66 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           });
           return;
         }
+        const reason = err instanceof Error && err.message ? err.message : t('chat.sendFailed');
+        const current = filterMessagesForSession(sid, allMessagesRef.current[sid] ?? []);
+        const outcome = failedSendOutcome(current, userMsgId, options);
+        if (outcome === 'arrived') {
+          // Saved after all (the answer was lost, the stream brought it).
+          options.onSettled?.(true);
+          return;
+        }
         options.onSettled?.(false);
+        showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
+        if (outcome === 'drop') {
+          // The caller's own button is the one way to send it again.
+          removeLocalMessage(sid, userMsgId);
+          return;
+        }
+        // The message stays marked unsent, to be sent again under the same
+        // id or dropped. It is never answered locally, which would look
+        // like a real reply.
+        failedSendsRef.current.set(userMsgId, { text, options });
         setAllMessages((prev) => {
           const current = filterMessagesForSession(sid, prev[sid] ?? []);
+          const failed = { ...userMsg, sendFailed: reason };
           const hasUserMessage = current.some(
             (message) => userMessageClientId(message) === userMsgId,
           );
           return {
             ...prev,
-            [sid]: hasUserMessage ? current : [...current, userMsg],
+            [sid]: hasUserMessage
+              ? current.map((message) =>
+                  userMessageClientId(message) === userMsgId ? failed : message,
+                )
+              : [...current, failed],
           };
         });
-        // Roll forward with mock cascade so the UI is never stuck silent.
-        showToast(
-          err instanceof Error
-            ? `Send failed: ${err.message} (using mock reply)`
-            : 'Send failed (using mock reply)',
-          'warning',
-        );
-        dispatchMockReply(text, sid);
       });
   };
+
+  const removeLocalMessage = (sessionId: string, messageId: string) => {
+    failedSendsRef.current.delete(messageId);
+    setAllMessages((prev) => ({
+      ...prev,
+      [sessionId]: filterMessagesForSession(sessionId, prev[sessionId] ?? []).filter(
+        (message) => message.id !== messageId,
+      ),
+    }));
+  };
+
+  const retryFailedMessage = (sessionId: string, messageId: string) => {
+    const failed = failedSendsRef.current.get(messageId);
+    if (!failed) return;
+    removeLocalMessage(sessionId, messageId);
+    // Same id: if the first try was saved, the backend returns that one.
+    sendMessageToSession(sessionId, failed.text, {
+      ...failed.options,
+      clientMessageId: messageId,
+    });
+  };
+
+  const discardFailedMessage = (sessionId: string, messageId: string) =>
+    removeLocalMessage(sessionId, messageId);
 
   const sendMessage = (text: string, options: SendMessageOptions = {}) => {
     sendMessageToSession(activeSessionIdRef.current, text, options);
@@ -2212,6 +2260,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
         sendMessage,
         sendMessageToSession,
+        retryFailedMessage,
+        discardFailedMessage,
         addMemberToOrganization,
         addProviderToKeychain,
 
