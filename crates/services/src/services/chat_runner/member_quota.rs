@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use db::models::chat_session_agent::ChatSessionAgentState;
 use uuid::Uuid;
 
 use super::{SessionAgentSummary, failover::find_matching_quotas};
@@ -64,11 +65,16 @@ fn describe(quotas: &[&RuntimeQuota], now_unix: i64) -> Option<String> {
             duration_label(until - now_unix)
         ));
     }
+    // A reached limit outranks a fuller window that still has room.
     let fullest = quotas
         .iter()
         .filter(|quota| quota.source != QuotaSource::ObservedCooldown)
         .filter_map(|quota| fullest_window(quota, now_unix).map(|window| (*quota, window)))
-        .max_by(|(_, a), (_, b)| a.used_percent.total_cmp(&b.used_percent));
+        .max_by(|(qa, a), (qb, b)| {
+            qa.limit_reached
+                .cmp(&qb.limit_reached)
+                .then(a.used_percent.total_cmp(&b.used_percent))
+        });
     let Some((quota, window)) = fullest else {
         // A rejection only counts while one of its windows is still open.
         return None;
@@ -86,6 +92,28 @@ fn describe(quotas: &[&RuntimeQuota], now_unix: i64) -> Option<String> {
     })
 }
 
+/// Quotas that describe this member. When the model has exact numbers of
+/// its own, the runner-wide exact numbers belong to another group (for
+/// Antigravity, the Gemini group) and are left out; runner-wide cooldowns
+/// and learned limits still apply.
+fn member_quotas<'a>(
+    runner: &str,
+    model: Option<&str>,
+    quotas: &'a [RuntimeQuota],
+) -> Vec<&'a RuntimeQuota> {
+    let matches = find_matching_quotas(runner, model, quotas);
+    let exact = |quota: &RuntimeQuota| {
+        matches!(quota.source, QuotaSource::ExactLocal | QuotaSource::ExactApi)
+    };
+    let has_own_exact = matches
+        .iter()
+        .any(|quota| quota.model_name.is_some() && exact(quota));
+    matches
+        .into_iter()
+        .filter(|quota| !(has_own_exact && quota.model_name.is_none() && exact(quota)))
+        .collect()
+}
+
 /// The "Member Usage" section for an agent that can hand work to others, or
 /// `None` when it works alone or every member has room.
 pub(super) fn render_member_usage(
@@ -99,9 +127,10 @@ pub(super) fn render_member_usage(
     }
     let lines: Vec<String> = members
         .iter()
+        .filter(|member| member.state != ChatSessionAgentState::Dead)
         .filter_map(|member| {
             let (runner, model) = member.usage_scope.as_ref()?;
-            let matches = find_matching_quotas(runner, model.as_deref(), quotas);
+            let matches = member_quotas(runner, model.as_deref(), quotas);
             let note = describe(&matches, now_unix)?;
             let you = if member.agent_id == self_agent_id {
                 " (you)"
@@ -144,7 +173,7 @@ impl super::ChatRunner {
 
 #[cfg(test)]
 mod tests {
-    use db::models::{chat_session_agent::ChatSessionAgentState, runtime_quota_state::scope_key};
+    use db::models::runtime_quota_state::scope_key;
 
     use super::*;
     use crate::services::quota::compute_severity;
@@ -264,6 +293,80 @@ mod tests {
         )];
         let section = render_member_usage(&members, me, &quotas, NOW).unwrap();
         assert!(section.contains("- claude (you): limit reached (5-hour window), resets in 1h 30m"));
+    }
+
+    #[test]
+    fn a_partner_model_is_judged_by_its_own_group() {
+        let me = Uuid::new_v4();
+        let members = vec![
+            member("claude", me, "CLAUDE_CODE", None),
+            member("agy-claude", Uuid::new_v4(), "ANTIGRAVITY", Some("claude-sonnet-4-6")),
+            member("agy-gemini", Uuid::new_v4(), "ANTIGRAVITY", Some("gemini-4-neon")),
+        ];
+        let quotas = vec![
+            // The runner-wide entry is the Gemini group.
+            quota(
+                "ANTIGRAVITY",
+                None,
+                &[(27.0, 300, 3_600), (87.0, 10_080, 22 * 3_600)],
+                false,
+                None,
+                QuotaSource::ExactLocal,
+            ),
+            quota(
+                "ANTIGRAVITY",
+                Some("claude-sonnet-4-6"),
+                &[(10.0, 300, 3_600), (10.0, 10_080, 22 * 3_600)],
+                false,
+                None,
+                QuotaSource::ExactLocal,
+            ),
+        ];
+        let section = render_member_usage(&members, me, &quotas, NOW).unwrap();
+        assert!(!section.contains("- agy-claude"));
+        assert!(section.contains("- agy-gemini: 87% of the weekly window used, resets in 22h"));
+
+        // A runner-wide cooldown still covers the partner model.
+        let mut cooled = quotas.clone();
+        cooled.push(quota(
+            "ANTIGRAVITY",
+            None,
+            &[],
+            false,
+            Some(NOW + 600),
+            QuotaSource::ObservedCooldown,
+        ));
+        let section = render_member_usage(&members, me, &cooled, NOW).unwrap();
+        assert!(section.contains("- agy-claude: paused after hitting a rate limit, about 10m left"));
+    }
+
+    #[test]
+    fn a_reached_limit_wins_over_a_fuller_window() {
+        let me = Uuid::new_v4();
+        let members = vec![
+            member("claude", me, "CLAUDE_CODE", None),
+            member("codex", Uuid::new_v4(), "CODEX", Some("gpt-5")),
+        ];
+        let quotas = vec![
+            quota(
+                "CODEX",
+                Some("gpt-5"),
+                &[(98.0, 300, 600)],
+                false,
+                None,
+                QuotaSource::Learned,
+            ),
+            quota(
+                "CODEX",
+                None,
+                &[(96.0, 10_080, 3_600)],
+                true,
+                None,
+                QuotaSource::Learned,
+            ),
+        ];
+        let section = render_member_usage(&members, me, &quotas, NOW).unwrap();
+        assert!(section.contains("- codex: limit reached (weekly window), resets in 1h"));
     }
 
     #[test]

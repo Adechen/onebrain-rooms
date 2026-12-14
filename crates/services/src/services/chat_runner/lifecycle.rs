@@ -2795,7 +2795,13 @@ impl ChatRunner {
                         .collect::<Vec<_>>(),
                 )
                 .await;
-            continuation.member_usage = self.member_usage_note(&session_agents, agent.id).await;
+            // Format retries and independent rounds hand out no work.
+            if !continuation.independent
+                && Self::extract_protocol_retry_attempt(&source_message.meta) == 0
+            {
+                continuation.member_usage =
+                    self.member_usage_note(&session_agents, agent.id).await;
+            }
             let prompt = self.build_prompt(
                 &agent,
                 source_message,
