@@ -46,15 +46,52 @@ export const interruptionFromMeta = (
 };
 
 /**
- * Each agent's latest message id, so only the latest interruption of an
- * agent offers to continue (an older one was already followed by more work).
+ * Each chat member's latest message id, keyed by session agent, so only the
+ * latest interruption of a member offers to continue (an older one was
+ * already followed by more work).
  */
-export const latestMessageIdBySender = (
-  messages: readonly { id: string; sender: string; isAgent?: boolean }[],
+export const latestMessageIdBySessionAgent = (
+  messages: readonly { id: string; isAgent?: boolean; sessionAgentId?: string }[],
 ): Map<string, string> => {
   const latest = new Map<string, string>();
   for (const message of messages) {
-    if (message.isAgent) latest.set(message.sender, message.id);
+    if (message.isAgent && message.sessionAgentId) latest.set(message.sessionAgentId, message.id);
   }
   return latest;
+};
+
+/** Queue states in which the member is still busy with or about to take work. */
+const BUSY_QUEUE_STATUSES = new Set([
+  'queued',
+  'starting',
+  'processing',
+  'running',
+  'waiting_approval',
+  'stopping',
+]);
+
+/**
+ * The member handle "Continue" should address for this message, or null when
+ * it must not be offered: not the member's latest message, the member left
+ * the chat, is running or has queued work, or a continue is already on its
+ * way. The handle is the member's current name, not the one on the message.
+ */
+export const resumeTargetFor = (
+  message: { id: string; interruption?: InterruptionReason; sessionAgentId?: string },
+  context: {
+    latestIds: Map<string, string>;
+    members: readonly { id: string; name: string; status: string }[];
+    queueStatuses: Record<string, string | undefined>;
+    pending: ReadonlySet<string>;
+  },
+): string | null => {
+  const sessionAgentId = message.sessionAgentId;
+  if (!message.interruption || !sessionAgentId) return null;
+  if (context.latestIds.get(sessionAgentId) !== message.id) return null;
+  if (context.pending.has(sessionAgentId)) return null;
+  const member = context.members.find((candidate) => candidate.id === sessionAgentId);
+  if (!member || member.status === 'run') return null;
+  const queueStatus = context.queueStatuses[sessionAgentId];
+  if (queueStatus && BUSY_QUEUE_STATUSES.has(queueStatus)) return null;
+  return member.name;
 };

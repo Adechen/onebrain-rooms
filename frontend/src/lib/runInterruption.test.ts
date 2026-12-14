@@ -1,6 +1,10 @@
 // Run with: pnpm exec tsx src/lib/runInterruption.test.ts
 import assert from 'node:assert/strict';
-import { interruptionFromMeta, latestMessageIdBySender } from './runInterruption';
+import {
+  interruptionFromMeta,
+  latestMessageIdBySessionAgent,
+  resumeTargetFor,
+} from './runInterruption';
 
 assert.equal(interruptionFromMeta(undefined), undefined);
 assert.equal(interruptionFromMeta({ run_id: 'r' }), undefined);
@@ -25,14 +29,53 @@ assert.equal(
 );
 assert.equal(interruptionFromMeta({ error: { content: 'process exited 1' } }), 'failed');
 
-const latest = latestMessageIdBySender([
-  { id: '1', sender: '@codex', isAgent: true },
-  { id: '2', sender: 'You' },
-  { id: '3', sender: '@claude', isAgent: true },
-  { id: '4', sender: '@codex', isAgent: true },
+const latest = latestMessageIdBySessionAgent([
+  { id: '1', isAgent: true, sessionAgentId: 'sa-codex' },
+  { id: '2' },
+  { id: '3', isAgent: true, sessionAgentId: 'sa-claude' },
+  { id: '4', isAgent: true, sessionAgentId: 'sa-codex' },
 ]);
-assert.equal(latest.get('@codex'), '4');
-assert.equal(latest.get('@claude'), '3');
-assert.equal(latest.has('You'), false);
+assert.equal(latest.get('sa-codex'), '4');
+assert.equal(latest.get('sa-claude'), '3');
+
+const context = {
+  latestIds: latest,
+  members: [
+    { id: 'sa-codex', name: '@codex', status: 'i' },
+    { id: 'sa-claude', name: '@claude-renamed', status: 'i' },
+  ],
+  queueStatuses: {} as Record<string, string | undefined>,
+  pending: new Set<string>(),
+};
+const interrupted = { id: '4', interruption: 'timeout' as const, sessionAgentId: 'sa-codex' };
+assert.equal(resumeTargetFor(interrupted, context), '@codex');
+// Uses the member's current name.
+assert.equal(
+  resumeTargetFor({ id: '3', interruption: 'failed', sessionAgentId: 'sa-claude' }, context),
+  '@claude-renamed',
+);
+// Not the latest message of that member.
+assert.equal(resumeTargetFor({ ...interrupted, id: '1' }, context), null);
+// Already continuing (a second click).
+assert.equal(resumeTargetFor(interrupted, { ...context, pending: new Set(['sa-codex']) }), null);
+// Running, or with queued work.
+assert.equal(
+  resumeTargetFor(interrupted, {
+    ...context,
+    members: [{ id: 'sa-codex', name: '@codex', status: 'run' }],
+  }),
+  null,
+);
+assert.equal(
+  resumeTargetFor(interrupted, { ...context, queueStatuses: { 'sa-codex': 'queued' } }),
+  null,
+);
+assert.equal(
+  resumeTargetFor(interrupted, { ...context, queueStatuses: { 'sa-codex': 'empty' } }),
+  '@codex',
+);
+// The member left the chat, or the message has no member.
+assert.equal(resumeTargetFor(interrupted, { ...context, members: [] }), null);
+assert.equal(resumeTargetFor({ id: '4', interruption: 'timeout' }, context), null);
 
 console.log('runInterruption tests passed');
