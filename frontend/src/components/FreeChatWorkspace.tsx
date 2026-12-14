@@ -21,6 +21,7 @@ import {
   useChatClearedAt,
 } from "@/context/workspace/chatScreenClear";
 import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
+import { handoffReleaseView } from "@/lib/handoffRelease";
 import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
@@ -2019,14 +2020,22 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       ),
     [messages],
   );
-  const handoffReleaseState = (messageId: string) =>
-    releasedHandoffIds.has(messageId)
-      ? "sent"
-      : handoffReleases.get(messageId);
+  const memberNames = useMemo(() => members.map((member) => member.name), [members]);
+  const handoffViewFor = useCallback(
+    (message: Message) =>
+      handoffReleaseView(
+        message.handoffHeld?.target,
+        releasedHandoffIds.has(message.id) ? "sent" : handoffReleases.get(message.id),
+        memberNames,
+      ),
+    [handoffReleases, memberNames, releasedHandoffIds],
+  );
   const handleReleaseHandoff = useCallback(
     (message: Message, target: string) => {
       // Synchronous guard: a second click before the state updates is ignored.
       if (handoffReleasesRef.current.has(message.id)) return;
+      // A member who left would never get it.
+      if (!handoffViewFor(message).canRelease) return;
       const update = (state: "pending" | "sent" | null) => {
         if (state) handoffReleasesRef.current.set(message.id, state);
         else handoffReleasesRef.current.delete(message.id);
@@ -2050,7 +2059,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         },
       );
     },
-    [prepareViewForNewMessage, sendMessage, t],
+    [handoffViewFor, prepareViewForNewMessage, sendMessage, t],
   );
 
   const handleComposerSubmit = useCallback(
@@ -2778,20 +2787,22 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         {(() => {
                           const target = msg.handoffHeld.target
                             ? `@${msg.handoffHeld.target}`
-                            : null;
-                          if (!target) return t("chat.handoffHeld");
-                          const release = handoffReleaseState(msg.id);
-                          if (release === "sent") {
-                            return t("chat.handoffHeldReleased", { target });
+                            : "";
+                          switch (handoffViewFor(msg).note) {
+                            case "sent":
+                              return t("chat.handoffHeldReleased", { target });
+                            case "pending":
+                              return t("chat.handoffHeldReleasing", { target });
+                            case "gone":
+                              return t("chat.handoffHeldTargetGone", { target });
+                            case "held":
+                              return t("chat.handoffHeldTarget", { target });
+                            default:
+                              return t("chat.handoffHeld");
                           }
-                          if (release === "pending") {
-                            return t("chat.handoffHeldReleasing", { target });
-                          }
-                          return t("chat.handoffHeldTarget", { target });
                         })()}
                       </span>
-                      {msg.handoffHeld.target &&
-                        !handoffReleaseState(msg.id) &&
+                      {handoffViewFor(msg).canRelease &&
                         sessionsAsync.source === "api" && (
                           <button
                             type="button"
@@ -2953,7 +2964,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                   (msg.mentions ?? []).some((name) => !["user", "you", "me"].includes(name.toLowerCase())) && (
                     <div className="ui-handoff">
                       {/* A held handoff never reached its target. */}
-                      {msg.handoffHeld && handoffReleaseState(msg.id) !== "sent"
+                      {msg.handoffHeld && handoffViewFor(msg).paused
                         ? `⏸ ${t("message.handoffPaused")} `
                         : `→ ${t("message.handedTo")} `}
                       {(msg.mentions ?? [])

@@ -513,6 +513,7 @@
   "chat.handoffHeldReleased": "{target} に手動で渡しました。",
   "chat.handoffHeldReleasePrompt": "{target} 上で引用したメッセージを引き継いでください。",
   "chat.handoffHeldReleasing": "{target} に渡しています…",
+  "chat.handoffHeldTargetGone": "{target} はこのチャットにいないため、引き継げません。",
   "lazyLoad.failed": "この画面を読み込めませんでした。接続が切れた可能性があります。",
   "lazyLoad.retry": "再試行",
   "lazyLoad.reload": "アプリを再読み込み",

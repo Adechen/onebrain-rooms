@@ -513,6 +513,7 @@
   "chat.handoffHeldReleased": "Transmis à {target} par vous.",
   "chat.handoffHeldReleasePrompt": "{target} prends en charge le message cité ci-dessus.",
   "chat.handoffHeldReleasing": "Transmission à {target}…",
+  "chat.handoffHeldTargetGone": "{target} n’est plus dans ce chat, la transmission est impossible.",
   "lazyLoad.failed": "Impossible de charger cette vue. La connexion a peut-être été interrompue.",
   "lazyLoad.retry": "Réessayer",
   "lazyLoad.reload": "Recharger l’app",

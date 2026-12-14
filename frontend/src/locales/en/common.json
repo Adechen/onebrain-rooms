@@ -513,6 +513,7 @@
   "chat.handoffHeldReleased": "Handed to {target} by you.",
   "chat.handoffHeldReleasePrompt": "{target} please take over the quoted message above.",
   "chat.handoffHeldReleasing": "Handing to {target}…",
+  "chat.handoffHeldTargetGone": "{target} is no longer in this chat, so it cannot be handed over.",
   "lazyLoad.failed": "This view could not load. The connection may have dropped.",
   "lazyLoad.retry": "Retry",
   "lazyLoad.reload": "Reload app",
