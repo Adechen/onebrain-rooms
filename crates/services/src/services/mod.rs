@@ -39,6 +39,7 @@ pub mod onboarding;
 pub mod output_validation;
 pub mod pi_models;
 pub mod project;
+pub mod project_build;
 pub use project::{
     delivery as project_delivery, member as project_member, migration as project_migration,
     path as project_path, source_control as project_source_control, work_item as project_work_item,

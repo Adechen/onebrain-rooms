@@ -166,6 +166,11 @@ fn blocked(path: &str) -> bool {
         // So are the project rules that refuse agents' tool calls.
         || (path.starts_with("/api/projects/")
             && (path.ends_with("/deny-rules") || path.contains("/deny-rules/")))
+        // Packaging runs a command on the Mac; it is started and set up there.
+        || (path.starts_with("/api/projects/")
+            && (path.ends_with("/build-settings")
+                || path.ends_with("/builds")
+                || path.contains("/builds/")))
         // Terminal conversations on the Mac list other projects' requests.
         || (path.starts_with("/api/chat/sessions/")
             && (path.ends_with("/cli-sessions") || path.ends_with("/resume-cli-session")))

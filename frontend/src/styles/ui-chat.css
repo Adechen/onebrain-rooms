@@ -202,6 +202,24 @@ body[data-mode="paper"] .paper-rail-person[data-status="i"] .agent-character-ima
 .ui-audit-list li[data-dangerous] { border-left: 2px solid #e5484d; padding-left: 10px; }
 .ui-audit-list code { font-size: 12px; color: var(--ink); white-space: pre-wrap; word-break: break-all; }
 .ui-audit-list small { font-size: 12px; color: #c4343a; }
+.ui-build-actions { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.ui-build-run { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 8px; background: var(--ink); color: var(--surface, #fff); font-size: 13px; font-weight: 600; }
+.ui-build-run:disabled { opacity: 0.5; cursor: not-allowed; }
+.ui-build-command { display: block; margin-bottom: 12px; font-size: 12px; color: var(--ink-muted); white-space: pre-wrap; word-break: break-all; }
+.ui-build-settings { display: grid; gap: 10px; margin-bottom: 14px; }
+.ui-build-settings label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-muted); }
+.ui-build-settings input, .ui-build-settings textarea { padding: 6px 8px; border: 1px solid var(--hairline); border-radius: 6px; background: transparent; color: var(--ink); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ui-build-settings button { justify-self: start; }
+.ui-build-list { list-style: none; margin: 0; padding: 0; max-height: 55vh; overflow-y: auto; }
+.ui-build-list > li { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--hairline); }
+.ui-build-list code { font-size: 12px; color: var(--ink); }
+.ui-build-status { font-weight: 600; }
+.ui-build-list > li[data-status="succeeded"] .ui-build-status { color: #2f8f4e; }
+.ui-build-list > li[data-status="failed"] .ui-build-status, .ui-build-list > li[data-status="interrupted"] .ui-build-status { color: #c4343a; }
+.ui-build-artifacts { margin: 0; padding-left: 16px; font-size: 12px; }
+.ui-build-artifacts small { color: var(--ink-muted); }
+.ui-build-list details summary { cursor: pointer; font-size: 12px; color: var(--ink-muted); }
+.ui-build-list pre { max-height: 240px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: var(--surface-2, rgba(0,0,0,0.04)); font-size: 11px; white-space: pre-wrap; word-break: break-all; }
 .ui-audit-meta { display: flex; gap: 8px; font-size: 12px; color: var(--ink-tertiary); }
 .ui-audit-kind { color: var(--ink-subtle); }
 .ui-audit-danger { color: #c4343a; font-weight: 600; }

@@ -95,6 +95,17 @@ pub fn merge_paths(primary: impl AsRef<OsStr>, secondary: impl AsRef<OsStr>) -> 
     join_paths(merged).unwrap_or_default()
 }
 
+/// The PATH the user's own terminal would have (their shell rc files and
+/// version managers such as nvm or fnm) ahead of this process's PATH. An app
+/// opened from Finder starts with a minimal PATH that lacks these tools.
+pub async fn user_path() -> OsString {
+    let existing = std::env::var_os("PATH").unwrap_or_default();
+    match get_fresh_path().await {
+        Some(fresh) => merge_paths(OsString::from(fresh), &existing),
+        None => existing,
+    }
+}
+
 async fn refresh_path() -> bool {
     const REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
     static LAST_REFRESH: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
