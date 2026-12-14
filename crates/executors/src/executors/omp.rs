@@ -17,7 +17,9 @@ use super::acp::{
 };
 use crate::{
     approvals::ExecutorApprovalService,
-    command::{CmdOverrides, CommandBuildError, CommandBuilder, apply_overrides, command_is_available},
+    command::{
+        CmdOverrides, CommandBuildError, CommandBuilder, apply_overrides, command_is_available,
+    },
     env::ExecutionEnv,
     executors::{
         AcpModelFallback, AcpProbeAuthState, AcpProbeInterpretation, AppendPrompt,
@@ -698,7 +700,8 @@ mod tests {
         std::fs::create_dir_all(&default_dir).expect("default omp agent dir");
         std::fs::write(default_dir.join("agent.db"), "sqlite-placeholder").expect("agent.db");
         std::fs::write(default_dir.join("config.yml"), "theme: dark\n").expect("config.yml");
-        std::fs::write(default_dir.join("models.yml"), "providers: {}\n").expect("empty models.yml");
+        std::fs::write(default_dir.join("models.yml"), "providers: {}\n")
+            .expect("empty models.yml");
         assert!(
             !omp().is_authenticated_in(&empty_env, Some(tmp.path())),
             "agent.db, config.yml, and empty providers: {{}} must not report authenticated"
@@ -772,20 +775,22 @@ mod tests {
         assert_eq!(unauth.auth_state, Some(AcpProbeAuthState::Unauthenticated));
 
         let mut probe_with_models = base_probe.clone();
-        probe_with_models.config_options.push(AcpConfigOptionSnapshot {
-            id: "model".to_string(),
-            name: "Model".to_string(),
-            description: None,
-            category: Some("model".to_string()),
-            kind: AcpConfigOptionKind::Select {
-                current_value: "anthropic/claude-sonnet-4-6".to_string(),
-                options: vec![AcpConfigChoice {
-                    value: "anthropic/claude-sonnet-4-6".to_string(),
-                    name: "Claude Sonnet 4.6".to_string(),
-                    description: None,
-                }],
-            },
-        });
+        probe_with_models
+            .config_options
+            .push(AcpConfigOptionSnapshot {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                description: None,
+                category: Some("model".to_string()),
+                kind: AcpConfigOptionKind::Select {
+                    current_value: "anthropic/claude-sonnet-4-6".to_string(),
+                    options: vec![AcpConfigChoice {
+                        value: "anthropic/claude-sonnet-4-6".to_string(),
+                        name: "Claude Sonnet 4.6".to_string(),
+                        description: None,
+                    }],
+                },
+            });
         let auth_via_models =
             omp().interpret_acp_probe_in(&probe_with_models, &empty_env, Some(tmp.path()));
         assert_eq!(
@@ -1024,10 +1029,9 @@ for raw in sys.stdin:
             .expect("exit recv");
             assert!(matches!(exit, ExecutorExitResult::Success), "exit {exit:?}");
 
-            let argv: Vec<String> = serde_json::from_str(
-                &std::fs::read_to_string(&argv_log).expect("read argv log"),
-            )
-            .expect("parse argv");
+            let argv: Vec<String> =
+                serde_json::from_str(&std::fs::read_to_string(&argv_log).expect("read argv log"))
+                    .expect("parse argv");
             assert!(
                 argv.contains(&expected_flag.to_string()),
                 "mode {mode:?} expected flag {expected_flag} in {argv:?}"
@@ -1038,10 +1042,9 @@ for raw in sys.stdin:
                 "mode {mode:?} approval service call count"
             );
 
-            let outcome: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(&perm_log).expect("read perm log"),
-            )
-            .expect("parse perm outcome");
+            let outcome: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&perm_log).expect("read perm log"))
+                    .expect("parse perm outcome");
             assert_eq!(
                 outcome.get("optionId").and_then(serde_json::Value::as_str),
                 Some(expected_option),
@@ -1066,7 +1069,10 @@ for raw in sys.stdin:
             .expect("probe_acp succeeded")
             .expect("omp returns an ACP probe");
         let interpretation = executor.interpret_acp_probe(&probe);
-        assert!(probe.supports_session_load, "omp should advertise loadSession");
+        assert!(
+            probe.supports_session_load,
+            "omp should advertise loadSession"
+        );
         assert!(
             interpretation
                 .models

@@ -1811,7 +1811,9 @@ fn reasoning_capability_for_runner(
             options: strings(["low", "medium", "high", "xhigh", "max"]),
         }),
         BaseCodingAgent::Omp => Some(AgentRuntimeReasoningCapability::Effort {
-            options: strings(["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]),
+            options: strings([
+                "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+            ]),
         }),
         BaseCodingAgent::QoderCli => None,
         BaseCodingAgent::Amp
