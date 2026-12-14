@@ -1186,6 +1186,22 @@ async fn an_unmentioned_message_quoting_an_agent_replies_to_that_agent() {
         .expect("a member is picked");
     assert_eq!(picked.session_agent_id, reviewer.id);
 
+    // The send path, which records the targets, routes the same way.
+    let (resolved, missing) = runner
+        .resolve_message_deliveries(
+            &session,
+            ChatSenderType::User,
+            None,
+            &[],
+            &quoting.meta.0,
+            "please package it",
+        )
+        .await
+        .expect("resolve deliveries");
+    assert!(missing.is_empty());
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].member.session_agent_id, reviewer.id);
+
     // Without the quote, the follow-up still goes to the last speaker.
     let plain = test_message("please package it", json!({}));
     let picked = runner
