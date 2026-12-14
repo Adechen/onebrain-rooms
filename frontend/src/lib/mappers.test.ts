@@ -391,6 +391,27 @@ eq(
   undefined,
 );
 
+// ---- Interrupted agent runs ------------------------------------------------
+const timedOut: BackendChatMessage = {
+  ...userMsg,
+  id: 'm-timeout',
+  sender_type: 'agent',
+  sender_id: 'agent-codex',
+  content: 'Executor timed out after 2400s without session activity',
+  meta: { error: { content: 'Executor timed out after 2400s without session activity' } },
+};
+eq('timeout is an interruption', mapMessage(timedOut, { now }).interruption, 'timeout');
+eq(
+  'a finished reply is not interrupted',
+  mapMessage({ ...timedOut, meta: { run_id: 'r' } }, { now }).interruption,
+  undefined,
+);
+eq(
+  'user messages are never interrupted',
+  mapMessage({ ...timedOut, sender_type: 'user' }, { now }).interruption,
+  undefined,
+);
+
 // ---- Result ----------------------------------------------------------------
 if (failures > 0) {
   // eslint-disable-next-line no-console

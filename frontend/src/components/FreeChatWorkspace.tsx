@@ -21,6 +21,7 @@ import {
   useChatClearedAt,
 } from "@/context/workspace/chatScreenClear";
 import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
+import { latestMessageIdBySender } from "@/lib/runInterruption";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
@@ -423,6 +424,11 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     [displayedMessages, renderStartIndex],
   );
   const earlierMessageCount = renderStartIndex;
+  // Only an agent's latest message offers to continue an interrupted run.
+  const latestAgentMessageIds = useMemo(
+    () => latestMessageIdBySender(messages),
+    [messages],
+  );
   // Older messages the backend has that are not loaded yet (a long chat
   // loads its latest page first) and that would be shown.
   const canLoadEarlierMessages = canLoadEarlier({
@@ -2642,6 +2648,32 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                       messageFontSize={chatMessageFontSize}
                       onOpenArtifact={handleOpenArtifact}
                     />
+                  )}
+
+                  {msg.interruption && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-muted)]">
+                      <span>
+                        {t("chat.interruption.label", {
+                          reason: t(`chat.interruption.${msg.interruption}`),
+                        })}
+                      </span>
+                      {latestAgentMessageIds.get(msg.sender) === msg.id && (
+                        <button
+                          type="button"
+                          className="rounded border border-[var(--hairline)] px-2 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-2)]"
+                          onClick={() =>
+                            sendMessage(
+                              t("chat.interruption.resumePrompt", {
+                                agent: msg.sender,
+                                reason: t(`chat.interruption.${msg.interruption}`),
+                              }),
+                            )
+                          }
+                        >
+                          {t("chat.interruption.resume")}
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {msg.protocolRawOutput && (

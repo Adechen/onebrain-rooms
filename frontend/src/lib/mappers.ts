@@ -28,6 +28,7 @@ import type {
   WorkflowPlanGenerationMeta,
   WorkflowSidebarState,
 } from '@/types';
+import { interruptionFromMeta } from '@/lib/runInterruption';
 import type { ProjectMemberWithRuntime } from '../../../shared/types';
 import { parseStructuredAgentReply } from './parseStructuredReply';
 import { formatTokenUsage, summarizeTokenUsage } from './tokenUsage';
@@ -422,6 +423,8 @@ export const mapMessage = (
     protocolRetryNotice: isProtocolRetryNoticeMeta(backend.meta) || undefined,
     protocolRawOutput:
       backend.sender_type === 'system' ? protocolRawOutputFromMeta(backend.meta) : undefined,
+    interruption:
+      backend.sender_type === 'agent' ? interruptionFromMeta(backend.meta) : undefined,
     i18nKey: i18n?.key,
     i18nParams: i18n?.params,
     workflowCard: workflowCardType
