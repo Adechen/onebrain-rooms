@@ -369,52 +369,6 @@ impl ChatRunner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// The message a protocol retry runs: the same source message, asking for
-    /// the reply again with the reason the last one was rejected.
-    pub(super) fn protocol_retry_message(input: ProtocolRetryInput<'_>) -> ChatMessage {
-        let ProtocolRetryInput {
-            session_id,
-            source_message_id,
-            source_message_created_at,
-            source_message_content,
-            agent_name,
-            attempt,
-            previous_run_id,
-            error_code,
-            error_desc,
-            chain_depth,
-        } = input;
-        let content = format!(
-            "Your previous response was not a valid JSON array.\n\
-             Error: {error_desc}\n\n\
-             Retry the same input message below and respond with ONLY a JSON array matching the protocol format.\n\n\
-             Previous input message:\n\
-             <BEGIN_INPUT_MESSAGE>\n\
-             {source_message_content}\n\
-             <END_INPUT_MESSAGE>"
-        );
-        ChatMessage {
-            client_op_key: None,
-            id: source_message_id,
-            session_id,
-            sender_type: ChatSenderType::System,
-            sender_id: None,
-            sender_session_agent_id: None,
-            content,
-            mentions: sqlx::types::Json(vec![agent_name.to_string()]),
-            meta: sqlx::types::Json(serde_json::json!({
-                "protocol_retry": {
-                    "attempt": attempt,
-                    "previous_run_id": previous_run_id,
-                    "error_code": error_code,
-                },
-                "chain_depth": chain_depth,
-                "mentions": [agent_name],
-            })),
-            created_at: source_message_created_at,
-        }
-    }
-
     /// After a restart, a delivery whose last run asked for a protocol retry
     /// runs that retry, not the original message again. The retry is rebuilt
     /// from the notice the run left, as long as that notice is still the
@@ -468,18 +422,28 @@ impl ChatRunner {
             .get("error_detail")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("Invalid JSON output");
-        Some(Self::protocol_retry_message(ProtocolRetryInput {
-            session_id: source.session_id,
-            source_message_id: source.id,
-            source_message_created_at: source.created_at,
-            source_message_content: &source.content,
-            agent_name,
+        let (content, retry_meta) = Self::protocol_retry_input(
+            Some(source),
+            &source.content,
+            error_desc,
             attempt,
             previous_run_id,
-            error_code,
-            error_desc,
-            chain_depth: self.extract_chain_depth(&source.meta),
-        }))
+            &error_code,
+            self.extract_chain_depth(&source.meta),
+            agent_name,
+        );
+        Some(ChatMessage {
+            client_op_key: None,
+            id: source.id,
+            session_id: source.session_id,
+            sender_type: ChatSenderType::System,
+            sender_id: None,
+            sender_session_agent_id: None,
+            content,
+            mentions: sqlx::types::Json(vec![agent_name.to_string()]),
+            meta: sqlx::types::Json(retry_meta),
+            created_at: source.created_at,
+        })
     }
 
     pub(super) async fn persist_protocol_retry_attempt_message(
@@ -2209,18 +2173,4 @@ impl ChatRunner {
 
         Ok(())
     }
-}
-
-/// What [`ChatRunner::protocol_retry_message`] needs to rebuild a retry.
-pub(super) struct ProtocolRetryInput<'a> {
-    pub(super) session_id: Uuid,
-    pub(super) source_message_id: Uuid,
-    pub(super) source_message_created_at: chrono::DateTime<chrono::Utc>,
-    pub(super) source_message_content: &'a str,
-    pub(super) agent_name: &'a str,
-    pub(super) attempt: u32,
-    pub(super) previous_run_id: Uuid,
-    pub(super) error_code: String,
-    pub(super) error_desc: &'a str,
-    pub(super) chain_depth: u32,
 }
