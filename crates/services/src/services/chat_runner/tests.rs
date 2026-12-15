@@ -7069,6 +7069,27 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
     );
 }
 
+#[test]
+fn only_a_send_that_wakes_its_target_is_held_after_the_user_spoke() {
+    let send = |to: &str, intent: &str| json!({ "protocol": { "type": "send", "to": to, "intent": intent } });
+
+    for intent in ["request", "reply", "blocker"] {
+        assert!(
+            ChatRunner::should_hold_handoff(1, false, &send("claude", intent)),
+            "{intent} to a member is held"
+        );
+        assert!(!ChatRunner::should_hold_handoff(0, false, &send("claude", intent)));
+    }
+    // A notice wakes nobody, so it is never held and offers nothing to pass on.
+    for intent in ["notify", "confirm"] {
+        assert!(
+            !ChatRunner::should_hold_handoff(1, false, &send("claude", intent)),
+            "{intent} is not held"
+        );
+    }
+    assert!(!ChatRunner::should_hold_handoff(1, true, &send("you", "request")));
+}
+
 #[tokio::test]
 async fn quota_failover_learns_limit_and_picks_healthy_fallback_from_db() {
     use db::models::{

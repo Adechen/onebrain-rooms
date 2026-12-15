@@ -428,6 +428,26 @@ eq('a request is a handoff', notifiedToFromMeta(sendMeta('request'), []), undefi
 eq('a notify that woke its target (old row)', notifiedToFromMeta(sendMeta('notify'), ['codex']), undefined);
 eq('a notify to the user', notifiedToFromMeta(sendMeta('notify', 'you'), []), undefined);
 
+// A notice sent while the user spoke has no handoff to hold or pass on by hand.
+const heldSend = (intent: string, mentions: string[]) =>
+  mapMessage(
+    {
+      ...agentMsg,
+      mentions,
+      meta: {
+        ...sendMeta(intent, 'claude'),
+        handoff_held: { reason: 'user_message_during_run', target: 'claude', user_messages: 1 },
+      },
+    },
+    { agentNamesById: { 'agent-1': 'frontend' }, now },
+  );
+const heldNotice = heldSend('confirm', []);
+eq('a held notice is shown as a notice', heldNotice.notifiedTo, 'claude');
+eq('a held notice is not a paused handoff', heldNotice.handoffHeld, undefined);
+const heldRequest = heldSend('request', ['claude']);
+eq('a held request stays a paused handoff', heldRequest.handoffHeld?.target, 'claude');
+eq('a held request is not a notice', heldRequest.notifiedTo, undefined);
+
 if (failures > 0) {
   // eslint-disable-next-line no-console
   console.error(`\n${failures} assertion(s) failed.`);

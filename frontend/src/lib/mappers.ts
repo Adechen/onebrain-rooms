@@ -418,6 +418,10 @@ export const mapMessage = (
   opts: MapMessageOptions = {},
 ): Message => {
   const isUser = backend.sender_type === 'user';
+  const notifiedTo =
+    backend.sender_type === 'agent'
+      ? notifiedToFromMeta(backend.meta, backend.mentions)
+      : undefined;
   let sender: string;
   let avatar: string;
   let model: string | undefined;
@@ -498,11 +502,9 @@ export const mapMessage = (
       backend.sender_type === 'system' ? protocolRawOutputFromMeta(backend.meta) : undefined,
     interruption:
       backend.sender_type === 'agent' ? interruptionFromMeta(backend.meta) : undefined,
-    handoffHeld: handoffHeldFromMeta(backend.meta, backend.mentions),
-    notifiedTo:
-      backend.sender_type === 'agent'
-        ? notifiedToFromMeta(backend.meta, backend.mentions)
-        : undefined,
+    // A notify/confirm send woke nobody, so it has no handoff to hold or release.
+    handoffHeld: notifiedTo ? undefined : handoffHeldFromMeta(backend.meta, backend.mentions),
+    notifiedTo,
     handoffReleaseOf: handoffReleaseOfFromMeta(backend.meta),
     protocolRetryWithdrawn: isWithdrawnProtocolRetryMeta(backend.meta) || undefined,
     protocolRawFallback: isProtocolRawFallbackMeta(backend.meta) || undefined,

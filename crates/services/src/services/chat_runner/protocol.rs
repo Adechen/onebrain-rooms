@@ -832,6 +832,20 @@ impl ChatRunner {
         })
     }
 
+    /// Whether an agent send is posted as a held handoff instead of waking its
+    /// target: the user spoke during the run, the send goes to a member, and its
+    /// intent wakes that member at all. A notify/confirm send wakes nobody, so
+    /// there is nothing to hold (or for the user to pass on by hand).
+    pub(super) fn should_hold_handoff(
+        user_messages_during_run: usize,
+        to_user: bool,
+        send_meta: &serde_json::Value,
+    ) -> bool {
+        user_messages_during_run > 0
+            && !to_user
+            && !chat::parse_agent_send_mentions(send_meta).is_empty()
+    }
+
     /// Count user messages posted after `since` (excluding `source_message_id`)
     /// that affect a handoff from `sender_handle` to `target_handle`.
     pub(super) fn user_messages_affecting_handoff(
@@ -1459,7 +1473,8 @@ impl ChatRunner {
                 ),
                 _ => 0,
             };
-            let hold_handoff = user_messages_during_run > 0 && !to_user;
+            let hold_handoff =
+                Self::should_hold_handoff(user_messages_during_run, to_user, &meta);
             if hold_handoff {
                 let target_handle = target.trim().trim_start_matches('@');
                 meta["handoff_held"] = serde_json::json!({
