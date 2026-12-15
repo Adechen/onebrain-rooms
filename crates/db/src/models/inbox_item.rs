@@ -99,9 +99,24 @@ impl Default for InboxItemListFilter {
 }
 
 impl InboxItem {
+    /// Whether this item waits on a decision the user makes elsewhere (an
+    /// approval, a review, an input). Such an item is settled by its own
+    /// flow, so acknowledging a send must not mark it read.
+    pub fn awaits_user_decision(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "executor_approval"
+                | "workflow_input"
+                | "workflow_review"
+                | "workflow_final_review"
+                | "workflow_approval"
+                | "workflow_permission"
+        )
+    }
+
     /// Unread items in a chat that still ask something of the user. A plain
-    /// "agent replied" notice (`chat_message`) is only news, never an
-    /// unfinished task, so it does not hold the next send.
+    /// result notice (an agent replied, a workflow completed) is only news,
+    /// never an unfinished task, so it does not hold the next send.
     pub async fn pending_for_session(
         pool: &SqlitePool,
         session_id: Uuid,
@@ -109,7 +124,7 @@ impl InboxItem {
         sqlx::query_as::<_, Self>(&format!(
             "SELECT {INBOX_ITEM_COLUMNS} FROM inbox_items \
              WHERE session_id = ?1 AND read_at IS NULL AND archived_at IS NULL \
-             AND kind <> 'chat_message' \
+             AND kind NOT IN ('chat_message', 'workflow_execution_completed') \
              ORDER BY created_at DESC, id DESC LIMIT 50"
         ))
         .bind(session_id)
@@ -355,13 +370,24 @@ mod tests {
     async fn pending_is_scoped_and_excludes_read_archived_and_reply_notices() {
         let pool = setup_pool().await;
         let session = Uuid::new_v4();
-        for key in ["pending", "read", "archived", "other", "replied"] {
+        for key in [
+            "pending",
+            "read",
+            "archived",
+            "other",
+            "replied",
+            "completed",
+        ] {
             let mut data = upsert_data(key, key);
             if key != "other" {
                 data.session_id = Some(session);
             }
             if key == "replied" {
                 data.kind = "chat_message".to_string();
+                data.severity = InboxItemSeverity::Info;
+            }
+            if key == "completed" {
+                data.kind = "workflow_execution_completed".to_string();
                 data.severity = InboxItemSeverity::Info;
             }
             let item = InboxItem::upsert(&pool, &data, Uuid::new_v4())

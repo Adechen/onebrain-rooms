@@ -287,13 +287,15 @@ async fn admit_free_chat(
         None
     };
     if is_free_chat && *sender_type == ChatSenderType::User && force {
-        // "Dispatch anyway" acknowledges what was listed: mark it read so the
-        // same items do not stop every later send in this chat.
+        // "Dispatch anyway" acknowledges the failures that were listed: mark
+        // them read so they do not stop every later send in this chat.
+        // Approvals and requests for input keep their own flow and stay unread.
         let inbox = services::services::inbox::InboxService::new();
         let ids: Vec<Uuid> = inbox
             .pending_for_session(pool, session_id)
             .await?
             .iter()
+            .filter(|item| !item.awaits_user_decision())
             .map(|item| item.id)
             .collect();
         inbox.mark_many_read(pool, &ids).await?;
@@ -1146,7 +1148,7 @@ mod tests {
                 .unwrap(),
         );
 
-        // "Agent replied" notices are news, not unfinished work.
+        // Result notices (a reply, a finished workflow) are news, not unfinished work.
         let insert = |kind: &'static str| {
             sqlx::query("INSERT INTO inbox_items (id, session_id, kind, severity, title, source_type, dedupe_key, created_at, updated_at) VALUES (?1, ?2, ?3, 'info', 'x', 'chat_message', 'k' || hex(?1), datetime('now'), datetime('now'))")
                 .bind(uuid::Uuid::new_v4())
@@ -1154,6 +1156,10 @@ mod tests {
                 .bind(kind)
         };
         insert("chat_message").execute(&pool).await.unwrap();
+        insert("workflow_execution_completed")
+            .execute(&pool)
+            .await
+            .unwrap();
         drop(
             admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false)
                 .await
@@ -1175,6 +1181,24 @@ mod tests {
                 .await
                 .unwrap(),
         );
+        // A pending approval holds the send too, but "dispatch anyway" leaves
+        // it unread: its own flow settles it.
+        insert("executor_approval").execute(&pool).await.unwrap();
+        drop(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), true)
+                .await
+                .unwrap(),
+        );
+        let unread: (String,) =
+            sqlx::query_as("SELECT kind FROM inbox_items WHERE read_at IS NULL AND kind NOT IN ('chat_message', 'workflow_execution_completed')")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(unread.0, "executor_approval");
+        assert!(matches!(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false).await,
+            Err(crate::error::ApiError::NeedsAck(_))
+        ));
     }
 
     #[test]
