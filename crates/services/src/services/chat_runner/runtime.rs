@@ -2681,16 +2681,31 @@ impl ChatRunner {
                         let delivery_service = QueuedMessageService::new();
                         let current_delivery =
                             delivery_service.find_by_run_id(&db.pool, run_id).await;
+                        // Stop pressed after the CLI exited still stops: no
+                        // protocol retry starts behind the user's back.
+                        if protocol_retry_request.is_some()
+                            && matches!(
+                                &current_delivery,
+                                Ok(Some(delivery)) if delivery.status == QueuedMessageStatus::Stopping
+                            )
+                        {
+                            tracing::info!(
+                                session_id = %session_id,
+                                run_id = %run_id,
+                                "protocol retry dropped because the run was stopped"
+                            );
+                            protocol_retry_request = None;
+                        }
                         let finalization_mode = delivery_finalization(
                             protocol_retry_request.is_some(),
                             quota_failover_request.is_some(),
                         );
-                        let (finalization_applied, next_queued_entry) = match current_delivery {
+                        let (finalization_applied, mut next_queued_entry) = match current_delivery {
                             Ok(Some(delivery)) if final_state == ChatSessionAgentState::Idle => {
                                 let finalization =
                                     if finalization_mode == DeliveryFinalization::RequeueForRetry {
                                         delivery_service
-                                            .requeue_completed_run_for_retry_cas(
+                                            .rearm_completed_run_for_retry_cas(
                                                 &db.pool,
                                                 run_id,
                                                 session_agent_id,
@@ -2940,6 +2955,8 @@ impl ChatRunner {
                                     agent_name = %retry_agent_name,
                                     "dispatching protocol retry after current run reached idle"
                                 );
+                                // The finalizer claimed the delivery for this retry.
+                                let retry_delivery = next_queued_entry.take();
                                 let retry_member = runner
                                     .resolve_session_agent_by_id(session_id, session_agent_id)
                                     .await;
@@ -2966,7 +2983,9 @@ impl ChatRunner {
                                                     .run_agent_internal(
                                                         AgentRunTarget {
                                                             member,
-                                                            claimed_queue_id: None,
+                                                            claimed_queue_id: retry_delivery
+                                                                .as_ref()
+                                                                .map(|delivery| delivery.id),
                                                         },
                                                         &retry_message,
                                                         retry_track_source,
@@ -2988,6 +3007,29 @@ impl ChatRunner {
                                         error = %err,
                                         "protocol retry run failed to dispatch"
                                     );
+                                    // Release the held delivery, or the member's
+                                    // queue would wait behind it forever.
+                                    if let Some(delivery) = retry_delivery
+                                        && let Err(err) = delivery_service
+                                            .transition_status_cas(
+                                                &db.pool,
+                                                delivery.id,
+                                                delivery.revision,
+                                                QueuedMessageStatus::Starting,
+                                                QueuedMessageStatus::Cancelled,
+                                            )
+                                            .await
+                                    {
+                                        tracing::warn!(
+                                            session_id = %session_id,
+                                            delivery_id = %delivery.id,
+                                            error = %err,
+                                            "failed to release the protocol retry's delivery"
+                                        );
+                                    }
+                                    runner
+                                        .emit_member_queue_update(session_id, session_agent_id)
+                                        .await;
                                 }
                                 break;
                             }
