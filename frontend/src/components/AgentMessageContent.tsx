@@ -11,7 +11,7 @@ import { createBatchedRequests, withRetries } from "@/lib/batchedRequests";
 import { clearLiveReply, useLiveReplyText } from "@/lib/liveReplyStore";
 import {
   streamingStructuredReplyFromLines,
-  streamingStructuredReplyText,
+  liveStructuredReplyText,
 } from "@/lib/streamingReply";
 import {
   flattenRunFileChanges,
@@ -272,7 +272,7 @@ export const AgentMessageContent = React.memo(function AgentMessageContent({
   const replyText =
     message.replyText ??
     (isRunning
-      ? (streamingStructuredReplyText(visibleMessageText) ?? streamingReplyText)
+      ? (liveStructuredReplyText(visibleMessageText) ?? streamingReplyText)
       : null) ??
     visibleMessageText;
   const hasReplyText = replyText.trim().length > 0;

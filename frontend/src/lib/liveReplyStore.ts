@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { streamingStructuredReplyText } from './streamingReply';
+import { liveStructuredReplyText } from './streamingReply';
 
 /**
  * The assistant text of each running run, as the server streams it word by
@@ -74,60 +74,9 @@ export const clearLiveReply = (runId: string) => {
 export const getLiveReplyText = (runId: string | undefined) =>
   (runId && texts.get(runId)) || '';
 
-/**
- * Where the protocol array starts in streamed text: at the start, after a
- * newline, or else right after narration (`I'll check.[{"type"...`). A quoted
- * array inside a JSON string has escaped quotes (`[{\"`), so it never matches.
- */
-const PROTOCOL_OPENING = /(?:^|\n)\s*(?:```(?:json)?\s*)?\[\s*(?:\{|$)|\[\s*\{\s*"/g;
-
-/** Index just past the `]` that closes the array at `start`, or -1 while it is open. */
-const arrayEnd = (text: string, start: number): number => {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === '[' || ch === '{') depth += 1;
-    else if (ch === ']' || ch === '}') {
-      depth -= 1;
-      if (depth === 0) return i + 1;
-    }
-  }
-  return -1;
-};
-
-/**
- * The send text so far of a streamed protocol reply; null if it is not one.
- * Narration may quote an example array before the reply, so a later array
- * that starts after a complete one wins over it, and a candidate that shows
- * nothing gives way to a later one. Arrays inside an open candidate belong
- * to it and are not tried. The backend's parse follows the same rule
- * (`last_separate_protocol_array`), so the kept reply is the one that streamed.
- */
-export const liveStructuredReplyText = (text: string): string | null => {
-  let found: string | null = null;
-  let best: string | null = null;
-  let candidateEnd = 0;
-  for (const match of text.matchAll(PROTOCOL_OPENING)) {
-    const start = text.indexOf('[', match.index);
-    if (start < candidateEnd) continue;
-    const reply = streamingStructuredReplyText(text.slice(start));
-    if (reply) best = reply;
-    found ??= reply;
-    const end = arrayEnd(text, start);
-    if (end < 0) break;
-    candidateEnd = end;
-  }
-  return best ?? found;
-};
+// The rule that picks the reply among arrays is shared with the activity
+// line path, so it lives with the other streaming parsers.
+export { liveStructuredReplyText } from './streamingReply';
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);

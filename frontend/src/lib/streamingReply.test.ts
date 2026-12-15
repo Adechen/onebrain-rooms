@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { streamingStructuredReplyText } from './streamingReply';
+import { streamingStructuredReplyFromLines, streamingStructuredReplyText } from './streamingReply';
 import { parseStructuredAgentReply } from './parseStructuredReply';
 
 const read = streamingStructuredReplyText;
@@ -86,3 +86,15 @@ assert.equal(
 assert.equal(streamingStructuredReplyText('[{"type":"send","to":"user","message":"部分'), '部分');
 
 console.log('streamingReply line tests passed');
+
+// The line path follows the same rule as the word-by-word stream: a longer
+// complete example before the reply never wins over it.
+assert.equal(
+  streamingStructuredReplyFromLines([
+    'Example:',
+    '[{"type":"send","to":"you","content":"This is a longer example reply"}]',
+    'Reply:',
+    '[{"type":"send","to":"you","content":"Actual"}]',
+  ]),
+  'Actual',
+);

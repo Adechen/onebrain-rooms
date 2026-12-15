@@ -152,24 +152,67 @@ export const streamingStructuredReplyText = (text: string): string | null => {
     .join('\n\n');
 };
 
-/** A line that can open a protocol reply: `[`, `[{...`, or a ```json fence. */
-const PROTOCOL_OPENING_LINE = /^(?:`{3}(?:json)?\s*$|`{0,3}(?:json)?\s*\[\s*(?:\{|$))/i;
-
 /**
  * The visible reply of a structured reply streaming as assistant activity
- * lines (split on newlines, trimmed). An agent may narrate before it writes
- * the reply, so read from the first line that opens a protocol array; a later
- * opening (a pretty-printed nested `[`) is tried only if that shows nothing.
+ * lines (split on newlines, trimmed). Read with the same rule as the word by
+ * word stream (`liveStructuredReplyText`), so the two never show different
+ * arrays: narration and complete examples before the reply are skipped.
  */
 export const streamingStructuredReplyFromLines = (
   lines: readonly string[],
-): string | null => {
-  let found: string | null = null;
-  for (let start = 0; start < lines.length; start += 1) {
-    if (!PROTOCOL_OPENING_LINE.test(lines[start])) continue;
-    const text = streamingStructuredReplyText(lines.slice(start).join('\n'));
-    if (text) return text;
-    found ??= text;
+): string | null => liveStructuredReplyText(lines.join('\n'));
+
+/**
+ * Where the protocol array starts in streamed text: at the start, after a
+ * newline, or else right after narration (`I'll check.[{"type"...`). A quoted
+ * array inside a JSON string has escaped quotes (`[{\"`), so it never matches.
+ */
+const PROTOCOL_OPENING = /(?:^|\n)\s*(?:```(?:json)?\s*)?\[\s*(?:\{|$)|\[\s*\{\s*"/g;
+
+/** Index just past the `]` that closes the array at `start`, or -1 while it is open. */
+const arrayEnd = (text: string, start: number): number => {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '[' || ch === '{') depth += 1;
+    else if (ch === ']' || ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
   }
-  return found;
+  return -1;
+};
+
+/**
+ * The send text so far of a streamed protocol reply; null if it is not one.
+ * Narration may quote an example array before the reply, so a later array
+ * that starts after a complete one wins over it, and a candidate that shows
+ * nothing gives way to a later one. Arrays inside an open candidate belong
+ * to it and are not tried. The backend's parse follows the same rule
+ * (`last_separate_protocol_array`), so the kept reply is the one that streamed.
+ */
+export const liveStructuredReplyText = (text: string): string | null => {
+  let found: string | null = null;
+  let best: string | null = null;
+  let candidateEnd = 0;
+  for (const match of text.matchAll(PROTOCOL_OPENING)) {
+    const start = text.indexOf('[', match.index);
+    if (start < candidateEnd) continue;
+    const reply = streamingStructuredReplyText(text.slice(start));
+    if (reply) best = reply;
+    found ??= reply;
+    const end = arrayEnd(text, start);
+    if (end < 0) break;
+    candidateEnd = end;
+  }
+  return best ?? found;
 };
