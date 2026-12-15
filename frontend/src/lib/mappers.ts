@@ -227,6 +227,12 @@ export const handoffHeldFromMeta = (
   return { reason, target, userMessages };
 };
 
+/** The agent's raw text kept after every protocol retry failed. */
+const isProtocolRawFallbackMeta = (meta: JsonValue | undefined): boolean => {
+  const protocol = jsonObject(jsonObject(meta)?.protocol);
+  return protocol?.mode === 'raw_fallback';
+};
+
 const referenceMessageIdFromMeta = (
   meta: JsonValue | undefined,
 ): string | undefined => {
@@ -465,6 +471,7 @@ export const mapMessage = (
       backend.sender_type === 'agent' ? interruptionFromMeta(backend.meta) : undefined,
     handoffHeld: handoffHeldFromMeta(backend.meta, backend.mentions),
     handoffReleaseOf: handoffReleaseOfFromMeta(backend.meta),
+    protocolRawFallback: isProtocolRawFallbackMeta(backend.meta) || undefined,
     i18nKey: i18n?.key,
     i18nParams: i18n?.params,
     workflowCard: workflowCardType
