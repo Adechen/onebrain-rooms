@@ -524,6 +524,8 @@
   "chat.sendFailed": "送信されませんでした",
   "chat.sendFailedRetry": "再送信",
   "chat.sendFailedDiscard": "破棄",
+  "chat.dispatchCancel": "キャンセル",
+  "chat.dispatchCancelled": "送信前にキャンセルしました",
   "lazyLoad.failed": "この画面を読み込めませんでした。接続が切れた可能性があります。",
   "lazyLoad.retry": "再試行",
   "lazyLoad.reload": "アプリを再読み込み",

@@ -343,12 +343,13 @@ export const FreeChatApprovalTray: React.FC<FreeChatApprovalTrayProps> = ({
           <p>{(locale === 'zh' || locale === 'zh-TW') ? (locale === 'zh-TW' ? '上一次任務還沒收口' : '上一次任务还没收口') : 'The previous task still needs attention'}</p>
           {showPending && <div className="my-2 text-xs text-[var(--ink-subtle)]">
             <p>{(locale === 'zh' || locale === 'zh-TW') ? (locale === 'zh-TW' ? '未完成投遞：' : '未完成投递：') : 'Pending deliveries: '}{acknowledgement.pending.active_count}</p>
-            <ul>{acknowledgement.pending.items.map(item => <li key={item.id}>{item.title}</li>)}</ul>
+            <ul className="max-h-40 overflow-y-auto">{acknowledgement.pending.items.map(item => <li key={item.id}>{item.title}</li>)}</ul>
           </div>}
           {acknowledgement.error && <p role="alert">{acknowledgement.error}</p>}
           <div className="mt-2 flex gap-2">
             <button type="button" onClick={() => setShowPending(value => !value)} className="rounded-lg border border-[var(--hairline)] px-3 py-1.5">{(locale === 'zh' || locale === 'zh-TW') ? '看一下' : 'Review'}</button>
             <button type="button" disabled={acknowledgement.busy} onClick={() => void acknowledgement.retry()} className="rounded-lg bg-[var(--primary)] px-3 py-1.5 text-[var(--on-primary)] disabled:opacity-50">{(locale === 'zh' || locale === 'zh-TW') ? '仍然派' : 'Dispatch anyway'}</button>
+            <button type="button" disabled={acknowledgement.busy} onClick={() => { setShowPending(false); acknowledgement.cancel(); }} className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 disabled:opacity-50">{translate('chat.dispatchCancel', 'Cancel')}</button>
           </div>
         </div>
       )}

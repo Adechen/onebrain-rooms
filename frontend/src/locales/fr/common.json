@@ -524,6 +524,8 @@
   "chat.sendFailed": "Non envoyé",
   "chat.sendFailedRetry": "Renvoyer",
   "chat.sendFailedDiscard": "Supprimer",
+  "chat.dispatchCancel": "Annuler",
+  "chat.dispatchCancelled": "Annulé avant l’envoi",
   "lazyLoad.failed": "Impossible de charger cette vue. La connexion a peut-être été interrompue.",
   "lazyLoad.retry": "Réessayer",
   "lazyLoad.reload": "Recharger l’app",

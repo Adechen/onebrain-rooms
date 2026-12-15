@@ -2112,10 +2112,15 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           await upload();
         } catch (error) {
           if (!(error instanceof NeedsAckError) || !requestDispatchAcknowledgement) throw error;
-          requestDispatchAcknowledgement(activeSessionId, error.pending, async () => {
-            await upload(true);
-            await refreshMessages();
-          });
+          requestDispatchAcknowledgement(
+            activeSessionId,
+            error.pending,
+            async () => {
+              await upload(true);
+              await refreshMessages();
+            },
+            () => showToast(t("chat.dispatchCancelled")),
+          );
           return "accepted";
         }
         await refreshMessages();

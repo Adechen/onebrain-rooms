@@ -17,6 +17,8 @@ export class NeedsAckError extends Error {
 export interface DispatchAcknowledgement {
   pending: NeedsAckDetails;
   retry: () => Promise<void>;
+  /** Drops this blocked send without dispatching it. */
+  cancel: () => void;
   busy?: boolean;
   error?: string;
 }

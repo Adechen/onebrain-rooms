@@ -2089,49 +2089,58 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       })
       .catch((err) => {
         if (err instanceof NeedsAckError) {
-          requestDispatchAcknowledgement(sid, err.pending, async () => {
-            const response = await persistMessage(true);
-            upsertStreamedMessage(sid, mapBackendChatMessage(response.message));
-            applyChatRuntimeSnapshot(response.runtime);
-            options.onSettled?.(true);
-          });
-          return;
-        }
-        const reason = err instanceof Error && err.message ? err.message : t('chat.sendFailed');
-        const current = filterMessagesForSession(sid, allMessagesRef.current[sid] ?? []);
-        const outcome = failedSendOutcome(current, userMsgId, options);
-        if (outcome === 'arrived') {
-          // Saved after all (the answer was lost, the stream brought it).
-          options.onSettled?.(true);
-          return;
-        }
-        options.onSettled?.(false);
-        showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
-        if (outcome === 'drop') {
-          // The caller's own button is the one way to send it again.
-          removeLocalMessage(sid, userMsgId);
-          return;
-        }
-        // The message stays marked unsent, to be sent again under the same
-        // id or dropped. It is never answered locally, which would look
-        // like a real reply.
-        failedSendsRef.current.set(userMsgId, { text, options });
-        setAllMessages((prev) => {
-          const current = filterMessagesForSession(sid, prev[sid] ?? []);
-          const failed = { ...userMsg, sendFailed: reason };
-          const hasUserMessage = current.some(
-            (message) => userMessageClientId(message) === userMsgId,
+          requestDispatchAcknowledgement(
+            sid,
+            err.pending,
+            async () => {
+              const response = await persistMessage(true);
+              upsertStreamedMessage(sid, mapBackendChatMessage(response.message));
+              applyChatRuntimeSnapshot(response.runtime);
+              options.onSettled?.(true);
+            },
+            // Cancelled: the message is kept as unsent, to retry or discard.
+            () => markSendFailed(t('chat.dispatchCancelled'), false),
           );
-          return {
-            ...prev,
-            [sid]: hasUserMessage
-              ? current.map((message) =>
-                  userMessageClientId(message) === userMsgId ? failed : message,
-                )
-              : [...current, failed],
-          };
-        });
+          return;
+        }
+        markSendFailed(err instanceof Error && err.message ? err.message : t('chat.sendFailed'));
       });
+
+    function markSendFailed(reason: string, notify = true) {
+      const current = filterMessagesForSession(sid, allMessagesRef.current[sid] ?? []);
+      const outcome = failedSendOutcome(current, userMsgId, options);
+      if (outcome === 'arrived') {
+        // Saved after all (the answer was lost, the stream brought it).
+        options.onSettled?.(true);
+        return;
+      }
+      options.onSettled?.(false);
+      if (notify) showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
+      if (outcome === 'drop') {
+        // The caller's own button is the one way to send it again.
+        removeLocalMessage(sid, userMsgId);
+        return;
+      }
+      // The message stays marked unsent, to be sent again under the same
+      // id or dropped. It is never answered locally, which would look
+      // like a real reply.
+      failedSendsRef.current.set(userMsgId, { text, options });
+      setAllMessages((prev) => {
+        const current = filterMessagesForSession(sid, prev[sid] ?? []);
+        const failed = { ...userMsg, sendFailed: reason };
+        const hasUserMessage = current.some(
+          (message) => userMessageClientId(message) === userMsgId,
+        );
+        return {
+          ...prev,
+          [sid]: hasUserMessage
+            ? current.map((message) =>
+                userMessageClientId(message) === userMsgId ? failed : message,
+              )
+            : [...current, failed],
+        };
+      });
+    }
   };
 
   const removeLocalMessage = (sessionId: string, messageId: string) => {

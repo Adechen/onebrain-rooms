@@ -783,7 +783,7 @@ export const useWorkspaceChatRuntime = (options: ChatRuntimeOptions) => {
 export function useDispatchAcknowledgements() {
   type Entry = import('@/lib/chatQueueApi').DispatchAcknowledgement & { id: symbol };
   const [queues, setQueues] = useState<Record<string, Entry[]>>({});
-  const requestDispatchAcknowledgement = useCallback((sessionId: string, pending: import('@/lib/chatQueueApi').NeedsAckDetails, retry: () => Promise<void>) => {
+  const requestDispatchAcknowledgement = useCallback((sessionId: string, pending: import('@/lib/chatQueueApi').NeedsAckDetails, retry: () => Promise<void>, onCancel?: () => void) => {
     const id = Symbol('dispatch');
     let running = false;
     const update = (change: (entries: Entry[]) => Entry[]) => setQueues(current => {
@@ -802,7 +802,12 @@ export function useDispatchAcknowledgements() {
         update(entries => entries.map(entry => entry.id === id ? { ...entry, busy: false, error: error instanceof Error ? error.message : String(error) } : entry));
       } finally { running = false; }
     };
-    update(entries => [...entries, { id, pending, retry: confirm }]);
+    const cancel = () => {
+      if (running) return;
+      update(entries => entries.filter(entry => entry.id !== id));
+      onCancel?.();
+    };
+    update(entries => [...entries, { id, pending, retry: confirm, cancel }]);
   }, []);
   // Multiple blocked sends stay reviewable; confirming one never auto-dispatches another.
   const dispatchAcknowledgements = Object.fromEntries(Object.entries(queues).map(([session, entries]) => [session, entries[0]]));

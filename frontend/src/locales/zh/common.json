@@ -524,6 +524,8 @@
   "chat.sendFailed": "未发送",
   "chat.sendFailedRetry": "重新发送",
   "chat.sendFailedDiscard": "舍弃",
+  "chat.dispatchCancel": "取消",
+  "chat.dispatchCancelled": "已取消，未发送",
   "lazyLoad.failed": "此画面无法加载，可能是网络中断。",
   "lazyLoad.retry": "重试",
   "lazyLoad.reload": "重新加载应用",

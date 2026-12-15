@@ -29,6 +29,16 @@ assert.equal(state.dispatchAcknowledgements.session.pending.active_count, 2);
 await act(async () => state.dispatchAcknowledgements.session.retry());
 assert.equal(state.dispatchAcknowledgements.session.error, 'offline');
 assert.equal(state.dispatchAcknowledgements.session.busy, false);
+let cancelled = 0;
+await act(async () => {
+  state.requestDispatchAcknowledgement('other', { active_count: 0, items: [] }, async () => { throw new Error('must not send'); }, () => { cancelled++; });
+});
+await act(async () => state.dispatchAcknowledgements.other.cancel());
+assert.equal(cancelled, 1, 'cancel reports back once');
+assert.equal(state.dispatchAcknowledgements.other, undefined, 'cancel closes the card without sending');
+assert.equal(state.dispatchAcknowledgements.session.pending.active_count, 2, 'cancel in one chat leaves others alone');
+await act(async () => state.dispatchAcknowledgements.session.cancel());
+assert.equal(state.dispatchAcknowledgements.session, undefined);
 await act(async () => root.unmount());
 dom.window.close();
 console.log('dispatch acknowledgement queue tests passed');
