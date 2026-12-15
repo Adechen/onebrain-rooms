@@ -2243,10 +2243,24 @@ impl ChatRunner {
         Some((intent, meaning))
     }
 
+    /// The visible text of a send: `@target` and the content. A content that
+    /// already opens with `@target` (agents often address the member
+    /// themselves) is not given a second one.
     pub(super) fn build_send_message_content(target: &str, content: &str) -> String {
         let content = content.trim();
         if content.is_empty() {
-            format!("@{target}")
+            return format!("@{target}");
+        }
+        let mention = format!("@{target}");
+        let already_addressed = content
+            .get(..mention.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&mention))
+            && content[mention.len()..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+        if already_addressed {
+            content.to_string()
         } else {
             format!("@{target} {content}")
         }

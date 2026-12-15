@@ -7697,3 +7697,26 @@ fn parse_agent_protocol_messages_reads_past_an_invalid_example_on_a_crlf_line() 
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].content, "Done");
 }
+
+#[test]
+fn build_send_message_content_does_not_repeat_a_mention_the_agent_wrote() {
+    assert_eq!(
+        ChatRunner::build_send_message_content("codex", "@codex 請複審"),
+        "@codex 請複審"
+    );
+    assert_eq!(
+        ChatRunner::build_send_message_content("codex", "@Codex\n請複審"),
+        "@Codex\n請複審"
+    );
+    assert_eq!(ChatRunner::build_send_message_content("codex", "@codex"), "@codex");
+    // A different member that only starts with the same letters still gets the prefix.
+    assert_eq!(
+        ChatRunner::build_send_message_content("codex", "@codex2 看一下"),
+        "@codex @codex2 看一下"
+    );
+    assert_eq!(
+        ChatRunner::build_send_message_content("codex", "請複審"),
+        "@codex 請複審"
+    );
+    assert_eq!(ChatRunner::build_send_message_content("codex", "  "), "@codex");
+}
