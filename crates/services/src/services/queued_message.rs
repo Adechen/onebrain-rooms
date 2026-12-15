@@ -756,6 +756,48 @@ impl QueuedMessageService {
         }
     }
 
+    /// [`Self::finalize_completed_run_cas`], unless Stop got there first. Stop
+    /// can land between reading the delivery and this CAS; the CAS then misses
+    /// and the run still has to finish stopping, claiming the next message, or
+    /// the delivery stays `stopping` and blocks the member's queue. Returns the
+    /// finalization and whether it finished a stop instead.
+    pub async fn finalize_completed_run_unless_stopped(
+        &self,
+        pool: &SqlitePool,
+        run_id: Uuid,
+        session_agent_id: Uuid,
+        expected_delivery_revision: i64,
+        claim_next: bool,
+    ) -> Result<(RunQueueFinalization, bool), sqlx::Error> {
+        let completed = self
+            .finalize_completed_run_cas(
+                pool,
+                run_id,
+                session_agent_id,
+                expected_delivery_revision,
+                claim_next,
+            )
+            .await?;
+        if completed.applied {
+            return Ok((completed, false));
+        }
+        match self.find_by_run_id(pool, run_id).await? {
+            Some(delivery) if delivery.status == QueuedMessageStatus::Stopping => {
+                let stopped = self
+                    .finalize_completed_run_cas(
+                        pool,
+                        run_id,
+                        session_agent_id,
+                        delivery.revision,
+                        true,
+                    )
+                    .await?;
+                Ok((stopped, true))
+            }
+            _ => Ok((completed, false)),
+        }
+    }
+
     /// Atomically move the member to dead and finalize the queue row guarded by `run_id`.
     pub async fn finalize_failed_run(
         &self,
@@ -2046,6 +2088,63 @@ mod tests {
             .expect("repeat stale finalization");
         assert!(!stale.applied);
         assert!(stale.next.is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_between_the_read_and_a_held_completion_still_finishes_the_stop() {
+        // A run asking for a quota failover completes and holds its queue; a
+        // Stop landing before that CAS must still finish and move the queue on.
+        let pool = setup_pool().await;
+        let service = QueuedMessageService::new();
+        let member = Uuid::new_v4();
+        let first_data = sample_create(member);
+        insert_running_member(&pool, member, &first_data).await;
+        service
+            .create_queued(&pool, &first_data)
+            .await
+            .expect("create first queue row");
+        let claimed = service
+            .claim_next(&pool, member)
+            .await
+            .expect("claim first")
+            .expect("first claimed");
+        let run_id = Uuid::new_v4();
+        let observed = service
+            .bind_run(&pool, claimed.id, run_id)
+            .await
+            .expect("bind run")
+            .expect("run bound");
+        let later = service
+            .create_queued(&pool, &sample_create(member))
+            .await
+            .expect("create later queue row");
+        service
+            .transition_run_to_stopping_cas(
+                &pool,
+                observed.id,
+                observed.revision,
+                QueuedMessageStatus::Running,
+                run_id,
+                member,
+            )
+            .await
+            .expect("stop CAS")
+            .expect("stop applied");
+
+        let (finalization, stopped) = service
+            .finalize_completed_run_unless_stopped(&pool, run_id, member, observed.revision, false)
+            .await
+            .expect("finalize after the missed CAS");
+        assert!(stopped);
+        assert!(finalization.applied);
+        let done = service
+            .find_by_run_id(&pool, run_id)
+            .await
+            .expect("load delivery")
+            .expect("delivery");
+        assert_eq!(done.status, QueuedMessageStatus::Completed);
+        // The stop claims the next message even though the failover would have held it.
+        assert_eq!(finalization.next.map(|next| next.id), Some(later.id));
     }
 
     #[tokio::test]

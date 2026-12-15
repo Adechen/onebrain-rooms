@@ -2682,20 +2682,27 @@ impl ChatRunner {
                         let current_delivery =
                             delivery_service.find_by_run_id(&db.pool, run_id).await;
                         // Stop pressed after the CLI exited still stops: no
-                        // protocol retry starts behind the user's back.
-                        if protocol_retry_request.is_some()
-                            && matches!(
-                                &current_delivery,
-                                Ok(Some(delivery)) if delivery.status == QueuedMessageStatus::Stopping
-                            )
-                        {
-                            tracing::info!(
-                                session_id = %session_id,
-                                run_id = %run_id,
-                                "protocol retry dropped because the run was stopped"
-                            );
-                            protocol_retry_request = None;
-                            runner.withdraw_protocol_retry_notice(session_id, run_id).await;
+                        // protocol retry or quota failover starts behind the
+                        // user's back.
+                        if matches!(
+                            &current_delivery,
+                            Ok(Some(delivery)) if delivery.status == QueuedMessageStatus::Stopping
+                        ) {
+                            if protocol_retry_request.take().is_some() {
+                                tracing::info!(
+                                    session_id = %session_id,
+                                    run_id = %run_id,
+                                    "protocol retry dropped because the run was stopped"
+                                );
+                                runner.withdraw_protocol_retry_notice(session_id, run_id).await;
+                            }
+                            if quota_failover_request.take().is_some() {
+                                tracing::info!(
+                                    session_id = %session_id,
+                                    run_id = %run_id,
+                                    "quota failover dropped because the run was stopped"
+                                );
+                            }
                         }
                         let finalization_mode = delivery_finalization(
                             protocol_retry_request.is_some(),
@@ -2735,8 +2742,11 @@ impl ChatRunner {
                                             Err(err) => Err(err),
                                         }
                                     } else {
-                                        delivery_service
-                                            .finalize_completed_run_cas(
+                                        // Stop can land after the read above too: the
+                                        // run finishes stopping, and a quota failover
+                                        // it asked for does not start.
+                                        match delivery_service
+                                            .finalize_completed_run_unless_stopped(
                                                 &db.pool,
                                                 run_id,
                                                 session_agent_id,
@@ -2745,6 +2755,21 @@ impl ChatRunner {
                                                     == DeliveryFinalization::CompleteAndClaimNext,
                                             )
                                             .await
+                                        {
+                                            Ok((finalization, stopped)) => {
+                                                if stopped
+                                                    && quota_failover_request.take().is_some()
+                                                {
+                                                    tracing::info!(
+                                                        session_id = %session_id,
+                                                        run_id = %run_id,
+                                                        "quota failover dropped because the run was stopped"
+                                                    );
+                                                }
+                                                Ok(finalization)
+                                            }
+                                            Err(err) => Err(err),
+                                        }
                                     };
                                 match finalization {
                                     Ok(finalization) => (finalization.applied, finalization.next),
