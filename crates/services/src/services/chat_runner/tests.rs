@@ -7720,3 +7720,38 @@ fn build_send_message_content_does_not_repeat_a_mention_the_agent_wrote() {
     );
     assert_eq!(ChatRunner::build_send_message_content("codex", "  "), "@codex");
 }
+
+#[tokio::test]
+async fn a_stopped_quota_failover_marks_its_switch_notice_cancelled() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+    let notice_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO chat_messages (id, session_id, sender_type, content, meta) VALUES (?, ?, 'system', ?, ?)",
+    )
+    .bind(notice_id)
+    .bind(session_id)
+    .bind("claude-code quota -> switched to codex (Team Brain synced)")
+    .bind(serde_json::json!({"quota_failover_notice": {"from": "claude-code", "to": "codex"}}).to_string())
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let mut events = runner.subscribe(session_id);
+    runner.withdraw_quota_failover_notice(session_id, notice_id).await;
+    match events.try_recv() {
+        Ok(ChatStreamEvent::MessageUpdated { message }) => {
+            assert!(message.content.ends_with("(cancelled: the run was stopped)"));
+            assert_eq!(
+                message.meta["quota_failover_notice"]["cancelled"],
+                serde_json::json!(true)
+            );
+        }
+        other => panic!("expected the cancelled notice as an update, got {other:?}"),
+    }
+    // Withdrawing again changes nothing.
+    runner.withdraw_quota_failover_notice(session_id, notice_id).await;
+    assert!(events.try_recv().is_err());
+}

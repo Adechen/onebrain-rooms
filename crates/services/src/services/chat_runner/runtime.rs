@@ -2696,12 +2696,15 @@ impl ChatRunner {
                                 );
                                 runner.withdraw_protocol_retry_notice(session_id, run_id).await;
                             }
-                            if quota_failover_request.take().is_some() {
+                            if let Some((_, failover_message, _)) = quota_failover_request.take() {
                                 tracing::info!(
                                     session_id = %session_id,
                                     run_id = %run_id,
                                     "quota failover dropped because the run was stopped"
                                 );
+                                runner
+                                    .withdraw_quota_failover_notice(session_id, failover_message.id)
+                                    .await;
                             }
                         }
                         let finalization_mode = delivery_finalization(
@@ -2758,13 +2761,20 @@ impl ChatRunner {
                                         {
                                             Ok((finalization, stopped)) => {
                                                 if stopped
-                                                    && quota_failover_request.take().is_some()
+                                                    && let Some((_, failover_message, _)) =
+                                                        quota_failover_request.take()
                                                 {
                                                     tracing::info!(
                                                         session_id = %session_id,
                                                         run_id = %run_id,
                                                         "quota failover dropped because the run was stopped"
                                                     );
+                                                    runner
+                                                        .withdraw_quota_failover_notice(
+                                                            session_id,
+                                                            failover_message.id,
+                                                        )
+                                                        .await;
                                                 }
                                                 Ok(finalization)
                                             }

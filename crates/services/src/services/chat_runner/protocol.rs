@@ -485,6 +485,40 @@ impl ChatRunner {
         }
     }
 
+    /// A quota failover the user stopped never started. Its "switched to"
+    /// notice was posted before the stop was seen, so it is marked cancelled
+    /// and the open chat is told, rather than claiming a switch that did not
+    /// happen.
+    pub(super) async fn withdraw_quota_failover_notice(&self, session_id: Uuid, notice_id: Uuid) {
+        let withdrawn = sqlx::query_as::<_, ChatMessage>(
+            "UPDATE chat_messages
+             SET content = content || ' (cancelled: the run was stopped)',
+                 meta = json_set(meta, '$.quota_failover_notice.cancelled', json('true'))
+             WHERE id = ?1
+               AND session_id = ?2
+               AND json_type(meta, '$.quota_failover_notice') IS NOT NULL
+               AND json_extract(meta, '$.quota_failover_notice.cancelled') IS NULL
+             RETURNING id, session_id, sender_type, sender_id, sender_session_agent_id,
+                       content, mentions, meta, client_op_key, created_at",
+        )
+        .bind(notice_id)
+        .bind(session_id)
+        .fetch_optional(&self.db.pool)
+        .await;
+        match withdrawn {
+            Ok(Some(message)) => self.emit_message_updated(session_id, message),
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    notice_id = %notice_id,
+                    error = %err,
+                    "failed to mark a stopped quota failover notice cancelled"
+                );
+            }
+        }
+    }
+
     pub(super) async fn persist_protocol_retry_attempt_message(
         &self,
         session_id: Uuid,
