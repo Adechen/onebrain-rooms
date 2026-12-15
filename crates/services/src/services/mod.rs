@@ -8,10 +8,12 @@ pub mod brain_recall;
 pub mod brain_redact;
 pub mod build_stats;
 pub mod chat;
+pub mod chat_history_clear;
 pub mod chat_history_file;
 pub mod chat_runner;
 pub mod chat_runtime_outbox;
 pub mod cli_config;
+pub mod cli_sessions;
 pub mod config;
 pub mod container;
 pub mod events;
@@ -37,6 +39,7 @@ pub mod onboarding;
 pub mod output_validation;
 pub mod pi_models;
 pub mod project;
+pub mod project_build;
 pub use project::{
     delivery as project_delivery, member as project_member, migration as project_migration,
     path as project_path, source_control as project_source_control, work_item as project_work_item,

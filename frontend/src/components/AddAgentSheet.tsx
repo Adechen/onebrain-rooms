@@ -16,6 +16,7 @@ const NAMES: Record<string, string> = {
   DEEPSEEK_HARNESS: 'DeepSeek Harness',
   CURSOR_AGENT: 'Cursor',
   COPILOT: 'Copilot',
+  OMP: 'OMP',
   PI: 'Pi',
 };
 

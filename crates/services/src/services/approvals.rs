@@ -1,4 +1,6 @@
 pub mod executor_approvals;
+pub mod memory;
+pub mod policy;
 pub mod risk;
 
 use std::{

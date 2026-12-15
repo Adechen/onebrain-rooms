@@ -8,7 +8,7 @@ use axum::{
 };
 use db::models::{
     chat_agent::ChatAgent,
-    chat_message::{ChatMessage, ChatSenderType},
+    chat_message::{ChatMessage, ChatSenderType, MessagePage},
     chat_session::ChatSession,
     chat_session_agent::ChatSessionAgent,
     workflow_agent_session::WorkflowAgentSession,
@@ -59,6 +59,78 @@ const ALLOWED_IMAGE_EXTENSIONS: &[&str] =
 #[derive(Debug, Deserialize, TS)]
 pub struct ChatMessageListQuery {
     pub limit: Option<i64>,
+}
+
+/// Messages in the first page and the most in any page.
+pub const MESSAGE_PAGE_DEFAULT: i64 = 100;
+pub const MESSAGE_PAGE_MAX: i64 = 500;
+
+#[derive(Debug, Deserialize, TS)]
+pub struct ChatMessagePageQuery {
+    /// Messages per page (default 100, at most 500).
+    pub limit: Option<i64>,
+    /// The page just before this message.
+    pub before: Option<Uuid>,
+    /// This message and every message after it (for jumping to it).
+    pub since: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ChatMessagePageResponse {
+    /// Oldest first.
+    pub messages: Vec<ChatMessage>,
+    /// Older messages exist before this page.
+    pub has_more: bool,
+    /// Where the page before this one starts (`before=`): the oldest message
+    /// read, even if hidden from the list, so reading back always moves on.
+    pub next_before: Option<Uuid>,
+}
+
+fn message_page(query: &ChatMessagePageQuery) -> Result<MessagePage, ApiError> {
+    let limit = query
+        .limit
+        .unwrap_or(MESSAGE_PAGE_DEFAULT)
+        .clamp(1, MESSAGE_PAGE_MAX);
+    match (query.before, query.since) {
+        (Some(_), Some(_)) => Err(ApiError::BadRequest(
+            "Use either before or since, not both".to_string(),
+        )),
+        (Some(cursor), None) => Ok(MessagePage::Before { cursor, limit }),
+        (None, Some(cursor)) => Ok(MessagePage::Since { cursor }),
+        (None, None) => Ok(MessagePage::Latest { limit }),
+    }
+}
+
+/// A page of the chat's messages: the latest ones, the ones before a
+/// message (reading back), or a message and all after it (jumping to it).
+pub async fn get_message_page(
+    Extension(session): Extension<ChatSession>,
+    State(deployment): State<DeploymentImpl>,
+    Query(query): Query<ChatMessagePageQuery>,
+) -> Result<ResponseJson<ApiResponse<ChatMessagePageResponse>>, ApiError> {
+    let page = message_page(&query)?;
+    let Some((messages, has_more)) =
+        ChatMessage::find_page(&deployment.db().pool, session.id, page).await?
+    else {
+        return Err(ApiError::BadRequest(
+            "Message not found in this chat".to_string(),
+        ));
+    };
+    let next_before = messages.first().map(|message| message.id);
+    let mut messages = messages
+        .into_iter()
+        .filter(services::services::chat::should_include_message_in_history)
+        .collect::<Vec<_>>();
+    for message in &mut messages {
+        inject_workflow_card_summary_into_message_meta(&mut message.meta.0);
+    }
+    Ok(ResponseJson(ApiResponse::success(
+        ChatMessagePageResponse {
+            messages,
+            has_more,
+            next_before,
+        },
+    )))
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -240,6 +312,49 @@ async fn admit_free_chat(
     Ok(_admission)
 }
 
+/// Why a manual handoff release (`meta.handoff_release_of`) cannot go
+/// through, if it cannot. It must pass on a held handoff from this chat, to
+/// exactly the member that handoff was for, who must still be a live member:
+/// otherwise the saved marker would record a handoff that never happened.
+fn handoff_release_problem(
+    session_id: Uuid,
+    meta: &serde_json::Value,
+    held: Option<&ChatMessage>,
+    members: &[ChatSessionAgent],
+) -> Option<&'static str> {
+    let normalize = |name: &str| name.trim().trim_start_matches('@').to_lowercase();
+    let Some(held) = held.filter(|held| held.session_id == session_id) else {
+        return Some("the held reply is not in this chat");
+    };
+    let Some(target) = held
+        .meta
+        .get("handoff_held")
+        .and_then(|value| value.get("target"))
+        .and_then(serde_json::Value::as_str)
+        .map(normalize)
+        .filter(|target| !target.is_empty())
+    else {
+        return Some("that reply has no held handoff");
+    };
+    let mentions: std::collections::BTreeSet<String> = meta
+        .get("mentions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(normalize)
+        .filter(|mention| !mention.is_empty())
+        .collect();
+    if mentions.len() != 1 || !mentions.contains(&target) {
+        return Some("a handoff release must mention exactly the held target");
+    }
+    let live = members.iter().any(|member| {
+        member.state != db::models::chat_session_agent::ChatSessionAgentState::Dead
+            && normalize(&member.member_name) == target
+    });
+    (!live).then_some("the handoff target is no longer in this chat")
+}
+
 pub async fn create_message(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
@@ -253,6 +368,20 @@ pub async fn create_message(
             .ok_or_else(|| ApiError::BadRequest("meta must be an object".into()))?;
         object.insert("opKey".into(), serde_json::json!(op_key));
         payload.meta = Some(meta);
+    }
+    if payload.sender_type == ChatSenderType::User
+        && let Some(meta) = payload.meta.as_ref()
+        && let Some(release_of) = meta.get("handoff_release_of")
+    {
+        let pool = &deployment.db().pool;
+        let held = match release_of.as_str().and_then(|id| Uuid::parse_str(id).ok()) {
+            Some(id) => ChatMessage::find_by_id(pool, id).await?,
+            None => None,
+        };
+        let members = ChatSessionAgent::find_all_for_session(pool, session.id).await?;
+        if let Some(problem) = handoff_release_problem(session.id, meta, held.as_ref(), &members) {
+            return Err(ApiError::Conflict(problem.to_string()));
+        }
     }
     let _admission = admit_free_chat(
         &deployment.db().pool,
@@ -1054,5 +1183,184 @@ mod tests {
             "non-workflow card should be preserved"
         );
         assert!(meta.get("workflow_card_summary").is_none());
+    }
+}
+
+#[cfg(test)]
+mod message_page_tests {
+    use super::*;
+
+    fn member(
+        name: &str,
+        state: db::models::chat_session_agent::ChatSessionAgentState,
+    ) -> ChatSessionAgent {
+        ChatSessionAgent {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(),
+            state,
+            workspace_path: None,
+            pty_session_key: None,
+            agent_session_id: None,
+            agent_message_id: None,
+            project_member_id: None,
+            member_name: name.to_string(),
+            execution_config: sqlx::types::Json(Default::default()),
+            allowed_skill_ids: sqlx::types::Json(Vec::new()),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    fn held_reply(session_id: Uuid, target: Option<&str>) -> ChatMessage {
+        let meta = match target {
+            Some(target) => serde_json::json!({
+                "handoff_held": { "reason": "user_message_during_run", "target": target }
+            }),
+            None => serde_json::json!({}),
+        };
+        ChatMessage {
+            id: Uuid::new_v4(),
+            session_id,
+            sender_type: ChatSenderType::Agent,
+            sender_id: None,
+            sender_session_agent_id: None,
+            content: "@antigravity please review".to_string(),
+            client_op_key: None,
+            mentions: sqlx::types::Json(vec!["antigravity".to_string()]),
+            meta: sqlx::types::Json(meta),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_handoff_release_must_reach_exactly_the_held_target() {
+        use db::models::chat_session_agent::ChatSessionAgentState;
+        let session = Uuid::new_v4();
+        let members = vec![
+            member("antigravity", ChatSessionAgentState::Idle),
+            member("claude", ChatSessionAgentState::Idle),
+            member("codex", ChatSessionAgentState::Dead),
+        ];
+        let release = |mentions: serde_json::Value| serde_json::json!({ "handoff_release_of": Uuid::new_v4(), "mentions": mentions });
+        let held = held_reply(session, Some("antigravity"));
+        let check =
+            |meta: serde_json::Value, held: Option<&ChatMessage>, members: &[ChatSessionAgent]| {
+                handoff_release_problem(session, &meta, held, members)
+            };
+
+        assert_eq!(
+            check(
+                release(serde_json::json!(["@Antigravity"])),
+                Some(&held),
+                &members
+            ),
+            None
+        );
+        // Another live member, or the target plus someone else: refused.
+        assert!(
+            check(
+                release(serde_json::json!(["claude"])),
+                Some(&held),
+                &members
+            )
+            .is_some()
+        );
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity", "claude"])),
+                Some(&held),
+                &members
+            )
+            .is_some()
+        );
+        assert!(check(release(serde_json::json!([])), Some(&held), &members).is_some());
+        // The target left the chat, or is dead.
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity"])),
+                Some(&held),
+                &members[1..]
+            )
+            .is_some()
+        );
+        let held_for_codex = held_reply(session, Some("codex"));
+        assert!(
+            check(
+                release(serde_json::json!(["codex"])),
+                Some(&held_for_codex),
+                &members
+            )
+            .is_some()
+        );
+        // Not a held reply, from another chat, or missing.
+        let plain = held_reply(session, None);
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity"])),
+                Some(&plain),
+                &members
+            )
+            .is_some()
+        );
+        let elsewhere = held_reply(Uuid::new_v4(), Some("antigravity"));
+        assert!(
+            check(
+                release(serde_json::json!(["antigravity"])),
+                Some(&elsewhere),
+                &members
+            )
+            .is_some()
+        );
+        assert!(check(release(serde_json::json!(["antigravity"])), None, &members).is_some());
+    }
+
+    fn query(
+        limit: Option<i64>,
+        before: Option<Uuid>,
+        since: Option<Uuid>,
+    ) -> ChatMessagePageQuery {
+        ChatMessagePageQuery {
+            limit,
+            before,
+            since,
+        }
+    }
+
+    #[test]
+    fn message_page_reads_the_query() {
+        let id = Uuid::new_v4();
+        assert!(matches!(
+            message_page(&query(None, None, None)).unwrap(),
+            MessagePage::Latest {
+                limit: MESSAGE_PAGE_DEFAULT
+            }
+        ));
+        assert!(matches!(
+            message_page(&query(Some(20), Some(id), None)).unwrap(),
+            MessagePage::Before { cursor, limit: 20 } if cursor == id
+        ));
+        assert!(matches!(
+            message_page(&query(None, None, Some(id))).unwrap(),
+            MessagePage::Since { cursor } if cursor == id
+        ));
+        assert!(matches!(
+            message_page(&query(None, Some(id), Some(id))),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn message_page_keeps_the_limit_in_range() {
+        assert!(matches!(
+            message_page(&query(Some(0), None, None)).unwrap(),
+            MessagePage::Latest { limit: 1 }
+        ));
+        assert!(matches!(
+            message_page(&query(Some(10_000), None, None)).unwrap(),
+            MessagePage::Latest {
+                limit: MESSAGE_PAGE_MAX
+            }
+        ));
     }
 }

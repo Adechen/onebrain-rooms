@@ -578,7 +578,7 @@ export type SkillCategory = { id: string, name: string, description: string | nu
 
 export type InstalledNativeSkill = { skill: ChatSkill, enabled: boolean, can_toggle: boolean, native_path: string, config_path: string | null, };
 
-export type AgentRunMode = "auto" | "local" | "disabled";
+export type AgentRunMode = "auto" | "local" | "pinned" | "disabled";
 
 export type AgentRuntimeConfig = { runner_type: BaseCodingAgent, run_mode: AgentRunMode, env_json: { [key in string]?: string }, executor_options: JsonValue, updated_at: string, };
 
@@ -881,6 +881,10 @@ export type ModelPreset = { model: string, effort: string | null, };
 
 export type ModelCatalog = { runner: string, models: Array<ModelChoice>,
 /**
+ * Runner-level thinking-effort options, even when no model list was discovered yet.
+ */
+supported_efforts: Array<string>,
+/**
  * Where the list was read from, so the UI can say so.
  */
 source: string,
@@ -953,6 +957,22 @@ export type ChatAuditEvent = { id: string, session_id: string, session_agent_id:
 
 export enum ChatAuditKind { approval_requested = "approval_requested", approval_resolved = "approval_resolved", run_undone = "run_undone" }
 
+export type ApprovalRule = { id: string, scope: ApprovalRuleScope, session_id: string | null, workspace_root: string | null, agent_id: string, runner: string, request_kind: string, tool_name: string, match_key: string, cwd: string | null, script_path: string | null, script_sha256: string | null, use_count: number, last_used_at: string | null, created_at: string,
+/**
+ * Filled in from the agent and chat, for the settings list.
+ */
+agent_name: string | null, session_title: string | null, };
+
+export enum ApprovalRuleScope { session = "session", project = "project" }
+
+export type ProjectDenyRule = { id: string, project_id: string, name: string, pattern: string, match_kind: ProjectDenyRuleMatchKind, reason: string, enabled: boolean, hit_count: number, last_hit_at: string | null, created_at: string, updated_at: string, };
+
+export enum ProjectDenyRuleMatchKind { command_contains = "command_contains", command_regex = "command_regex", tool_name = "tool_name" }
+
+export type CreateProjectDenyRule = { name: string, pattern: string, match_kind: ProjectDenyRuleMatchKind, reason: string, enabled: boolean, };
+
+export type UpdateProjectDenyRule = { name?: string, pattern?: string, match_kind?: ProjectDenyRuleMatchKind, reason?: string, enabled?: boolean, };
+
 export type ApprovalRisk = { dangerous: boolean, reasons: Array<string>, };
 
 export type ChatRunFilesQuery = {
@@ -963,6 +983,15 @@ export type ChatRunFilesQuery = {
 include_diff: boolean | null, };
 
 export type ChatRunFilesResponse = { run_id: string, workspace_path: string | null, is_git_repo: boolean, changes: WorkspaceChanges, error: string | null, };
+
+export type ChatRunFilesBatchRequest = { run_ids: Array<string>, };
+
+export type ChatRunFilesBatchResponse = {
+/**
+ * One entry per run found (in the order asked), without diffs; unknown
+ * runs are left out.
+ */
+runs: Array<ChatRunFilesResponse>, };
 
 export type ChatActiveRunStatus = "starting" | "running" | "stopping" | "waiting_approval";
 
@@ -983,6 +1012,35 @@ export type ExecutePlanRequest = { plan: WorkflowPlanJson | null, stepReviewOver
 export type ExecutePlanResponse = { execution_id: string, };
 
 export type ChatMessageListQuery = { limit: bigint | null, };
+
+export type ChatMessagePageQuery = {
+/**
+ * Messages per page (default 100, at most 500).
+ */
+limit: bigint | null,
+/**
+ * The page just before this message.
+ */
+before: string | null,
+/**
+ * This message and every message after it (for jumping to it).
+ */
+since: string | null, };
+
+export type ChatMessagePageResponse = {
+/**
+ * Oldest first.
+ */
+messages: Array<ChatMessage>,
+/**
+ * Older messages exist before this page.
+ */
+has_more: boolean,
+/**
+ * Where the page before this one starts (`before=`): the oldest message
+ * read, even if hidden from the list, so reading back always moves on.
+ */
+next_before: string | null, };
 
 export type ChatWorkItemListQuery = { limit: bigint | null, };
 
@@ -1357,6 +1415,30 @@ export type CustomProviderProbeResponse = { status: CustomProviderProbeStatus, v
 
 export type TeamProtocolConfig = { content: string, enabled: boolean, };
 
+export type ProjectBuildSettings = { project_id: string, command: string,
+/**
+ * Paths relative to the workspace where the build leaves its products.
+ */
+artifact_paths: string[], updated_at: string, };
+
+export type UpdateProjectBuildSettings = { command: string, artifact_paths: Array<string>, };
+
+export enum ProjectBuildStatus { running = "running", succeeded = "succeeded", failed = "failed", cancelled = "cancelled", interrupted = "interrupted" }
+
+export type ProjectBuildArtifact = { path: string, size_bytes: number, };
+
+export type ProjectBuild = { id: string, project_id: string, session_id: string | null, command: string, workspace_path: string, commit_sha: string | null,
+/**
+ * The workspace had uncommitted changes when the build started.
+ */
+dirty: boolean, status: ProjectBuildStatus, exit_code: number | null, log_tail: string, artifacts: ProjectBuildArtifact[], started_at: string, finished_at: string | null, };
+
+export type StartProjectBuildRequest = {
+/**
+ * The chat the build is started from; it gets the result.
+ */
+session_id?: string, };
+
 export type TeamPresetMemberSummary = { id: string, name: string, description: string, runner_type: string | null, recommended_model: string | null, is_builtin: boolean, enabled: boolean, };
 
 export type TeamPresetSummary = { id: string, name: string, description: string, lead_member_id: string | null, team_protocol: string, is_builtin: boolean, enabled: boolean, tier: ChatTeamTemplateTier, member_count: number, members: Array<TeamPresetMemberSummary>, };
@@ -1428,9 +1510,9 @@ export type ScriptRequest = { script: string, language: ScriptRequestLanguage, c
 
 export type ScriptRequestLanguage = "Bash";
 
-export enum BaseCodingAgent { CLAUDE_CODE = "CLAUDE_CODE", AMP = "AMP", GEMINI = "GEMINI", CODEX = "CODEX", OPENCODE = "OPENCODE", CURSOR_AGENT = "CURSOR_AGENT", QWEN_CODE = "QWEN_CODE", COPILOT = "COPILOT", DROID = "DROID", KIMI_CODE = "KIMI_CODE", QODER_CLI = "QODER_CLI", PI = "PI", HERMES = "HERMES", KIRO_CLI = "KIRO_CLI", DEEPSEEK_HARNESS = "DEEPSEEK_HARNESS", ANTIGRAVITY = "ANTIGRAVITY" }
+export enum BaseCodingAgent { CLAUDE_CODE = "CLAUDE_CODE", AMP = "AMP", GEMINI = "GEMINI", CODEX = "CODEX", OPENCODE = "OPENCODE", CURSOR_AGENT = "CURSOR_AGENT", QWEN_CODE = "QWEN_CODE", COPILOT = "COPILOT", DROID = "DROID", KIMI_CODE = "KIMI_CODE", QODER_CLI = "QODER_CLI", PI = "PI", HERMES = "HERMES", KIRO_CLI = "KIRO_CLI", DEEPSEEK_HARNESS = "DEEPSEEK_HARNESS", ANTIGRAVITY = "ANTIGRAVITY", OMP = "OMP" }
 
-export type CodingAgent = { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } | { "KIMI_CODE": KimiCode } | { "QODER_CLI": QoderCli } | { "PI": Pi } | { "HERMES": Hermes } | { "KIRO_CLI": KiroCli } | { "DEEPSEEK_HARNESS": DeepseekHarness } | { "ANTIGRAVITY": Antigravity };
+export type CodingAgent = { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } | { "KIMI_CODE": KimiCode } | { "QODER_CLI": QoderCli } | { "PI": Pi } | { "HERMES": Hermes } | { "KIRO_CLI": KiroCli } | { "DEEPSEEK_HARNESS": DeepseekHarness } | { "ANTIGRAVITY": Antigravity } | { "OMP": Omp };
 
 export type SlashCommandDescription = {
 /**
@@ -1460,7 +1542,7 @@ executor: BaseCodingAgent,
  */
 variant: string | null, };
 
-export type ExecutorConfig = { [key in string]?: { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } | { "KIMI_CODE": KimiCode } | { "QODER_CLI": QoderCli } | { "PI": Pi } | { "HERMES": Hermes } | { "KIRO_CLI": KiroCli } | { "DEEPSEEK_HARNESS": DeepseekHarness } | { "ANTIGRAVITY": Antigravity } };
+export type ExecutorConfig = { [key in string]?: { "CLAUDE_CODE": ClaudeCode } | { "AMP": Amp } | { "GEMINI": Gemini } | { "CODEX": Codex } | { "OPENCODE": Opencode } | { "CURSOR_AGENT": CursorAgent } | { "QWEN_CODE": QwenCode } | { "COPILOT": Copilot } | { "DROID": Droid } | { "KIMI_CODE": KimiCode } | { "QODER_CLI": QoderCli } | { "PI": Pi } | { "HERMES": Hermes } | { "KIRO_CLI": KiroCli } | { "DEEPSEEK_HARNESS": DeepseekHarness } | { "ANTIGRAVITY": Antigravity } | { "OMP": Omp } };
 
 export type ExecutorConfigs = { executors: { [key in BaseCodingAgent]?: ExecutorConfig }, };
 
@@ -1515,6 +1597,8 @@ export type KiroCli = { append_prompt: AppendPrompt, model?: string | null, acp?
 export type DeepseekHarness = { append_prompt: AppendPrompt, model?: string | null, harness_path?: string | null, acp_config_path?: string | null, acp?: AcpExecutionOptions | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 
 export type Antigravity = { append_prompt: AppendPrompt, model?: string | null, thinking_effort?: string | null, acp?: AcpExecutionOptions | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
+
+export type Omp = { append_prompt: AppendPrompt, model?: string | null, thinking_effort?: string | null, acp?: AcpExecutionOptions | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 
 export type Autonomy = "normal" | "low" | "medium" | "high" | "skip-permissions-unsafe";
 

@@ -30,6 +30,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
                 .delete(sessions::delete_session),
         )
         .route("/archive", axum::routing::post(sessions::archive_session))
+        .route(
+            "/clear-history",
+            axum::routing::post(sessions::clear_session_history),
+        )
         .route("/restore", axum::routing::post(sessions::restore_session))
         .route("/pin", axum::routing::post(sessions::pin_session))
         .route("/unpin", axum::routing::post(sessions::unpin_session))
@@ -64,6 +68,18 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/agents/{session_agent_id}/stop",
             axum::routing::post(sessions::stop_session_agent),
         )
+        .route(
+            "/agents/{session_agent_id}/reset-context",
+            axum::routing::post(sessions::reset_session_agent_context),
+        )
+        .route(
+            "/agents/{session_agent_id}/cli-sessions",
+            get(sessions::list_member_cli_sessions),
+        )
+        .route(
+            "/agents/{session_agent_id}/resume-cli-session",
+            axum::routing::post(sessions::resume_member_cli_session),
+        )
         .route("/queue", get(queues::list_session_queue))
         .route(
             "/queue/{queue_id}",
@@ -81,6 +97,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/messages",
             get(messages::get_messages).post(messages::create_message),
         )
+        .route("/messages/page", get(messages::get_message_page))
         .route("/work-items", get(work_items::get_work_items))
         .route("/workflow/status", get(workflow::get_workflow_status))
         .route(
@@ -301,6 +318,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
                 .route("/runs/{run_id}/activity", get(runs::get_run_activity))
                 .route("/runs/{run_id}/diff", get(runs::get_run_diff))
                 .route("/runs/{run_id}/files", get(runs::get_run_files))
+                .route(
+                    "/runs/files-batch",
+                    axum::routing::post(runs::get_run_files_batch),
+                )
                 .route("/brain", get(brain::get_brain))
                 .route("/brain/file", get(brain::get_brain_file))
                 .route("/brain/search", get(brain::search_brain))

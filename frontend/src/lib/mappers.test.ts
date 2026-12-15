@@ -19,6 +19,7 @@ import {
   mapProvider,
   mapSession,
   mapSessionAgentsToMembers,
+  handoffReleaseOfFromMeta,
   monogramFromName,
   renderKeyMask,
 } from './mappers';
@@ -364,7 +365,60 @@ eq(
   '••••••••••••',
 );
 
+// ---- Protocol errors keep the raw output ----------------------------------
+const protocolErrorMsg: BackendChatMessage = {
+  ...userMsg,
+  id: 'm-protocol',
+  sender_type: 'system',
+  content: 'Agent "claude" returned output that could not be processed by the message protocol.',
+  meta: { protocol_error: { code: 'invalid_send_target', raw_output: '[{"type":"send"}]' } },
+};
+eq(
+  'protocol error keeps the raw output',
+  mapMessage(protocolErrorMsg, { now }).protocolRawOutput,
+  '[{"type":"send"}]',
+);
+eq(
+  'raw output only on system messages',
+  mapMessage({ ...protocolErrorMsg, sender_type: 'agent' }, { now }).protocolRawOutput,
+  undefined,
+);
+eq(
+  'blank raw output is not shown',
+  mapMessage(
+    { ...protocolErrorMsg, meta: { protocol_error: { raw_output: '  ' } } },
+    { now },
+  ).protocolRawOutput,
+  undefined,
+);
+
+// ---- Interrupted agent runs ------------------------------------------------
+const timedOut: BackendChatMessage = {
+  ...userMsg,
+  id: 'm-timeout',
+  sender_type: 'agent',
+  sender_id: 'agent-codex',
+  content: 'Executor timed out after 2400s without session activity',
+  meta: { error: { content: 'Executor timed out after 2400s without session activity' } },
+};
+eq('timeout is an interruption', mapMessage(timedOut, { now }).interruption, 'timeout');
+eq(
+  'a finished reply is not interrupted',
+  mapMessage({ ...timedOut, meta: { run_id: 'r' } }, { now }).interruption,
+  undefined,
+);
+eq(
+  'user messages are never interrupted',
+  mapMessage({ ...timedOut, sender_type: 'user' }, { now }).interruption,
+  undefined,
+);
+
 // ---- Result ----------------------------------------------------------------
+// A manual handoff release is remembered on the user message.
+eq('handoff release id', handoffReleaseOfFromMeta({ handoff_release_of: 'm-1' }), 'm-1');
+eq('blank handoff release id', handoffReleaseOfFromMeta({ handoff_release_of: ' ' }), undefined);
+eq('no handoff release', handoffReleaseOfFromMeta({ reference: { message_id: 'm-1' } }), undefined);
+
 if (failures > 0) {
   // eslint-disable-next-line no-console
   console.error(`\n${failures} assertion(s) failed.`);

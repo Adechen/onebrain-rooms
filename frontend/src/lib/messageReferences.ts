@@ -23,8 +23,38 @@ const toMessageReference = (message: Message): QuotedMessageReference => {
  * Explicit user quotes and implicit agent-to-agent source messages are kept
  * separate so the UI can render them with different visual weight.
  */
+// Messages a loaded message quotes or answers but that are not loaded
+// themselves (a long chat loads its latest messages first). Read once by id
+// and kept, so the quote still shows.
+const referencedMessages = new Map<string, Message>();
+
+/** Keep messages read for the quotes that point at them. */
+export const rememberReferencedMessages = (messages: Message[]): void => {
+  for (const message of messages) referencedMessages.set(message.id, message);
+};
+
+/** Ids quoted or answered by these messages that are neither loaded nor kept. */
+export const missingReferenceIds = (messages: Message[]): string[] => {
+  const loaded = new Set(messages.map((message) => message.id));
+  const missing = new Set<string>();
+  for (const message of messages) {
+    for (const id of [
+      message.quotedMessage ? undefined : message.referenceMessageId,
+      message.isAgent && !message.agentSourceMessage
+        ? message.sourceMessageId
+        : undefined,
+    ]) {
+      if (id && !loaded.has(id) && !referencedMessages.has(id)) missing.add(id);
+    }
+  }
+  return [...missing];
+};
+
 export const resolveMessageReferences = (messages: Message[]): Message[] => {
-  const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const loadedById = new Map(messages.map((message) => [message.id, message]));
+  const messagesById = {
+    get: (id: string) => loadedById.get(id) ?? referencedMessages.get(id),
+  };
 
   return messages.map((message) => {
     let resolved = message;

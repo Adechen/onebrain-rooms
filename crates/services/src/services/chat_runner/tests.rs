@@ -38,8 +38,9 @@ use utils::{log_msg::LogMsg, msg_store::MsgStore};
 use uuid::Uuid;
 
 use super::{
-    AgentProtocolError, AgentProtocolMessageType, ChatProtocolNoticeCode, ChatRunner,
-    ChatRunnerError, ChatStreamEvent, ContinuationContext, ContinuationMessage, LifecycleEvent,
+    AGENT_PROTOCOL_MESSAGE_KEYS, AgentProtocolError, AgentProtocolMessage,
+    AgentProtocolMessageType, ChatProtocolNoticeCode, ChatRunner, ChatRunnerError, ChatStreamEvent,
+    ContinuationContext, ContinuationMessage, LifecycleEvent,
     MARKDOWN_PROTOCOL_OUTPUT_EXAMPLE_JSON, MAX_PROTOCOL_PARSE_RETRIES, PROTOCOL_OUTPUT_SCHEMA_JSON,
     RUNS_MAX_TOTAL_BYTES_PER_WORKSPACE, RUNS_PRUNE_TARGET_BYTES_PER_WORKSPACE,
     ResolvedPromptLanguage, RunCompletionStatus, TokenUsageInfo,
@@ -1028,7 +1029,14 @@ async fn the_send_path_routes_unmentioned_messages_and_expands_everyone() {
     let second = insert_test_session_agent(&db, session_id, second_agent.id).await;
 
     let (resolved, missing) = runner
-        .resolve_message_deliveries(&session, ChatSenderType::User, None, &[], &json!({}), "second, please handle this")
+        .resolve_message_deliveries(
+            &session,
+            ChatSenderType::User,
+            None,
+            &[],
+            &json!({}),
+            "second, please handle this",
+        )
         .await
         .expect("resolve deliveries");
     assert!(missing.is_empty());
@@ -1036,11 +1044,24 @@ async fn the_send_path_routes_unmentioned_messages_and_expands_everyone() {
     assert_eq!(resolved[0].member.session_agent_id, second.id);
 
     let (resolved, missing) = runner
-        .resolve_message_deliveries(&session, ChatSenderType::User, None, &["所有人".to_string()], &json!({}), "@所有人 看看这个方案")
+        .resolve_message_deliveries(
+            &session,
+            ChatSenderType::User,
+            None,
+            &["所有人".to_string()],
+            &json!({}),
+            "@所有人 看看这个方案",
+        )
         .await
         .expect("resolve deliveries");
-    assert!(missing.is_empty(), "the everyone handle is not a missing member");
-    let mut ids: Vec<Uuid> = resolved.iter().map(|delivery| delivery.member.session_agent_id).collect();
+    assert!(
+        missing.is_empty(),
+        "the everyone handle is not a missing member"
+    );
+    let mut ids: Vec<Uuid> = resolved
+        .iter()
+        .map(|delivery| delivery.member.session_agent_id)
+        .collect();
     ids.sort();
     let mut expected = vec![first.id, second.id];
     expected.sort();
@@ -1076,6 +1097,176 @@ async fn unmentioned_chat_messages_go_to_the_best_matching_member_or_the_lead() 
         .expect("resolve default mention")
         .expect("the lead answers");
     assert!([first.id, second.id].contains(&fallback.session_agent_id));
+}
+
+#[tokio::test]
+async fn an_unmentioned_follow_up_goes_to_the_member_who_spoke_last_in_a_long_chat() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    let reviewer = insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    // Early in the chat the reviewer speaks a lot; the builder spoke last.
+    let start = chrono::Utc::now() - chrono::Duration::minutes(30);
+    let mut speakers = vec![(&reviewer_agent, &reviewer); 10];
+    speakers.push((&builder_agent, &builder));
+    for (index, (agent, member)) in speakers.into_iter().enumerate() {
+        sqlx::query(
+            r#"INSERT INTO chat_messages (
+                   id, session_id, sender_type, sender_id, sender_session_agent_id,
+                   content, mentions, meta, created_at
+               ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(session_id)
+        .bind(agent.id)
+        .bind(member.id)
+        .bind(start + chrono::Duration::minutes(index as i64))
+        .execute(&db.pool)
+        .await
+        .expect("insert earlier message");
+    }
+
+    // Naming the reviewer as the topic does not pull the follow-up away.
+    let follow_up = test_message("please fix what reviewer raised", json!({}));
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &follow_up)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
+}
+
+#[tokio::test]
+async fn an_unmentioned_message_quoting_an_agent_replies_to_that_agent() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    let reviewer = insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    // The reviewer wrote the quoted message; the builder spoke last.
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let quoted_id = Uuid::new_v4();
+    for (id, agent, member, minute) in [
+        (quoted_id, &reviewer_agent, &reviewer, 0),
+        (Uuid::new_v4(), &builder_agent, &builder, 1),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO chat_messages (
+                   id, session_id, sender_type, sender_id, sender_session_agent_id,
+                   content, mentions, meta, created_at
+               ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+        )
+        .bind(id)
+        .bind(session_id)
+        .bind(agent.id)
+        .bind(member.id)
+        .bind(start + chrono::Duration::minutes(minute))
+        .execute(&db.pool)
+        .await
+        .expect("insert earlier message");
+    }
+
+    let quoting = test_message(
+        "please package it",
+        json!({ "reference": { "message_id": quoted_id.to_string() } }),
+    );
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &quoting)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, reviewer.id);
+
+    // The send path, which records the targets, routes the same way.
+    let (resolved, missing) = runner
+        .resolve_message_deliveries(
+            &session,
+            ChatSenderType::User,
+            None,
+            &[],
+            &quoting.meta.0,
+            "please package it",
+        )
+        .await
+        .expect("resolve deliveries");
+    assert!(missing.is_empty());
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].member.session_agent_id, reviewer.id);
+
+    // Without the quote, the follow-up still goes to the last speaker.
+    let plain = test_message("please package it", json!({}));
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &plain)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
+}
+
+#[tokio::test]
+async fn a_quote_from_another_chat_does_not_pick_the_member() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    let session = insert_test_chat_session(&db, session_id).await;
+    let other_session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, other_session_id).await;
+    let builder_agent = insert_test_chat_agent(&db, "builder").await;
+    let reviewer_agent = insert_test_chat_agent(&db, "reviewer").await;
+    let builder = insert_test_session_agent(&db, session_id, builder_agent.id).await;
+    insert_test_session_agent(&db, session_id, reviewer_agent.id).await;
+
+    let start = chrono::Utc::now() - chrono::Duration::minutes(5);
+    // An old message from the reviewer in another chat, recorded only by
+    // its agent id, which this chat's reviewer shares.
+    let quoted_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO chat_messages (
+               id, session_id, sender_type, sender_id, content, mentions, meta, created_at
+           ) VALUES (?1, ?2, 'agent', ?3, 'update', '[]', '{}', ?4)"#,
+    )
+    .bind(quoted_id)
+    .bind(other_session_id)
+    .bind(reviewer_agent.id)
+    .bind(start)
+    .execute(&db.pool)
+    .await
+    .expect("insert other chat message");
+    // The builder spoke last here.
+    sqlx::query(
+        r#"INSERT INTO chat_messages (
+               id, session_id, sender_type, sender_id, sender_session_agent_id,
+               content, mentions, meta, created_at
+           ) VALUES (?1, ?2, 'agent', ?3, ?4, 'update', '[]', '{}', ?5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(session_id)
+    .bind(builder_agent.id)
+    .bind(builder.id)
+    .bind(start + chrono::Duration::minutes(1))
+    .execute(&db.pool)
+    .await
+    .expect("insert builder message");
+
+    let quoting = test_message(
+        "please package it",
+        json!({ "reference": { "message_id": quoted_id.to_string() } }),
+    );
+    let picked = runner
+        .resolve_default_mention_for_unmentioned_user_message(&session, &quoting)
+        .await
+        .expect("resolve default mention")
+        .expect("a member is picked");
+    assert_eq!(picked.session_agent_id, builder.id);
 }
 
 #[tokio::test]
@@ -2706,6 +2897,24 @@ fn parse_agent_protocol_messages_supports_json_list() {
 }
 
 #[test]
+fn parse_agent_protocol_messages_accepts_misnamed_content_fields() {
+    let content = r#"[
+  {"type":"send","to":"user","text":"修好了"},
+  {"type":"record","message":"I1 2bb692e"},
+  {"type":"artifact","files":["src/a.ts"]},
+  {"type":"conclusion","content":"完成","text":"ignored"}
+]"#;
+
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("messages");
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0].to.as_deref(), Some("you"));
+    assert_eq!(messages[0].content, "修好了");
+    assert_eq!(messages[1].content, "I1 2bb692e");
+    assert_eq!(messages[2].content, r#"["src/a.ts"]"#);
+    assert_eq!(messages[3].content, "完成");
+}
+
+#[test]
 fn parse_agent_protocol_messages_supports_json_array_with_tool_call_tail() {
     let content = r#"[{"type":"send","to":"you","content":"done"}]</parameter>
 </invoke>
@@ -2809,10 +3018,89 @@ fn parse_agent_protocol_messages_rejects_missing_send_target() {
 }
 
 #[test]
-fn parse_agent_protocol_messages_rejects_invalid_send_intent() {
-    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"}]"#;
-    let err = ChatRunner::parse_agent_protocol_messages(content).expect_err("error");
-    assert_eq!(err.code, ChatProtocolNoticeCode::InvalidSendIntent);
+fn parse_agent_protocol_messages_replaces_an_unknown_send_intent() {
+    let content = r#"[{"type":"send","to":"backend","intent":"delegate","content":"hello"},{"type":"send","to":"you","intent":"review_request","content":"done"}]"#;
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("parsed");
+    assert_eq!(messages.len(), 2);
+    // To a member it becomes `request`, which still routes the handoff.
+    assert_eq!(messages[0].to.as_deref(), Some("backend"));
+    assert_eq!(messages[0].intent.as_deref(), Some("request"));
+    assert_eq!(messages[0].content, "hello");
+    assert_eq!(
+        crate::services::chat::parse_agent_send_mentions(&json!({
+            "protocol": { "type": "send", "to": "backend", "intent": messages[0].intent }
+        })),
+        vec!["backend".to_string()]
+    );
+    // To the user it is dropped.
+    assert_eq!(messages[1].intent, None);
+}
+
+#[test]
+fn protocol_retry_input_quotes_the_original_and_keeps_its_mode() {
+    let original = ChatMessage {
+        client_op_key: None,
+        id: Uuid::new_v4(),
+        session_id: Uuid::new_v4(),
+        sender_type: ChatSenderType::User,
+        sender_id: None,
+        sender_session_agent_id: None,
+        content: "@lead plan the release".to_string(),
+        mentions: sqlx::types::Json(vec!["lead".to_string()]),
+        meta: sqlx::types::Json(json!({ "chat_input_mode": "workflow" })),
+        created_at: chrono::Utc::now(),
+    };
+    let run_id = Uuid::new_v4();
+    // A second retry is built from the original, not from the first retry's prompt.
+    let (content, meta) = ChatRunner::protocol_retry_input(
+        Some(&original),
+        "Your previous response did not follow the message protocol. (first retry)",
+        "Protocol error: send target 'x' is not available in this chat; available targets: you.",
+        2,
+        run_id,
+        "InvalidSendTarget",
+        0,
+        "lead",
+    );
+    assert!(content.contains("<BEGIN_INPUT_MESSAGE>\n@lead plan the release\n<END_INPUT_MESSAGE>"));
+    assert!(!content.contains("(first retry)"));
+    assert!(content.contains("available targets: you"));
+    assert!(content.contains("do not repeat actions that already succeeded"));
+    assert_eq!(meta["chat_input_mode"], json!("workflow"));
+    assert_eq!(meta["protocol_retry"]["attempt"], json!(2));
+
+    let (fallback, meta) =
+        ChatRunner::protocol_retry_input(None, "plain input", "bad", 1, run_id, "InvalidJson", 0, "lead");
+    assert!(fallback.contains("plain input"));
+    assert!(meta.get("chat_input_mode").is_none());
+}
+
+#[test]
+fn an_unavailable_target_is_named_once_with_the_available_ones() {
+    let failure = crate::services::output_validation::validate_chat_protocol_context(
+        &ChatRunner::parse_agent_protocol_messages(
+            r#"[{"type":"send","to":"ghost","intent":"request","content":"hi"}]"#,
+        )
+        .expect("parsed"),
+        &["codex".to_string(), "you".to_string()],
+        false,
+    )
+    .expect_err("ghost is not in this chat");
+    let error =
+        crate::services::output_validation::chat_validation_failure_as_protocol_error(failure);
+    assert_eq!(error.code, ChatProtocolNoticeCode::InvalidSendTarget);
+    assert_eq!(error.target.as_deref(), Some("ghost"));
+    let reason = ChatRunner::protocol_notice_reason(&error);
+    assert_eq!(reason.matches("ghost").count(), 1, "{reason}");
+    assert!(reason.contains("available targets: codex, you"), "{reason}");
+}
+
+#[test]
+fn parse_agent_protocol_messages_maps_near_miss_intents() {
+    let content = r#"[{"type":"send","to":"codex","intent":"Review","content":"please look"},{"type":"send","to":"you","intent":"answer","content":"done"}]"#;
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("parsed");
+    assert_eq!(messages[0].intent.as_deref(), Some("request"));
+    assert_eq!(messages[1].intent.as_deref(), Some("reply"));
 }
 
 #[test]
@@ -3634,7 +3922,7 @@ fn parse_agent_protocol_messages_repairs_unescaped_quotes_from_run_0005() {
 }
 
 #[test]
-fn should_handle_protocol_error_as_raw_output_only_for_json_shape_errors() {
+fn should_handle_protocol_error_as_raw_output_for_shape_and_target_errors() {
     let invalid_json = AgentProtocolError {
         code: ChatProtocolNoticeCode::InvalidJson,
         target: None,
@@ -3665,9 +3953,18 @@ fn should_handle_protocol_error_as_raw_output_only_for_json_shape_errors() {
     assert!(!ChatRunner::should_handle_protocol_error_as_raw_output(
         &empty_message
     ));
-    assert!(!ChatRunner::should_handle_protocol_error_as_raw_output(
+    assert!(ChatRunner::should_handle_protocol_error_as_raw_output(
         &missing_target
     ));
+    let invalid_target = AgentProtocolError {
+        code: ChatProtocolNoticeCode::InvalidSendTarget,
+        target: Some("code x".to_string()),
+        detail: None,
+    };
+    assert!(ChatRunner::should_handle_protocol_error_as_raw_output(
+        &invalid_target
+    ));
+    assert!(ChatRunner::protocol_notice_reason(&invalid_target).contains("'code x'"));
 }
 
 #[tokio::test]
@@ -3716,6 +4013,50 @@ async fn process_agent_protocol_output_requests_retry_for_first_json_shape_failu
         .await
         .expect("list messages");
     assert!(messages.is_empty());
+}
+
+#[tokio::test]
+async fn process_agent_protocol_output_retries_an_invalid_target_and_names_it() {
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+
+    let result = runner
+        .process_agent_protocol_output(
+            session_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "coder",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            None,
+            0,
+            ResolvedPromptLanguage {
+                setting: "english",
+                code: "en",
+                instruction: "You MUST respond in English.",
+            },
+            r#"[{"type":"send","to":"the reviewer","content":"please check"}]"#,
+            None,
+            None,
+            RunCompletionStatus::Succeeded,
+            false,
+            None,
+            None,
+            0,
+            None,
+        )
+        .await
+        .expect("process protocol output");
+
+    match result {
+        super::ProtocolProcessResult::RetryableParseFailure { code, detail } => {
+            assert_eq!(code, ChatProtocolNoticeCode::InvalidSendTarget);
+            assert!(detail.expect("detail").contains("'the reviewer'"));
+        }
+        other => panic!("expected retryable parse failure, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -5951,7 +6292,7 @@ async fn context_snapshots_preserve_warnings_without_rewriting_active_history() 
     .unwrap();
 
     let first = runner
-        .build_context_snapshot(session_id, workspace_path)
+        .build_context_snapshot(session_id, workspace_path, None)
         .await
         .unwrap();
     assert_eq!(
@@ -5986,7 +6327,7 @@ async fn context_snapshots_preserve_warnings_without_rewriting_active_history() 
     sqlx::query("INSERT INTO chat_messages (id, session_id, sender_type, content) VALUES (?, ?, 'user', 'new turn')")
         .bind(appended_id).bind(session_id).execute(&db.pool).await.unwrap();
     let second = runner
-        .build_context_snapshot(session_id, workspace_path)
+        .build_context_snapshot(session_id, workspace_path, None)
         .await
         .unwrap();
     assert_ne!(first.workspace_path, second.workspace_path);
@@ -6111,6 +6452,8 @@ fn resumed_prompt_skips_unchanged_role_and_lists_new_messages() {
         omitted_messages: 0,
         latest_message_id: Some(message.id),
         handoff: None,
+        independent: false,
+        member_usage: None,
     };
     let prompt = ChatRunner::build_exact_markdown_prompt(
         &agent,
@@ -6148,6 +6491,49 @@ fn resumed_prompt_skips_unchanged_role_and_lists_new_messages() {
     assert!(fresh.contains("SECRET ROLE TEXT"));
     assert!(fresh.contains("TEAM RULES"));
     assert!(!fresh.contains("## New Since Your Last Turn"));
+    assert!(!fresh.contains("mode: independent"));
+
+    let independent = ChatRunner::build_exact_markdown_prompt(
+        &agent,
+        &message,
+        Path::new("/workspace/.openteams/context/demo"),
+        Path::new("/workspace"),
+        &[],
+        None,
+        None,
+        &[],
+        language,
+        Some("TEAM RULES"),
+        false,
+        &ContinuationContext {
+            independent: true,
+            ..ContinuationContext::default()
+        },
+    );
+    assert!(independent.contains("- mode: independent."));
+
+    // The usage note is per turn: it shows up even on a resumed prompt and
+    // never changes the hashed prefix.
+    let with_usage = ChatRunner::build_exact_markdown_prompt(
+        &agent,
+        &message,
+        Path::new("/workspace/.openteams/context/demo"),
+        Path::new("/workspace"),
+        &[],
+        None,
+        None,
+        &[],
+        language,
+        Some("TEAM RULES"),
+        false,
+        &ContinuationContext {
+            member_usage: Some("- codex: 90% of the weekly window used\n".to_string()),
+            ..continuation.clone()
+        },
+    );
+    assert!(with_usage.contains("## Member Usage\n- codex: 90% of the weekly window used\n"));
+    assert!(!with_usage.contains("TEAM RULES"));
+    assert!(!prompt.contains("## Member Usage"));
 }
 
 #[tokio::test]
@@ -6381,6 +6767,8 @@ Ask the user before any destructive action, dependency change or network access.
                     omitted_messages,
                     latest_message_id: Some(request.id),
                     handoff: None,
+                    independent: false,
+                    member_usage: None,
                 }
             }
             // First run of this member: full prompt plus the team handoffs instead of the history read.
@@ -6509,6 +6897,166 @@ fn handoffs_are_held_only_when_the_user_spoke_during_the_run() {
     );
 }
 
+#[test]
+fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
+    let started = Utc::now();
+    let members = vec![
+        "claude".to_string(),
+        "codex".to_string(),
+        "antigravity".to_string(),
+    ];
+    let mut answered = test_message("@antigravity go ahead", json!({}));
+    answered.created_at = started - chrono::Duration::seconds(5);
+    answered.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
+
+    // User chats with @claude explicitly while antigravity works.
+    let mut explicit_claude = test_message("@claude any feature ideas?", json!({
+        "mention_statuses": { "claude": "completed" }
+    }));
+    explicit_claude.created_at = started + chrono::Duration::seconds(15);
+    explicit_claude.mentions = sqlx::types::Json(vec!["claude".to_string()]);
+
+    // User replies to claude without @mention (routed via quote / last speaker).
+    let mut implicit_claude = test_message("I do not have amp installed either", json!({
+        "mention_statuses": { "claude": "completed" },
+        "mention_targets": {
+            "sa-claude": { "member_name": "claude", "status": "completed" }
+        }
+    }));
+    implicit_claude.created_at = started + chrono::Duration::seconds(30);
+
+    let unrelated = vec![answered.clone(), explicit_claude, implicit_claude];
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &unrelated,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        0,
+        "user messages routed solely to verified claude must not block antigravity -> codex handoff"
+    );
+
+    // Unknown/unresolved @mention must NOT bypass the hold.
+    let mut unknown_only = test_message("@MissingMember stop all work", json!({
+        "mention_statuses": { "MissingMember": "failed" }
+    }));
+    unknown_only.created_at = started + chrono::Duration::seconds(35);
+    unknown_only.mentions = sqlx::types::Json(vec!["MissingMember".to_string()]);
+    let mut with_unknown = unrelated.clone();
+    with_unknown.push(unknown_only);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_unknown,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1,
+        "an unrecognized @mention must conservatively hold the handoff"
+    );
+
+    // Mixed known unrelated + unknown mention must also hold (e.g. typo for codex).
+    let mut mixed_unknown = test_message("@claude @codx hold on", json!({
+        "mention_statuses": { "claude": "completed", "codx": "failed" }
+    }));
+    mixed_unknown.created_at = started + chrono::Duration::seconds(38);
+    mixed_unknown.mentions = sqlx::types::Json(vec!["claude".to_string(), "codx".to_string()]);
+    let mut with_mixed = unrelated.clone();
+    with_mixed.push(mixed_unknown);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_mixed,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1,
+        "a message mixing a known unrelated member and an unknown @mention must hold"
+    );
+
+    // Addressing the sender holds the handoff.
+    let mut to_sender = test_message("@antigravity wait, pause omp", json!({
+        "mention_statuses": { "antigravity": "queued" }
+    }));
+    to_sender.created_at = started + chrono::Duration::seconds(40);
+    to_sender.mentions = sqlx::types::Json(vec!["antigravity".to_string()]);
+    let mut with_sender = unrelated.clone();
+    with_sender.push(to_sender);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_sender,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1
+    );
+
+    // Addressing the handoff target holds the handoff.
+    let mut to_target = test_message("@codex hold on", json!({
+        "mention_statuses": { "codex": "queued" }
+    }));
+    to_target.created_at = started + chrono::Duration::seconds(45);
+    to_target.mentions = sqlx::types::Json(vec!["codex".to_string()]);
+    let mut with_target = unrelated.clone();
+    with_target.push(to_target);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_target,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "@codex",
+            &members,
+        ),
+        1
+    );
+
+    // Addressing everyone (@all / @全體) holds the handoff.
+    let mut to_all = test_message("@全體 先暫停一下", json!({}));
+    to_all.created_at = started + chrono::Duration::seconds(50);
+    to_all.mentions = sqlx::types::Json(vec!["全體".to_string()]);
+    let mut with_all = unrelated.clone();
+    with_all.push(to_all);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_all,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1
+    );
+
+    // Unrouted user message (no mentions or mention_statuses) conservatively holds.
+    let mut unrouted = test_message("stop everything", json!({}));
+    unrouted.created_at = started + chrono::Duration::seconds(55);
+    let mut with_unrouted = unrelated;
+    with_unrouted.push(unrouted);
+    assert_eq!(
+        ChatRunner::user_messages_affecting_handoff(
+            &with_unrouted,
+            started,
+            Some(answered.id),
+            "antigravity",
+            "codex",
+            &members,
+        ),
+        1
+    );
+}
+
 #[tokio::test]
 async fn quota_failover_learns_limit_and_picks_healthy_fallback_from_db() {
     use db::models::{
@@ -6549,7 +7097,10 @@ async fn quota_failover_learns_limit_and_picks_healthy_fallback_from_db() {
         .iter()
         .find(|q| q.scope_key == "KIMI_CODE::kimi-k2")
         .expect("learned + cooldown quota should be emitted");
-    assert_eq!(kimi_quota.source, crate::services::quota::QuotaSource::Learned);
+    assert_eq!(
+        kimi_quota.source,
+        crate::services::quota::QuotaSource::Learned
+    );
     assert!(kimi_quota.limit_reached);
     assert!(kimi_quota.cooldown_until.is_some());
 
@@ -6597,4 +7148,353 @@ async fn quota_failover_learns_limit_and_picks_healthy_fallback_from_db() {
         serde_json::from_value(meta["quota_failover"].clone()).expect("roundtrip override");
     assert_eq!(decoded.runner_type, BaseCodingAgent::Codex);
     assert_eq!(decoded.thinking_effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn only_a_protocol_retry_reopens_the_source_delivery() {
+    use super::runtime::{DeliveryFinalization, delivery_finalization};
+    assert_eq!(
+        delivery_finalization(true, false),
+        DeliveryFinalization::RequeueForRetry
+    );
+    // A failover dispatches a new notice message; reopening the original
+    // would run it again on the agent that ran out of quota.
+    assert_eq!(
+        delivery_finalization(false, true),
+        DeliveryFinalization::CompleteAndHold
+    );
+    assert_eq!(
+        delivery_finalization(false, false),
+        DeliveryFinalization::CompleteAndClaimNext
+    );
+}
+
+#[test]
+fn parse_agent_protocol_messages_does_not_take_a_quoted_example_for_the_reply() {
+    // The content quotes a protocol example without escaping its quotes. The
+    // reply itself must be repaired, not replaced by the quoted `[...]`.
+    let content = r#"[
+  {"type": "send", "to": "you", "content": "上則我引用了 [{"type":"send"}] 這種寫法，沒有加反斜線。"},
+  {"type": "conclusion", "content": "說明完畢。"}
+]"#;
+
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert!(matches!(
+        messages[0].message_type,
+        AgentProtocolMessageType::Send
+    ));
+    assert_eq!(messages[0].to.as_deref(), Some("you"));
+    assert!(messages[0].content.contains(r#"[{"type":"send"}]"#));
+}
+
+#[test]
+fn parse_agent_protocol_messages_repairs_an_odd_number_of_quotes() {
+    // One stray quote leaves the bracket count unbalanced before repair.
+    let content = r#"```json
+[
+  {"type": "send", "to": "you", "content": "寬度 12" 的螢幕 [見附圖"},
+  {"type": "record", "content": "ok"}
+]
+```"#;
+
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].content, r#"寬度 12" 的螢幕 [見附圖"#);
+}
+
+#[test]
+fn parse_agent_protocol_messages_keeps_quoted_lists_inside_content() {
+    // Quotes followed by `,` `}` or `]` inside the text do not end it.
+    let content = r#"[
+  {"type": "send", "to": "you", "content": "字型用 "PingFang TC", "PingFang SC", sans-serif；陣列 arr["k"] 與物件 {"a": "b"} 都照原樣。"},
+  {"type": "artifact", "content": ["frontend/src/a.ts", "frontend/src/b.ts"]},
+  {"type": "conclusion", "content": "完成"}
+]"#;
+
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages[0].content,
+        r#"字型用 "PingFang TC", "PingFang SC", sans-serif；陣列 arr["k"] 與物件 {"a": "b"} 都照原樣。"#
+    );
+    assert!(matches!(
+        messages[2].message_type,
+        AgentProtocolMessageType::Conclusion
+    ));
+}
+
+#[test]
+fn parse_agent_protocol_messages_keeps_quoted_multi_field_objects_inside_content() {
+    // Quoted objects with several fields, protocol keys included, and nested
+    // objects do not end the content early.
+    let content = r#"[
+  {"type": "send", "to": "you", "content": "我引用了 [{"type": "send", "to": "you"}]、{ "a": "1", "b": "2" } 和 {"protocol": {"mode": "retry"}, "run_id": "1"}。"},
+  {"type": "conclusion", "content": "完成"}
+]"#;
+
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].to.as_deref(), Some("you"));
+    assert_eq!(
+        messages[0].content,
+        r#"我引用了 [{"type": "send", "to": "you"}]、{ "a": "1", "b": "2" } 和 {"protocol": {"mode": "retry"}, "run_id": "1"}。"#
+    );
+}
+
+#[test]
+fn parse_agent_protocol_messages_ignores_a_fence_quoted_in_content() {
+    // A preface, then a bare array whose content quotes a ```json example
+    // that opens with [{: the example is not the reply.
+    let content = r#"Here is my reply.
+[{"type": "send", "to": "you", "content": "範例：\n```json\n[{"type": "record", "content": "x"}]\n```"}]"#;
+
+    let messages = ChatRunner::parse_agent_protocol_messages(content).expect("messages");
+    assert_eq!(messages.len(), 1);
+    assert!(matches!(
+        messages[0].message_type,
+        AgentProtocolMessageType::Send
+    ));
+    assert!(
+        messages[0]
+            .content
+            .contains(r#"[{"type": "record", "content": "x"}]"#)
+    );
+}
+
+#[test]
+fn agent_protocol_message_keys_match_the_struct() {
+    let message = AgentProtocolMessage {
+        message_type: AgentProtocolMessageType::Send,
+        to: Some("you".to_string()),
+        intent: Some("notify".to_string()),
+        plan_check: Some(true),
+        content: "x".to_string(),
+        design_doc_path: Some(vec!["a.md".to_string()]),
+    };
+    let value = serde_json::to_value(&message).expect("serialize");
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut expected = AGENT_PROTOCOL_MESSAGE_KEYS.to_vec();
+    keys.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(keys, expected);
+}
+
+#[tokio::test]
+async fn independent_round_snapshots_hide_other_members_work_on_every_entry_path() {
+    use chrono::Duration;
+
+    let db = setup_chat_runner_db().await;
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_path = workspace.path().to_str().unwrap();
+    let me = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let t0 = chrono::Utc::now() - Duration::minutes(10);
+
+    let insert = |id: Uuid,
+                  sender: &'static str,
+                  content: &'static str,
+                  meta: serde_json::Value,
+                  at| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO chat_messages (id, session_id, sender_type, content, meta, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(session_id)
+            .bind(sender)
+            .bind(content)
+            .bind(meta.to_string())
+            .bind::<chrono::DateTime<chrono::Utc>>(at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let earlier = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    insert(
+        earlier,
+        "user",
+        "earlier question",
+        serde_json::json!({}),
+        t0,
+    )
+    .await;
+    insert(
+        Uuid::new_v4(),
+        "agent",
+        "OLD CONCLUSION",
+        serde_json::json!({"session_agent_id": other, "source_message_id": earlier}),
+        t0 + Duration::minutes(1),
+    )
+    .await;
+    insert(
+        source,
+        "user",
+        "review this",
+        serde_json::json!({"independent": true}),
+        t0 + Duration::minutes(2),
+    )
+    .await;
+    insert(
+        Uuid::new_v4(),
+        "agent",
+        "THEIR NEW ANSWER",
+        serde_json::json!({"session_agent_id": other, "source_message_id": source}),
+        t0 + Duration::minutes(3),
+    )
+    .await;
+    let notice = Uuid::new_v4();
+    insert(
+        notice,
+        "system",
+        "switched model",
+        serde_json::json!({"quota_failover": {"original_message_id": source}}),
+        t0 + Duration::minutes(4),
+    )
+    .await;
+
+    let blackboard = ChatRunner::session_shared_blackboard_path(session_id);
+    tokio::fs::create_dir_all(blackboard.parent().unwrap())
+        .await
+        .unwrap();
+    let record = |content: &str, at: chrono::DateTime<chrono::Utc>| {
+        serde_json::json!({
+            "session_agent_id": other,
+            "message_type": "record",
+            "owner": "other",
+            "content": content,
+            "created_at": at.to_rfc3339(),
+        })
+        .to_string()
+    };
+    tokio::fs::write(
+        &blackboard,
+        format!(
+            "{}\n{}\n",
+            record("OLD RECORD", t0 + Duration::minutes(1)),
+            record("THEIR NEW RECORD", t0 + Duration::minutes(3)),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let messages = ChatMessage::find_by_session_id(&db.pool, session_id, None)
+        .await
+        .unwrap();
+    let by_id = |id: Uuid| messages.iter().find(|m| m.id == id).unwrap().clone();
+    let mut retry = by_id(source);
+    retry.sender_type = ChatSenderType::System;
+    retry.meta = sqlx::types::Json(serde_json::json!({"protocol_retry": {"attempt": 1}}));
+    let mut failover = by_id(notice);
+    failover.content = "review this".to_string();
+
+    for (label, input) in [
+        ("first run", by_id(source)),
+        ("retry", retry),
+        ("failover", failover),
+    ] {
+        let scope = super::blind_review::blind_review_scope(&messages, &[], &input, me)
+            .unwrap_or_else(|| panic!("{label}: independent"));
+        let snapshot = runner
+            .build_context_snapshot(session_id, workspace_path, Some(&scope))
+            .await
+            .unwrap();
+        let history = tokio::fs::read_to_string(&snapshot.workspace_path)
+            .await
+            .unwrap();
+        assert!(history.contains("OLD CONCLUSION"), "{label}");
+        assert!(!history.contains("THEIR NEW ANSWER"), "{label}");
+        let shared = tokio::fs::read_to_string(
+            snapshot
+                .workspace_path
+                .parent()
+                .unwrap()
+                .join(super::SHARED_BLACKBOARD_FILE_NAME),
+        )
+        .await
+        .unwrap();
+        assert!(shared.contains("OLD RECORD"), "{label}");
+        assert!(!shared.contains("THEIR NEW RECORD"), "{label}");
+    }
+
+    // An ordinary message sees everything.
+    assert!(super::blind_review::blind_review_scope(&messages, &[], &by_id(earlier), me).is_none());
+    let _ = tokio::fs::remove_dir_all(blackboard.parent().unwrap().parent().unwrap()).await;
+}
+
+#[tokio::test]
+async fn binding_a_terminal_conversation_leaves_a_busy_member_untouched() {
+    let db = setup_chat_runner_db().await;
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+    let agent = insert_test_chat_agent(&db, "resumer").await;
+    let member = insert_test_session_agent(&db, session_id, agent.id).await;
+
+    ChatSessionAgent::update_state(&db.pool, member.id, ChatSessionAgentState::Running)
+        .await
+        .unwrap();
+    ChatSessionAgent::update_agent_session_id(&db.pool, member.id, Some("current".into()))
+        .await
+        .unwrap();
+    let busy = ChatSessionAgent::bind_agent_session_if_idle(&db.pool, member.id, "terminal")
+        .await
+        .unwrap();
+    assert!(busy.is_none());
+    let unchanged = ChatSessionAgent::find_by_id(&db.pool, member.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.state, ChatSessionAgentState::Running);
+    assert_eq!(unchanged.agent_session_id.as_deref(), Some("current"));
+
+    ChatSessionAgent::update_state(&db.pool, member.id, ChatSessionAgentState::Dead)
+        .await
+        .unwrap();
+    let bound = ChatSessionAgent::bind_agent_session_if_idle(&db.pool, member.id, "terminal")
+        .await
+        .unwrap()
+        .expect("idle member is bound");
+    assert_eq!(bound.state, ChatSessionAgentState::Idle);
+    assert_eq!(bound.agent_session_id.as_deref(), Some("terminal"));
+    assert!(bound.agent_message_id.is_none());
+}
+
+#[test]
+fn a_silent_run_shows_its_error_even_when_the_cli_exits_cleanly() {
+    let model_error =
+        "The 'some-model' model is not supported when using Codex with a ChatGPT account.";
+    // Codex reports the failed turn but exits with 0: the error is the reply.
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Succeeded, model_error, "  "),
+        Some(model_error)
+    );
+    // A run that did answer keeps its answer; a passing warning stays hidden.
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Succeeded, "transient", "[]"),
+        None
+    );
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Failed, model_error, "partial"),
+        Some(model_error)
+    );
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Stopped, model_error, ""),
+        None
+    );
+    assert_eq!(
+        ChatRunner::visible_run_error(RunCompletionStatus::Succeeded, " ", ""),
+        None
+    );
 }

@@ -11,12 +11,13 @@ use std::{
 use async_trait::async_trait;
 use codex_app_server_protocol::{
     ApplyPatchApprovalResponse, ClientInfo, ClientNotification, ClientRequest,
-    CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse,
-    CurrentTimeReadResponse, DynamicToolCallOutputContentItem, DynamicToolCallResponse,
-    ExecCommandApprovalResponse, FileChangeApprovalDecision, FileChangeRequestApprovalResponse,
-    GetAuthStatusParams, GetAuthStatusResponse, GrantedPermissionProfile, InitializeCapabilities,
-    InitializeParams, InitializeResponse, JSONRPCError, JSONRPCErrorError, JSONRPCNotification,
-    JSONRPCRequest, JSONRPCResponse, ListMcpServerStatusParams, ListMcpServerStatusResponse,
+    CommandExecutionApprovalDecision, CommandExecutionRequestApprovalParams,
+    CommandExecutionRequestApprovalResponse, CurrentTimeReadResponse,
+    DynamicToolCallOutputContentItem, DynamicToolCallResponse, ExecCommandApprovalResponse,
+    FileChangeApprovalDecision, FileChangeRequestApprovalResponse, GetAuthStatusParams,
+    GetAuthStatusResponse, GrantedPermissionProfile, InitializeCapabilities, InitializeParams,
+    InitializeResponse, JSONRPCError, JSONRPCErrorError, JSONRPCNotification, JSONRPCRequest,
+    JSONRPCResponse, ListMcpServerStatusParams, ListMcpServerStatusResponse,
     McpServerElicitationAction, McpServerElicitationRequestResponse, PermissionGrantScope,
     PermissionsRequestApprovalResponse, RequestId, ReviewStartParams, ReviewStartResponse,
     ReviewTarget, ServerNotification, ServerRequest, ThreadCompactStartParams,
@@ -37,7 +38,10 @@ use workspace_utils::approvals::ApprovalStatus;
 
 use super::jsonrpc::{JsonRpcCallbacks, JsonRpcPeer};
 use crate::{
-    approvals::{ExecutorApprovalError, ExecutorApprovalService},
+    approvals::{
+        ExecutorApprovalError, ExecutorApprovalOption, ExecutorApprovalRequest,
+        ExecutorApprovalService,
+    },
     env::RepoContext,
     executors::{
         ExecutorError, ExecutorExitResult, codex::normalize_logs::Approval,
@@ -234,8 +238,8 @@ impl AppServerClient {
             ServerRequest::ApplyPatchApproval { request_id, params } => {
                 let input = serde_json::to_value(&params)
                     .map_err(|err| ExecutorError::Io(io::Error::other(err.to_string())))?;
-                let status = self
-                    .request_tool_approval("edit", input, &params.call_id)
+                let (status, for_session) = self
+                    .request_tool_approval("edit", input, &params.call_id, false)
                     .await
                     .map_err(|err| {
                         if !matches!(
@@ -259,7 +263,7 @@ impl AppServerClient {
                         .raw(),
                     )
                     .await?;
-                let (decision, feedback) = self.legacy_review_decision(&status);
+                let (decision, feedback) = self.legacy_review_decision(&status, for_session);
                 let response = ApplyPatchApprovalResponse { decision };
                 send_server_response(peer, request_id, response).await?;
                 if let Some(message) = feedback {
@@ -271,8 +275,8 @@ impl AppServerClient {
             ServerRequest::ExecCommandApproval { request_id, params } => {
                 let input = serde_json::to_value(&params)
                     .map_err(|err| ExecutorError::Io(io::Error::other(err.to_string())))?;
-                let status = self
-                    .request_tool_approval("bash", input, &params.call_id)
+                let (status, for_session) = self
+                    .request_tool_approval("bash", input, &params.call_id, false)
                     .await
                     .map_err(|err| {
                         tracing::error!(
@@ -292,7 +296,7 @@ impl AppServerClient {
                     )
                     .await?;
 
-                let (decision, feedback) = self.legacy_review_decision(&status);
+                let (decision, feedback) = self.legacy_review_decision(&status, for_session);
                 let response = ExecCommandApprovalResponse { decision };
                 send_server_response(peer, request_id, response).await?;
                 if let Some(message) = feedback {
@@ -305,8 +309,13 @@ impl AppServerClient {
                 let input = self
                     .approval_input("commandExecution", &params.item_id, &params)
                     .await?;
-                let status = self
-                    .request_tool_approval("bash", input, &params.item_id)
+                let (status, for_session) = self
+                    .request_tool_approval(
+                        "bash",
+                        input,
+                        &params.item_id,
+                        offers_session_approval(&params),
+                    )
                     .await
                     .map_err(|err| {
                         tracing::error!(
@@ -326,7 +335,7 @@ impl AppServerClient {
                     )
                     .await?;
 
-                let (decision, feedback) = self.command_approval_decision(&status);
+                let (decision, feedback) = self.command_approval_decision(&status, for_session);
                 let response = CommandExecutionRequestApprovalResponse { decision };
                 send_server_response(peer, request_id, response).await?;
                 if let Some(message) = feedback {
@@ -339,8 +348,8 @@ impl AppServerClient {
                 let input = self
                     .approval_input("fileChange", &params.item_id, &params)
                     .await?;
-                let status = self
-                    .request_tool_approval("edit", input, &params.item_id)
+                let (status, for_session) = self
+                    .request_tool_approval("edit", input, &params.item_id, false)
                     .await
                     .map_err(|err| {
                         tracing::error!(
@@ -360,7 +369,7 @@ impl AppServerClient {
                     )
                     .await?;
 
-                let (decision, feedback) = self.file_change_approval_decision(&status);
+                let (decision, feedback) = self.file_change_approval_decision(&status, for_session);
                 let response = FileChangeRequestApprovalResponse { decision };
                 send_server_response(peer, request_id, response).await?;
                 if let Some(message) = feedback {
@@ -448,23 +457,53 @@ impl AppServerClient {
         }
     }
 
+    /// Asks the user. With `allow_session`, "allow for this session" is
+    /// offered next to allow and deny. Returns the decision and whether it
+    /// covers the rest of the session, which Codex then stops asking about.
     async fn request_tool_approval(
         &self,
         tool_name: &str,
         tool_input: Value,
         tool_call_id: &str,
-    ) -> Result<ApprovalStatus, ExecutorError> {
+        allow_session: bool,
+    ) -> Result<(ApprovalStatus, bool), ExecutorError> {
+        let approval_request = ExecutorApprovalRequest {
+            tool_name: tool_name.to_string(),
+            tool_input,
+            tool_call_id: tool_call_id.to_string(),
+            options: codex_approval_options(allow_session),
+        };
+        if let Some(approval_service) = self.approvals.as_ref()
+            && let Some(reason) = approval_service.check_policy_block(&approval_request).await
+        {
+            return Ok((
+                ApprovalStatus::Denied {
+                    reason: Some(reason),
+                },
+                false,
+            ));
+        }
         if self.auto_approve {
-            return Ok(ApprovalStatus::Approved);
+            return Ok((ApprovalStatus::Approved, allow_session));
         }
         let approval_service = self
             .approvals
             .as_ref()
             .ok_or(ExecutorApprovalError::ServiceUnavailable)?;
 
-        Ok(approval_service
-            .request_tool_approval(tool_name, tool_input, tool_call_id, self.cancel.clone())
-            .await?)
+        match approval_service
+            .request_acp_tool_approval(approval_request, self.cancel.clone())
+            .await
+        {
+            Ok(selected) => Ok(codex_approval_from_option(&selected)),
+            Err(ExecutorApprovalError::BlockedByPolicy { reason }) => Ok((
+                ApprovalStatus::Denied {
+                    reason: Some(reason),
+                },
+                false,
+            )),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub async fn register_session(&self, thread_id: &str) -> Result<(), ExecutorError> {
@@ -587,18 +626,19 @@ impl AppServerClient {
                     .map_err(|err| ExecutorError::Io(io::Error::other(err.to_string())))?,
             );
         }
+        lift_command(&mut input);
         Ok(Value::Object(input))
     }
 
     fn command_approval_decision(
         &self,
         status: &ApprovalStatus,
+        for_session: bool,
     ) -> (CommandExecutionApprovalDecision, Option<String>) {
-        if self.auto_approve {
-            return (CommandExecutionApprovalDecision::AcceptForSession, None);
-        }
-
         match status {
+            ApprovalStatus::Approved if for_session => {
+                (CommandExecutionApprovalDecision::AcceptForSession, None)
+            }
             ApprovalStatus::Approved => (CommandExecutionApprovalDecision::Accept, None),
             ApprovalStatus::Denied { reason } => {
                 let feedback = reason
@@ -621,12 +661,12 @@ impl AppServerClient {
     fn file_change_approval_decision(
         &self,
         status: &ApprovalStatus,
+        for_session: bool,
     ) -> (FileChangeApprovalDecision, Option<String>) {
-        if self.auto_approve {
-            return (FileChangeApprovalDecision::AcceptForSession, None);
-        }
-
         match status {
+            ApprovalStatus::Approved if for_session => {
+                (FileChangeApprovalDecision::AcceptForSession, None)
+            }
             ApprovalStatus::Approved => (FileChangeApprovalDecision::Accept, None),
             ApprovalStatus::Denied { reason } => {
                 let feedback = reason
@@ -646,12 +686,13 @@ impl AppServerClient {
         }
     }
 
-    fn legacy_review_decision(&self, status: &ApprovalStatus) -> (ReviewDecision, Option<String>) {
-        if self.auto_approve {
-            return (ReviewDecision::ApprovedForSession, None);
-        }
-
+    fn legacy_review_decision(
+        &self,
+        status: &ApprovalStatus,
+        for_session: bool,
+    ) -> (ReviewDecision, Option<String>) {
         match status {
+            ApprovalStatus::Approved if for_session => (ReviewDecision::ApprovedForSession, None),
             ApprovalStatus::Approved => (ReviewDecision::Approved, None),
             ApprovalStatus::Denied { reason } => {
                 let feedback = reason
@@ -1176,6 +1217,100 @@ fn is_sensitive_log_key(key: &str) -> bool {
     )
 }
 
+const APPROVE_OPTION_ID: &str = "approve";
+const APPROVE_FOR_SESSION_OPTION_ID: &str = "approve_for_session";
+const DENY_OPTION_ID: &str = "deny";
+
+/// Allow first, so a backend that only knows "approved" picks a one-time
+/// allow rather than the session-wide one.
+fn codex_approval_options(allow_session: bool) -> Vec<ExecutorApprovalOption> {
+    [
+        (APPROVE_OPTION_ID, "allow_once", "Approve"),
+        (
+            APPROVE_FOR_SESSION_OPTION_ID,
+            "allow_always",
+            "Approve for this session",
+        ),
+        (DENY_OPTION_ID, "reject_once", "Deny"),
+    ]
+    .into_iter()
+    .filter(|(option_id, _, _)| allow_session || *option_id != APPROVE_FOR_SESSION_OPTION_ID)
+    .map(|(option_id, kind, label)| ExecutorApprovalOption {
+        option_id: option_id.to_string(),
+        kind: kind.to_string(),
+        label: label.to_string(),
+    })
+    .collect()
+}
+
+/// Copy the command Codex wants to run to the top level, where the approval
+/// card shows it and the risk check reads it. Without this the card shows
+/// only "bash" and a dangerous command is not recognised as one. A network
+/// approval is about the destination, so that is shown even when the item
+/// also names the command that tried to connect.
+fn lift_command(input: &mut Map<String, Value>) {
+    if input.contains_key("command") {
+        return;
+    }
+    let network = input
+        .get("params")
+        .and_then(|params| params.get("networkApprovalContext"))
+        .and_then(|context| {
+            let host = context.get("host")?.as_str()?;
+            Some(match context.get("protocol").and_then(Value::as_str) {
+                Some(protocol) => format!("network access: {protocol} {host}"),
+                None => format!("network access: {host}"),
+            })
+        });
+    if let Some(network) = network {
+        input.insert("command".to_string(), Value::String(network));
+        return;
+    }
+    let command = ["params", "item"].into_iter().find_map(|key| {
+        input
+            .get(key)?
+            .get("command")
+            .filter(|command| match command {
+                Value::String(text) => !text.trim().is_empty(),
+                Value::Array(parts) => !parts.is_empty(),
+                _ => false,
+            })
+            .cloned()
+    });
+    if let Some(command) = command {
+        input.insert("command".to_string(), command);
+    }
+}
+
+/// Offer "allow for this session" only where it means what it says.
+///
+/// Codex caches a session approval by its own key, not by the command text:
+/// a command by argv, directory, environment and sandbox; a file change by
+/// path, so later different edits to that file pass; a network request by
+/// host, protocol and port, so other commands reaching that host pass. Once
+/// cached, Codex no longer asks OneBrain, so the risk check never sees those
+/// later calls. So the choice is offered only for a plain command approval
+/// that Codex itself lists `acceptForSession` for, never for file changes,
+/// network access or the legacy requests.
+fn offers_session_approval(params: &CommandExecutionRequestApprovalParams) -> bool {
+    params.network_approval_context.is_none()
+        && params.additional_permissions.is_none()
+        && params
+            .available_decisions
+            .as_ref()
+            .is_some_and(|decisions| {
+                decisions.contains(&CommandExecutionApprovalDecision::AcceptForSession)
+            })
+}
+
+fn codex_approval_from_option(option_id: &str) -> (ApprovalStatus, bool) {
+    match option_id {
+        APPROVE_FOR_SESSION_OPTION_ID => (ApprovalStatus::Approved, true),
+        APPROVE_OPTION_ID => (ApprovalStatus::Approved, false),
+        _ => (ApprovalStatus::Denied { reason: None }, false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use codex_app_server_protocol::{
@@ -1186,7 +1321,10 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use workspace_utils::approvals::ApprovalStatus;
 
-    use super::{AppServerClient, LogWriter, redact_sensitive_raw_log};
+    use super::{
+        AppServerClient, LogWriter, codex_approval_from_option, codex_approval_options,
+        lift_command, offers_session_approval, redact_sensitive_raw_log,
+    };
     use crate::{env::RepoContext, executors::opencode::ProcessOutputRedactor};
 
     fn build_client() -> std::sync::Arc<AppServerClient> {
@@ -1199,6 +1337,205 @@ mod tests {
             String::new(),
             CancellationToken::new(),
         )
+    }
+
+    fn asking_client() -> std::sync::Arc<AppServerClient> {
+        AppServerClient::new(
+            LogWriter::new(sink()),
+            None,
+            false,
+            RepoContext::default(),
+            false,
+            String::new(),
+            CancellationToken::new(),
+        )
+    }
+
+    #[test]
+    fn approval_offers_allow_for_session_after_a_one_time_allow() {
+        let kinds: Vec<_> = codex_approval_options(true)
+            .into_iter()
+            .map(|option| (option.option_id, option.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("approve".to_string(), "allow_once".to_string()),
+                (
+                    "approve_for_session".to_string(),
+                    "allow_always".to_string()
+                ),
+                ("deny".to_string(), "reject_once".to_string()),
+            ]
+        );
+        let once_only: Vec<_> = codex_approval_options(false)
+            .into_iter()
+            .map(|option| option.kind)
+            .collect();
+        assert_eq!(once_only, ["allow_once", "reject_once"]);
+        assert!(matches!(
+            codex_approval_from_option("approve_for_session"),
+            (ApprovalStatus::Approved, true)
+        ));
+        assert!(matches!(
+            codex_approval_from_option("approve"),
+            (ApprovalStatus::Approved, false)
+        ));
+        assert!(matches!(
+            codex_approval_from_option("anything else"),
+            (ApprovalStatus::Denied { .. }, false)
+        ));
+    }
+
+    #[test]
+    fn session_approval_is_offered_only_when_codex_lists_it_for_a_plain_command() {
+        use codex_app_server_protocol::{
+            CommandExecutionApprovalDecision, CommandExecutionRequestApprovalParams,
+        };
+        let params = |extra: serde_json::Value| -> CommandExecutionRequestApprovalParams {
+            let mut value = serde_json::json!({
+                "threadId": "t",
+                "turnId": "u",
+                "itemId": "i",
+                "startedAtMs": 0,
+                "command": "ls"
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let session =
+            serde_json::to_value(CommandExecutionApprovalDecision::AcceptForSession).unwrap();
+        let accept = serde_json::to_value(CommandExecutionApprovalDecision::Accept).unwrap();
+
+        assert!(offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept.clone(), session.clone()]
+        }))));
+        // Codex did not list it, or listed nothing: one-time only.
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept.clone()]
+        }))));
+        assert!(!offers_session_approval(&params(serde_json::json!({}))));
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": []
+        }))));
+        // Extra permissions widen what the cached approval would cover.
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept.clone(), session.clone()],
+            "additionalPermissions": {}
+        }))));
+        // Network access is cached per host, wider than the command.
+        assert!(!offers_session_approval(&params(serde_json::json!({
+            "availableDecisions": [accept, session],
+            "networkApprovalContext": {"host": "example.com", "protocol": "https"}
+        }))));
+    }
+
+    #[test]
+    fn auto_approve_grants_no_wider_scope_than_a_person_could() {
+        use codex_app_server_protocol::{
+            CommandExecutionApprovalDecision, FileChangeApprovalDecision,
+        };
+        let client = build_client();
+        let approved = ApprovalStatus::Approved;
+
+        assert!(matches!(
+            client.command_approval_decision(&approved, false).0,
+            CommandExecutionApprovalDecision::Accept
+        ));
+        assert!(matches!(
+            client.file_change_approval_decision(&approved, false).0,
+            FileChangeApprovalDecision::Accept
+        ));
+        assert!(matches!(
+            client.legacy_review_decision(&approved, false).0,
+            ReviewDecision::Approved
+        ));
+        assert!(matches!(
+            client.command_approval_decision(&approved, true).0,
+            CommandExecutionApprovalDecision::AcceptForSession
+        ));
+    }
+
+    #[tokio::test]
+    async fn auto_approve_keeps_the_session_scope_the_request_allows() {
+        let client = build_client();
+        let input = serde_json::json!({});
+        assert!(matches!(
+            client
+                .request_tool_approval("edit", input.clone(), "a", false)
+                .await,
+            Ok((ApprovalStatus::Approved, false))
+        ));
+        assert!(matches!(
+            client.request_tool_approval("bash", input, "b", true).await,
+            Ok((ApprovalStatus::Approved, true))
+        ));
+    }
+
+    #[test]
+    fn allow_for_session_tells_codex_to_stop_asking() {
+        use codex_app_server_protocol::{
+            CommandExecutionApprovalDecision, FileChangeApprovalDecision,
+        };
+        let client = asking_client();
+        let approved = ApprovalStatus::Approved;
+
+        assert!(matches!(
+            client.command_approval_decision(&approved, true).0,
+            CommandExecutionApprovalDecision::AcceptForSession
+        ));
+        assert!(matches!(
+            client.command_approval_decision(&approved, false).0,
+            CommandExecutionApprovalDecision::Accept
+        ));
+        assert!(matches!(
+            client.file_change_approval_decision(&approved, true).0,
+            FileChangeApprovalDecision::AcceptForSession
+        ));
+        assert!(matches!(
+            client.legacy_review_decision(&approved, true).0,
+            ReviewDecision::ApprovedForSession
+        ));
+        assert!(matches!(
+            client.legacy_review_decision(&approved, false).0,
+            ReviewDecision::Approved
+        ));
+    }
+
+    #[test]
+    fn approval_input_puts_the_command_where_the_card_reads_it() {
+        let mut from_params = serde_json::json!({
+            "requestType": "commandExecution",
+            "params": {"command": "rm -rf build", "cwd": "/tmp"},
+            "item": {"command": "ignored"}
+        });
+        lift_command(from_params.as_object_mut().unwrap());
+        assert_eq!(from_params["command"], "rm -rf build");
+
+        let mut from_item = serde_json::json!({
+            "params": {"itemId": "1"},
+            "item": {"command": "ls -la"}
+        });
+        lift_command(from_item.as_object_mut().unwrap());
+        assert_eq!(from_item["command"], "ls -la");
+
+        let mut legacy = serde_json::json!({"command": ["bash", "-lc", "ls"]});
+        lift_command(legacy.as_object_mut().unwrap());
+        assert_eq!(legacy["command"], serde_json::json!(["bash", "-lc", "ls"]));
+
+        let mut network = serde_json::json!({
+            "params": {"networkApprovalContext": {"host": "example.com", "protocol": "https"}},
+            "item": {"command": "curl https://example.com"}
+        });
+        lift_command(network.as_object_mut().unwrap());
+        assert_eq!(network["command"], "network access: https example.com");
+
+        let mut nothing = serde_json::json!({"params": {"command": "  "}});
+        lift_command(nothing.as_object_mut().unwrap());
+        assert!(nothing.get("command").is_none());
     }
 
     #[test]
@@ -1284,18 +1621,18 @@ mod tests {
         );
 
         let (denied, feedback) =
-            client.legacy_review_decision(&ApprovalStatus::Denied { reason: None });
+            client.legacy_review_decision(&ApprovalStatus::Denied { reason: None }, false);
         assert!(matches!(
             denied,
             ReviewDecision::Denied { ref rejection } if rejection == "rejected by user"
         ));
         assert_eq!(feedback, None);
 
-        let (timed_out, feedback) = client.legacy_review_decision(&ApprovalStatus::TimedOut);
+        let (timed_out, feedback) = client.legacy_review_decision(&ApprovalStatus::TimedOut, false);
         assert!(matches!(timed_out, ReviewDecision::TimedOut));
         assert_eq!(feedback, None);
 
-        let (pending, feedback) = client.legacy_review_decision(&ApprovalStatus::Pending);
+        let (pending, feedback) = client.legacy_review_decision(&ApprovalStatus::Pending, false);
         assert!(matches!(
             pending,
             ReviewDecision::Denied { ref rejection } if rejection == "approval still pending"

@@ -41,6 +41,9 @@ struct SessionAgentSummary {
     tools_enabled: serde_json::Value,
     /// Skills that have been used by this agent
     skills_used: Vec<String>,
+    /// Runner key and model this member runs on, to look up its quota.
+    #[serde(skip)]
+    usage_scope: Option<(String, Option<String>)>,
 }
 
 struct MessageSenderIdentity {
@@ -337,6 +340,11 @@ struct ContinuationContext {
     latest_message_id: Option<Uuid>,
     /// Team handoffs for a member new to this session, in place of the history read.
     handoff: Option<String>,
+    /// The input belongs to an independent round; the prompt says so.
+    independent: bool,
+    /// Members near or over their usage limits. Rebuilt every turn, so it is
+    /// kept out of the hashed prefix.
+    member_usage: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

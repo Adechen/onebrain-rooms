@@ -7,6 +7,12 @@ import { AgentMarkdown } from "@/components/AgentMarkdown";
 import { AgentRunStatusPill } from "@/components/AgentRunStatusPill";
 import { WorkflowCard } from "@/components/workflow/WorkflowCard";
 import { chatRunsApi } from "@/lib/api";
+import { createBatchedRequests, withRetries } from "@/lib/batchedRequests";
+import { clearLiveReply, useLiveReplyText } from "@/lib/liveReplyStore";
+import {
+  streamingStructuredReplyFromLines,
+  streamingStructuredReplyText,
+} from "@/lib/streamingReply";
 import {
   flattenRunFileChanges,
   type AgentFileRow,
@@ -25,6 +31,12 @@ interface RunFileRowsCacheEntry {
 
 const runFileRowsCache = new Map<string, RunFileRowsCacheEntry>();
 const runFileRowsPending = new Map<string, Promise<RunFileRowsCacheEntry>>();
+// Replies mounting together (a chat opening, earlier messages added) ask for
+// their files in one request instead of one each.
+const getRunFiles = createBatchedRequests(
+  chatRunsApi.getFilesBatch,
+  (response) => response.run_id,
+);
 
 const runFileRowsCacheKey = (
   sessionId: string | undefined,
@@ -57,12 +69,14 @@ interface AgentMessageContentProps {
   onOpenArtifact?: (file: AgentFileRow) => void;
 }
 
-export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
+// Memoized so a parent re-render does not re-render every reply in a long
+// chat; a reply re-renders when its message or the handlers change.
+export const AgentMessageContent = React.memo(function AgentMessageContent({
   message,
   t,
   messageFontSize,
   onOpenArtifact,
-}) => {
+}: AgentMessageContentProps) {
   const isRunning = Boolean(message.isAgentRunning || message.isThinking);
   const [expanded, setExpanded] = useState(isRunning);
   const wasRunningRef = useRef(isRunning);
@@ -83,12 +97,36 @@ export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
     }
   }, [isRunning]);
 
+  // While a run streams, its reply arrives as assistant activity lines (the
+  // message text stays empty until the run ends). A structured reply is the
+  // JSON protocol, so read its send text out of those lines and show it as
+  // the reply body instead of printing the raw JSON in the activity panel.
+  const lineReplyText = useMemo(() => {
+    if (!isRunning) return null;
+    return streamingStructuredReplyFromLines(
+      activity.lines
+        .filter((line) => line.line_type === "assistant")
+        .map((line) => line.content),
+    );
+  }, [activity.lines, isRunning]);
+  // The server also streams the text word by word; prefer it while it is
+  // ahead of the lines, which only arrive once a line ends.
+  const liveReplyText = useLiveReplyText(message.runId, isRunning);
+  const streamingReplyText =
+    liveReplyText !== null &&
+    liveReplyText.length >= (lineReplyText?.length ?? 0)
+      ? liveReplyText
+      : lineReplyText;
+  const runIdForCleanup = message.runId;
+  useEffect(() => {
+    if (!isRunning && runIdForCleanup) clearLiveReply(runIdForCleanup);
+  }, [isRunning, runIdForCleanup]);
   const visibleActivityLines = useMemo(
     () =>
-      isRunning
+      isRunning && streamingReplyText === null
         ? activity.lines
         : activity.lines.filter((line) => line.line_type !== "assistant"),
-    [activity.lines, isRunning],
+    [activity.lines, isRunning, streamingReplyText],
   );
   const loadState: ActivityLoadState =
     activity.status === "pruned"
@@ -171,8 +209,9 @@ export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
     let cancelled = false;
     let pending = runFileRowsPending.get(nextCacheKey);
     if (!pending) {
-      pending = chatRunsApi
-        .getFiles(runId, { includeDiff: false })
+      // A failed batch (offline for a moment) is tried again a few times
+      // rather than leaving every reply in it without its files.
+      pending = withRetries(() => getRunFiles(runId), [1000, 3000, 10000])
         .then((response) => {
           const rows = flattenRunFileChanges(response);
           const entry = {
@@ -226,8 +265,16 @@ export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
   const visibleMessageText = translatedMessageText ?? message.text;
   // Structured agent replies carry a derived body (send text, or the
   // conclusion when there is no send). Plain replies leave `replyText`
-  // undefined and we fall back to the raw/i18n-localized text.
-  const replyText = message.replyText ?? visibleMessageText;
+  // undefined and we fall back to the raw/i18n-localized text. While a
+  // structured reply streams its JSON is incomplete, so show the send text
+  // read so far (from the message text, or else the assistant activity lines)
+  // rather than the raw protocol.
+  const replyText =
+    message.replyText ??
+    (isRunning
+      ? (streamingStructuredReplyText(visibleMessageText) ?? streamingReplyText)
+      : null) ??
+    visibleMessageText;
   const hasReplyText = replyText.trim().length > 0;
   const displayReplyText =
     hasReplyText || isRunning || hasFileRows || hasWorkflowCard
@@ -302,4 +349,4 @@ export const AgentMessageContent: React.FC<AgentMessageContentProps> = ({
       )}
     </div>
   );
-};
+});

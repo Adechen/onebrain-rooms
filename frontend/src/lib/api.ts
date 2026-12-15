@@ -148,6 +148,7 @@ import type {
   UpdateProjectMemberRequest,
   UpdateTeamPresetRequest,
   ChatRunFilesResponse,
+  ChatRunFilesBatchResponse,
   UndoRunResult,
   ChatAuditEvent,
   BrainOverview,
@@ -191,6 +192,13 @@ import type {
   UpdatePlatform,
   VersionCheckResponse as SharedVersionCheckResponse,
   ModelCatalog,
+  ApprovalRule,
+  ProjectDenyRule,
+  CreateProjectDenyRule,
+  UpdateProjectDenyRule,
+  ProjectBuild,
+  ProjectBuildSettings,
+  UpdateProjectBuildSettings,
 } from "../../../shared/types";
 import {
   ApiError,
@@ -1140,6 +1148,15 @@ export const filesystemApi = {
 // -----------------------------------------------------------------------------
 
 export const chatSessionsApi = {
+  /** The session's protocol work items (artifacts, conclusions), oldest first. */
+  workItems: async (
+    sessionId: string,
+  ): Promise<import("./sessionOverview").OverviewWorkItem[]> => {
+    const r = await makeRequest(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/work-items`,
+    );
+    return handleApiResponse<import("./sessionOverview").OverviewWorkItem[]>(r);
+  },
   list: async (
     status?: ChatSessionStatus,
     projectId?: string,
@@ -1220,6 +1237,14 @@ export const chatSessionsApi = {
       { method: "POST", body: jsonBody(data) },
     );
     return handleApiResponse<CreatePresetSnapshotResponse>(r);
+  },
+  /** Remove every message and what came from them, keeping the chat and its members. */
+  clearHistory: async (sessionId: string): Promise<void> => {
+    const r = await makeRequest(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/clear-history`,
+      { method: "POST" },
+    );
+    await handleApiResponse<void>(r);
   },
   archive: async (sessionId: string): Promise<BackendChatSession> => {
     const r = await makeRequest(
@@ -1303,6 +1328,25 @@ export const executorApprovalsApi = {
       },
     );
     return handleApiResponse<ChatExecutorApprovalRequest>(r);
+  },
+};
+
+/** Approvals a person chose to remember (settings page). */
+export const approvalRulesApi = {
+  list: async (): Promise<ApprovalRule[]> => {
+    const r = await makeRequest("/api/approval-rules", { cache: "no-store" });
+    return handleApiResponse<ApprovalRule[]>(r);
+  },
+  remove: async (id: string): Promise<boolean> => {
+    const r = await makeRequest(
+      `/api/approval-rules/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+    return handleApiResponse<boolean>(r);
+  },
+  clear: async (): Promise<number> => {
+    const r = await makeRequest("/api/approval-rules", { method: "DELETE" });
+    return handleApiResponse<number>(r);
   },
 };
 
@@ -1411,6 +1455,25 @@ export const chatMessagesApi = {
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages${qs({ limit })}`,
     );
     return handleApiResponse<BackendChatMessage[]>(r);
+  },
+  /**
+   * A page of the chat (oldest first): the latest `limit` messages, those
+   * just `before` a message, or a message and everything after it (`since`).
+   * `has_more`: older messages exist before the page; `next_before`: where
+   * the page before it starts (may be a message hidden from the list).
+   */
+  page: async (
+    sessionId: string,
+    opts: { limit?: number; before?: string; since?: string } = {},
+  ): Promise<{ messages: BackendChatMessage[]; has_more: boolean; next_before: string | null }> => {
+    const r = await makeRequest(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages/page${qs({
+        limit: opts.limit,
+        before: opts.before,
+        since: opts.since,
+      })}`,
+    );
+    return handleApiResponse<{ messages: BackendChatMessage[]; has_more: boolean; next_before: string | null }>(r);
   },
   send: async (
     sessionId: string,
@@ -1572,6 +1635,14 @@ export const chatRunsApi = {
       })}`,
     );
     return handleApiResponse<ChatRunFilesResponse>(r);
+  },
+  /** Changed-file lists (no diffs) of several runs; unknown runs are left out. */
+  getFilesBatch: async (runIds: string[]): Promise<ChatRunFilesResponse[]> => {
+    const r = await makeRequest(`/api/chat/runs/files-batch`, {
+      method: "POST",
+      body: JSON.stringify({ run_ids: runIds }),
+    });
+    return (await handleApiResponse<ChatRunFilesBatchResponse>(r)).runs;
   },
   /** Put the project folder back to how it was right before this run. */
   restoreCheckpoint: async (
@@ -1841,7 +1912,55 @@ export const sessionAgentsApi = {
     );
     await handleApiResponse<void>(r);
   },
+  /** Start the member's next run in a fresh CLI session (history is kept). */
+  resetContext: async (sessionId: string, sessionAgentId: string): Promise<void> => {
+    const r = await makeRequest(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(
+        sessionAgentId,
+      )}/reset-context`,
+      { method: "POST" },
+    );
+    await handleApiResponse<void>(r);
+  },
+  cliSessions: async (
+    sessionId: string,
+    sessionAgentId: string,
+  ): Promise<MemberCliSessions> => {
+    const r = await makeRequest(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(
+        sessionAgentId,
+      )}/cli-sessions`,
+    );
+    return handleApiResponse<MemberCliSessions>(r);
+  },
+  resumeCliSession: async (
+    sessionId: string,
+    sessionAgentId: string,
+    id: string,
+  ): Promise<void> => {
+    const r = await makeRequest(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(
+        sessionAgentId,
+      )}/resume-cli-session`,
+      { method: "POST", body: JSON.stringify({ id }) },
+    );
+    await handleApiResponse<void>(r);
+  },
 };
+
+export interface CliSession {
+  source: "claude_code" | "codex";
+  id: string;
+  cwd: string | null;
+  title: string;
+  updated_at: string;
+}
+
+export interface MemberCliSessions {
+  source: "claude_code" | "codex" | null;
+  workspace_path: string | null;
+  sessions: CliSession[];
+}
 
 // -----------------------------------------------------------------------------
 // Skills
@@ -2416,6 +2535,90 @@ export const projectApi = {
       { method: "PUT", body: jsonBody(data) },
     );
     return handleApiResponse<TeamProtocolConfig>(r);
+  },
+  listDenyRules: async (projectId: string): Promise<ProjectDenyRule[]> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules`,
+      { cache: "no-store" },
+    );
+    return handleApiResponse<ProjectDenyRule[]>(r);
+  },
+  createDenyRule: async (
+    projectId: string,
+    data: CreateProjectDenyRule,
+  ): Promise<ProjectDenyRule> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules`,
+      { method: "POST", body: jsonBody(data) },
+    );
+    return handleApiResponse<ProjectDenyRule>(r);
+  },
+  updateDenyRule: async (
+    projectId: string,
+    ruleId: string,
+    data: UpdateProjectDenyRule,
+  ): Promise<ProjectDenyRule> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules/${encodeURIComponent(ruleId)}`,
+      { method: "PUT", body: jsonBody(data) },
+    );
+    return handleApiResponse<ProjectDenyRule>(r);
+  },
+  deleteDenyRule: async (
+    projectId: string,
+    ruleId: string,
+  ): Promise<boolean> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/deny-rules/${encodeURIComponent(ruleId)}`,
+      { method: "DELETE" },
+    );
+    return handleApiResponse<boolean>(r);
+  },
+  getBuildSettings: async (
+    projectId: string,
+  ): Promise<ProjectBuildSettings | null> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/build-settings`,
+      { cache: "no-store" },
+    );
+    return handleApiResponse<ProjectBuildSettings | null>(r);
+  },
+  updateBuildSettings: async (
+    projectId: string,
+    data: UpdateProjectBuildSettings,
+  ): Promise<ProjectBuildSettings> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/build-settings`,
+      { method: "PUT", body: jsonBody(data) },
+    );
+    return handleApiResponse<ProjectBuildSettings>(r);
+  },
+  listBuilds: async (projectId: string): Promise<ProjectBuild[]> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/builds`,
+      { cache: "no-store" },
+    );
+    return handleApiResponse<ProjectBuild[]>(r);
+  },
+  startBuild: async (
+    projectId: string,
+    sessionId: string | null,
+  ): Promise<ProjectBuild> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/builds`,
+      {
+        method: "POST",
+        body: jsonBody(sessionId ? { session_id: sessionId } : {}),
+      },
+    );
+    return handleApiResponse<ProjectBuild>(r);
+  },
+  cancelBuild: async (projectId: string, buildId: string): Promise<boolean> => {
+    const r = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/builds/${encodeURIComponent(buildId)}/cancel`,
+      { method: "POST" },
+    );
+    return handleApiResponse<boolean>(r);
   },
   createSession: async (
     projectId: string,

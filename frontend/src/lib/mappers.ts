@@ -28,6 +28,7 @@ import type {
   WorkflowPlanGenerationMeta,
   WorkflowSidebarState,
 } from '@/types';
+import { interruptionFromMeta } from '@/lib/runInterruption';
 import type { ProjectMemberWithRuntime } from '../../../shared/types';
 import { parseStructuredAgentReply } from './parseStructuredReply';
 import { formatTokenUsage, summarizeTokenUsage } from './tokenUsage';
@@ -182,6 +183,50 @@ const sourceMessageIdFromMeta = (
   return typeof sourceMessageId === 'string' ? sourceMessageId : undefined;
 };
 
+const isProtocolRetryNoticeMeta = (meta: JsonValue | undefined): boolean => {
+  const protocol = jsonObject(jsonObject(meta)?.protocol);
+  return protocol?.mode === 'protocol_retry';
+};
+
+/** The raw output kept on a "could not be processed" system message. */
+export const protocolRawOutputFromMeta = (
+  meta: JsonValue | undefined,
+): string | undefined => {
+  const raw = jsonObject(jsonObject(meta)?.protocol_error)?.raw_output;
+  return typeof raw === 'string' && raw.trim() ? raw : undefined;
+};
+
+export const handoffHeldFromMeta = (
+  meta: JsonValue | undefined,
+  mentions?: readonly string[],
+): Message['handoffHeld'] => {
+  const root = jsonObject(meta);
+  const held = jsonObject(root?.handoff_held);
+  if (!held) return undefined;
+  const reason =
+    typeof held.reason === 'string' && held.reason.trim()
+      ? held.reason.trim()
+      : 'user_message_during_run';
+  const protocol = jsonObject(root?.protocol);
+  const protocolTarget =
+    protocol?.type === 'send' &&
+    typeof protocol.to === 'string' &&
+    protocol.to.trim()
+      ? protocol.to.trim()
+      : undefined;
+  const rawTarget =
+    (typeof held.target === 'string' && held.target.trim()) ||
+    protocolTarget ||
+    mentions?.find((m) => m.trim())?.trim() ||
+    undefined;
+  const target = rawTarget ? rawTarget.replace(/^@+/, '') : undefined;
+  const userMessages =
+    typeof held.user_messages === 'number' && Number.isFinite(held.user_messages)
+      ? held.user_messages
+      : undefined;
+  return { reason, target, userMessages };
+};
+
 const referenceMessageIdFromMeta = (
   meta: JsonValue | undefined,
 ): string | undefined => {
@@ -191,12 +236,26 @@ const referenceMessageIdFromMeta = (
   return typeof messageId === 'string' ? messageId : undefined;
 };
 
+export const handoffReleaseOfFromMeta = (
+  meta: JsonValue | undefined,
+): string | undefined => {
+  const released = jsonObject(meta)?.handoff_release_of;
+  return typeof released === 'string' && released.trim() ? released : undefined;
+};
+
 const clientMessageIdFromMeta = (
   meta: JsonValue | undefined,
 ): string | undefined => {
   const obj = jsonObject(meta);
   const clientMessageId = obj?.client_message_id;
   return typeof clientMessageId === 'string' ? clientMessageId : undefined;
+};
+
+/** Who the message went to, from the per-member delivery statuses. */
+export const routedToFromMeta = (meta: JsonValue | undefined): string[] | undefined => {
+  const statuses = jsonObject(jsonObject(meta)?.mention_statuses);
+  const names = statuses ? Object.keys(statuses).filter((name) => name.trim()) : [];
+  return names.length > 0 ? names : undefined;
 };
 
 const nonEmptyString = (value: JsonValue | undefined): string | undefined =>
@@ -385,6 +444,7 @@ export const mapMessage = (
     requestedModel,
     clientMessageId: clientMessageIdFromMeta(backend.meta),
     mentions: backend.mentions,
+    routedTo: routedToFromMeta(backend.meta),
     referenceMessageId: referenceMessageIdFromMeta(backend.meta),
     attachments: attachmentsFromMeta(backend.meta),
     isAgent: backend.sender_type === 'agent' || undefined,
@@ -398,6 +458,13 @@ export const mapMessage = (
     runId: runIdFromMeta(backend.meta),
     sessionAgentId: sessionAgentIdFromMeta(backend.meta),
     sourceMessageId: sourceMessageIdFromMeta(backend.meta),
+    protocolRetryNotice: isProtocolRetryNoticeMeta(backend.meta) || undefined,
+    protocolRawOutput:
+      backend.sender_type === 'system' ? protocolRawOutputFromMeta(backend.meta) : undefined,
+    interruption:
+      backend.sender_type === 'agent' ? interruptionFromMeta(backend.meta) : undefined,
+    handoffHeld: handoffHeldFromMeta(backend.meta, backend.mentions),
+    handoffReleaseOf: handoffReleaseOfFromMeta(backend.meta),
     i18nKey: i18n?.key,
     i18nParams: i18n?.params,
     workflowCard: workflowCardType

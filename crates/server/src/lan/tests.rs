@@ -23,6 +23,8 @@ fn fixture() -> (Arc<AuthState>, Router, String) {
             attempts: vec![],
             connections: CancellationToken::new(),
         }),
+        store: None,
+        saved_base: None,
     });
     let app = Router::new()
         .fallback(|| async { "protected" })
@@ -402,7 +404,7 @@ async fn real_https_login_websocket_revocation_rotate_and_disable() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    controller.disable().await;
+    controller.disable().await.unwrap();
     assert!(!controller.status().await.enabled);
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(
@@ -458,13 +460,15 @@ async fn real_https_logout_closes_stream_but_keeps_pairing_page_reachable() {
         .unwrap()
         .bytes_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "data: ready\n\n");
-    // A successful response can race synchronous transport revocation.
-    let _ = client
+    // The sign-out answer reaches the browser before its connections close.
+    let logout = client
         .post(format!("{url}/lan/logout"))
         .header(header::ORIGIN, &url)
         .header(header::COOKIE, &cookie)
         .send()
-        .await;
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
     let end = tokio::time::timeout(Duration::from_secs(2), stream.next())
         .await
         .unwrap();
@@ -515,7 +519,7 @@ async fn real_https_logout_closes_stream_but_keeps_pairing_page_reachable() {
         .unwrap()
         .bytes_stream();
     assert!(stream.next().await.unwrap().is_ok());
-    controller.disable().await;
+    controller.disable().await.unwrap();
     let end = tokio::time::timeout(Duration::from_secs(2), stream.next())
         .await
         .unwrap();
@@ -581,4 +585,431 @@ fn tailscale_listener_accepts_only_tailnet_peers() {
     // A LAN listener keeps its existing behaviour.
     let lan: std::net::IpAddr = "192.168.1.10".parse().unwrap();
     assert!(peer_allowed(lan, "192.168.1.20".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn login_page_allows_only_its_own_pairing_script() {
+    let (_, app, _) = fixture();
+    let response = app
+        .clone()
+        .oneshot(
+            request(Method::GET, "/", None, None)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // "no-referrer" makes browsers send `Origin: null` on the form post,
+    // which the same-origin check then refuses.
+    assert_eq!(
+        response.headers().get(header::REFERRER_POLICY).unwrap(),
+        "same-origin"
+    );
+    let csp = response
+        .headers()
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .unwrap()
+        .to_string();
+    use base64::Engine as _;
+    let script = include_str!("login.js");
+    let script_hash = base64::engine::general_purpose::STANDARD.encode(hash(script));
+    assert!(
+        csp.contains(&format!("script-src 'sha256-{script_hash}'")),
+        "{csp}"
+    );
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains(&format!("<script>{script}</script>")));
+    assert!(!html.contains("{{SCRIPT}}"));
+}
+
+#[tokio::test]
+async fn paired_devices_cannot_list_or_resume_terminal_conversations() {
+    let (_, app, secret) = fixture();
+    let response = login(&app, &secret).await;
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap()
+        .to_string();
+    for (method, path) in [
+        (Method::GET, "/api/chat/sessions/1/agents/2/cli-sessions"),
+        (
+            Method::POST,
+            "/api/chat/sessions/1/agents/2/resume-cli-session",
+        ),
+        (Method::GET, "/api/approval-rules"),
+        (Method::DELETE, "/api/approval-rules"),
+        (Method::DELETE, "/api/approval-rules/1"),
+        (Method::GET, "/api/projects/1/deny-rules"),
+        (Method::POST, "/api/projects/1/deny-rules"),
+        (Method::PUT, "/api/projects/1/deny-rules/2"),
+        (Method::DELETE, "/api/projects/1/deny-rules/2/"),
+        (Method::PUT, "/api/projects/1/build-settings"),
+        (Method::POST, "/api/projects/1/builds"),
+        (Method::GET, "/api/projects/1/builds/"),
+        (Method::POST, "/api/projects/1/builds/2/cancel"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                request(
+                    method,
+                    path,
+                    Some(&cookie),
+                    Some("https://192.168.1.2:4433"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn access_comes_back_after_a_restart_with_the_same_url_certificate_and_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let first = LanController::with_store(Router::new(), path.clone());
+    let pairing = first.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // A browser pairs, then the app quits without turning access off.
+    let secret = "b".repeat(64);
+    {
+        let running = first.running.lock().await;
+        let auth = &running.as_ref().unwrap().auth;
+        let expires = Utc::now() + chrono::Duration::days(1);
+        auth.save_session((hash(&secret), expires)).await;
+    }
+    first.running.lock().await.take().unwrap().stop.cancel();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let second = LanController::with_store(Router::new(), path.clone());
+    second.restore_with(true).await;
+    let status = second.status().await;
+    assert!(status.enabled);
+    assert_eq!(status.url, pairing.status.url);
+    assert_eq!(status.certificate_sha256, pairing.status.certificate_sha256);
+    {
+        let running = second.running.lock().await;
+        let creds = running.as_ref().unwrap().auth.credentials.lock().await;
+        assert_eq!(creds.session_hash, Some(hash(&secret)));
+        assert!(
+            creds.pairing_hash.is_none(),
+            "a restore issues no pairing code"
+        );
+    }
+
+    // Turned off on purpose: not restored, and the sign-in is forgotten.
+    second.disable().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let third = LanController::with_store(Router::new(), path.clone());
+    third.restore_with(true).await;
+    assert!(!third.status().await.enabled);
+
+    // Turned on again: same address and certificate, but pairing afresh.
+    let again = third.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    assert_eq!(again.status.url, pairing.status.url);
+    assert_eq!(
+        again.status.certificate_sha256,
+        pairing.status.certificate_sha256
+    );
+    let running = third.running.lock().await;
+    let creds = running.as_ref().unwrap().auth.credentials.lock().await;
+    assert!(creds.session_hash.is_none());
+    assert!(creds.pairing_hash.is_some());
+}
+
+#[test]
+fn an_expired_saved_session_is_not_restored() {
+    let mut saved = store::Saved {
+        enabled: true,
+        bind_address: Ipv4Addr::LOCALHOST,
+        port: 1,
+        cert_der: String::new(),
+        key_der: String::new(),
+        session_hash: None,
+        session_expires_at: None,
+    };
+    saved.set_session(Some((hash("x"), Utc::now() - chrono::Duration::seconds(1))));
+    assert!(saved.session().is_none());
+    saved.set_session(Some((hash("x"), Utc::now() + chrono::Duration::hours(1))));
+    assert_eq!(saved.session().map(|(h, _)| h), Some(hash("x")));
+}
+
+#[tokio::test]
+async fn a_restored_session_still_ends_on_time_and_closes_its_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let first = LanController::with_store(Router::new(), path.clone());
+    first.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    first.running.lock().await.take().unwrap().stop.cancel();
+    let secret = "c".repeat(64);
+    let secret_hash = hash(&secret);
+    store::Store::new(path.clone())
+        .update(&CancellationToken::new(), None, move |saved| {
+            saved.set_session(Some((
+                secret_hash,
+                Utc::now() + chrono::Duration::milliseconds(800),
+            )))
+        })
+        .await
+        .unwrap();
+
+    let second = LanController::with_store(Router::new(), path);
+    second.restore_with(true).await;
+    let connections = {
+        let running = second.running.lock().await;
+        let creds = running.as_ref().unwrap().auth.credentials.lock().await;
+        assert_eq!(creds.session_hash, Some(hash(&secret)));
+        creds.connections.clone()
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        connections.is_cancelled(),
+        "open connections close when a restored session expires"
+    );
+    let running = second.running.lock().await;
+    let creds = running.as_ref().unwrap().auth.credentials.lock().await;
+    assert!(creds.session_hash.is_none());
+    assert!(creds.session_expires_at.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn turning_access_off_reports_when_it_cannot_be_recorded() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    // The folder turns read-only: the file can be neither rewritten nor removed.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = controller.disable().await;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        result.is_err(),
+        "the user must hear that access may come back"
+    );
+    assert!(
+        !controller.status().await.enabled,
+        "access is off now regardless"
+    );
+}
+
+#[tokio::test]
+async fn a_revoke_that_cannot_be_written_removes_the_saved_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    controller
+        .running
+        .lock()
+        .await
+        .take()
+        .unwrap()
+        .stop
+        .cancel();
+    // The rewrite fails, but the saved file itself can still be removed.
+    let store = store::Store::new(path.clone());
+    store.fail_writes();
+    store.revoke(|saved| saved.enabled = false).await.unwrap();
+    assert!(!path.exists());
+    let again = LanController::with_store(Router::new(), path);
+    again.restore_with(true).await;
+    assert!(!again.status().await.enabled);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn turning_access_off_removes_a_saved_state_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    controller.disable().await.unwrap();
+    assert!(!path.exists(), "an unreadable state is removed, not kept");
+    let again = LanController::with_store(Router::new(), path);
+    again.restore_with(true).await;
+    assert!(!again.status().await.enabled);
+}
+
+#[tokio::test]
+async fn an_unreadable_saved_state_is_not_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    std::fs::write(&path, b"{not json").unwrap();
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.restore_with(true).await;
+    assert!(!controller.status().await.enabled);
+    assert!(path.exists(), "a restore never deletes what it cannot read");
+}
+
+#[tokio::test]
+async fn a_pairing_that_finishes_after_disable_does_not_bring_the_sign_in_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    let auth = controller
+        .running
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .auth
+        .clone();
+    let expires = Utc::now() + chrono::Duration::days(1);
+
+    // Racing: whichever lands first, disable has the last word.
+    let (_, disabled) = tokio::join!(
+        auth.save_session((hash("racing"), expires)),
+        controller.disable()
+    );
+    disabled.unwrap();
+    // Arriving late, after disable finished.
+    auth.save_session((hash("late"), expires)).await;
+
+    let saved = store::Store::new(path.clone())
+        .load()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!saved.enabled);
+    assert!(saved.session().is_none());
+    let again = LanController::with_store(Router::new(), path);
+    again.restore_with(true).await;
+    assert!(!again.status().await.enabled);
+}
+
+#[tokio::test]
+async fn a_session_ends_at_its_wall_clock_expiry_even_if_the_mac_slept() {
+    let (auth, app, secret) = fixture();
+    let response = login(&app, &secret).await;
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    // The monotonic deadline is still ahead (it paused during sleep), but the
+    // date shown to the user has passed.
+    auth.credentials.lock().await.session_expires_at =
+        Some(Utc::now() - chrono::Duration::seconds(1));
+    let response = app
+        .oneshot(
+            request(Method::GET, "/api/events", Some(&cookie), None)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_save_abandoned_halfway_cannot_land_after_disable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    let auth = controller
+        .running
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .auth
+        .clone();
+    let expires = Utc::now() + chrono::Duration::days(1);
+    for _ in 0..20 {
+        // Start a save and stop waiting for it at once (its task cancelled).
+        let save = auth.save_session((hash("abandoned"), expires));
+        let _ = tokio::time::timeout(Duration::ZERO, save).await;
+    }
+    controller.disable().await.unwrap();
+    // Let any file work that was already running finish.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let saved = store::Store::new(path).load().await.unwrap().unwrap();
+    assert!(!saved.enabled);
+    assert!(saved.session().is_none());
+}
+
+#[tokio::test]
+async fn pairing_after_the_saved_file_was_removed_writes_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let controller = LanController::with_store(Router::new(), path.clone());
+    let pairing = controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    // As when a reset could not rewrite the file and removed it instead.
+    std::fs::remove_file(&path).unwrap();
+    let auth = controller
+        .running
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .auth
+        .clone();
+    auth.save_session((hash("again"), Utc::now() + chrono::Duration::days(1)))
+        .await;
+    let saved = store::Store::new(path.clone())
+        .load()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.session().map(|(h, _)| h), Some(hash("again")));
+    controller
+        .running
+        .lock()
+        .await
+        .take()
+        .unwrap()
+        .stop
+        .cancel();
+    let again = LanController::with_store(Router::new(), path);
+    again.restore_with(true).await;
+    assert_eq!(again.status().await.url, pairing.status.url);
+}
+
+#[tokio::test]
+async fn open_connections_close_when_the_date_passes_while_the_monotonic_clock_lags() {
+    let (auth, _app, _secret) = fixture();
+    let session = hash("slept");
+    let connections = {
+        let mut creds = auth.credentials.lock().await;
+        creds.session_hash = Some(session);
+        creds.session_deadline = Some(Instant::now() + SESSION_TTL);
+        creds.session_expires_at = Some(Utc::now() + chrono::Duration::days(30));
+        creds.connections.clone()
+    };
+    expire_session_after(auth.clone(), session, SESSION_TTL);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(!connections.is_cancelled(), "not due yet");
+    // As after a long sleep: the date has passed, the monotonic timer has not.
+    auth.credentials.lock().await.session_expires_at =
+        Some(Utc::now() - chrono::Duration::seconds(1));
+    tokio::time::timeout(Duration::from_secs(1), connections.cancelled())
+        .await
+        .expect("the timer notices the passed date and closes the connections");
+    assert!(auth.credentials.lock().await.session_hash.is_none());
 }

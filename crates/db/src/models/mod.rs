@@ -1,4 +1,5 @@
 pub mod application_data_migration;
+pub mod approval_rule;
 pub mod chat_agent;
 pub mod chat_agent_skill;
 pub mod chat_artifact;
@@ -31,8 +32,10 @@ pub mod model_price_cache;
 pub mod model_pricing;
 pub mod onboarding_state;
 pub mod project;
+pub mod project_build;
 pub mod project_delivery_event;
 pub mod project_delivery_record;
+pub mod project_deny_rule;
 pub mod project_member;
 pub mod project_path;
 pub mod project_repo;

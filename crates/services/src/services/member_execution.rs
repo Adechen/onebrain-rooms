@@ -199,7 +199,7 @@ pub async fn build_effective_member_executor_for_run(
     run_id: Uuid,
     env: &mut ExecutionEnv,
 ) -> Result<(EffectiveMemberExecutionConfig, CodingAgent, PreparedMcpRun)> {
-    let canonical = freeze_member_mcp_snapshot(session_agent)?;
+    let canonical = freeze_member_mcp_snapshot(session_agent)?.for_workspace(current_dir);
     let (resolved, mut executor) = build_effective_member_executor(agent, session_agent, env)?;
     let authorized_skill_paths =
         resolve_member_native_skill_paths(pool, session_agent, resolved.runner_type, &executor)

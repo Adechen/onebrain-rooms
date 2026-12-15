@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertCircle, Inbox, Info, Loader2, RefreshCw } from 'lucide-react';
-import { AsyncResourceState } from '@/lib/asyncResource';
+import { AsyncResourceState, isLoadingWithoutData } from '@/lib/asyncResource';
 
 type ResourceStateKind = 'loading' | 'error' | 'empty' | 'fallback';
 
@@ -21,7 +21,7 @@ export const summarizeResourceState = <T,>(
   resource: AsyncResourceState<T>,
   labels: ResourceStateLabels,
 ): ResourceStateSummary | null => {
-  if (resource.loading) {
+  if (isLoadingWithoutData(resource)) {
     return { kind: 'loading', title: labels.loading, detail: null };
   }
 

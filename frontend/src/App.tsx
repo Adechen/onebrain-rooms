@@ -2,7 +2,6 @@ import { RemoteAccessBanner } from "@/components/RemoteAccessBanner";
 import { PaperChatSidebar } from "@/components/PaperChatSidebar";
 import { AppTitleBar } from "@/components/AppTitleBar";
 import { AppPanels } from "@/components/AppPanels";
-import { BrainPage } from "@/components/BrainPage";
 import { WelcomeGuide } from "@/components/WelcomeGuide";
 import React, {
   useCallback,
@@ -23,8 +22,6 @@ import { getTauriAppWindow, getTauriInvoke } from "@/lib/tauriBridge";
 import { WorkflowWorkspace } from "@/components/WorkflowWorkspace";
 import { CreateAgentSessionModal } from "@/components/CreateAgentSessionModal";
 import { NewGroupSheet } from "@/components/NewGroupSheet";
-import { DiffViewTab } from "@/components/DiffViewTab";
-import { WorktreeMergeConflictsSection } from "@/pages/worktree/WorktreeMergeConflictsSection";
 import { NotificationToast } from "@/components/NotificationToast";
 import {
   ProjectSidebar,
@@ -32,10 +29,6 @@ import {
 } from "@/components/ProjectSidebar";
 import { GlobalSearchDialog } from "@/components/GlobalSearchDialog";
 import { CommandPaletteHintCard } from "@/components/onboarding/CommandPaletteHintCard";
-import { VersionUpdatePage } from "@/components/version-update/VersionUpdatePage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { BuildStatsPage } from "@/pages/BuildStatsPage";
-import { AgentsPage } from "@/pages/AgentsPage";
 import {
   Activity,
   AlertTriangle,
@@ -130,6 +123,32 @@ import type {
   SourceControlDiffArea,
 } from "@/types";
 import { monogramFromName } from "@/lib/mappers";
+import { lazyPage } from "@/components/lazy/lazyPage";
+
+// Pages and views opened later load on first use, which keeps the main
+// bundle (parsed at every launch, and fetched over the network on phones)
+// smaller.
+const BrainPage = lazyPage(() =>
+  import("@/components/BrainPage").then((m) => m.BrainPage),
+);
+const DiffViewTab = lazyPage(() =>
+  import("@/components/DiffViewTab").then((m) => m.DiffViewTab),
+);
+const WorktreeMergeConflictsSection = lazyPage(() =>
+  import("@/pages/worktree/WorktreeMergeConflictsSection").then((m) => m.WorktreeMergeConflictsSection),
+);
+const VersionUpdatePage = lazyPage(() =>
+  import("@/components/version-update/VersionUpdatePage").then((m) => m.VersionUpdatePage),
+);
+const SettingsPage = lazyPage(() =>
+  import("@/pages/SettingsPage").then((m) => m.SettingsPage),
+);
+const BuildStatsPage = lazyPage(() =>
+  import("@/pages/BuildStatsPage").then((m) => m.BuildStatsPage),
+);
+const AgentsPage = lazyPage(() =>
+  import("@/pages/AgentsPage").then((m) => m.AgentsPage),
+);
 
 type WorkspaceTab =
   | { id: string; kind: "session"; sessionId: string }
@@ -447,6 +466,10 @@ function AppScaleFrame({ children }: { children: React.ReactNode }) {
     [portalRoot, scaleState],
   );
 
+  // The macOS window subtracts its title bar from the frame height.
+  const fillViewport =
+    !scaleState.enabled &&
+    document.documentElement.dataset.tauriPlatform !== "macos";
   return (
     <AppScaleContext.Provider value={scaleContext}>
       <div
@@ -455,8 +478,10 @@ function AppScaleFrame({ children }: { children: React.ReactNode }) {
           {
             "--ot-app-scale": String(scaleState.scale),
             "--ot-compact-font-scale": String(scaleState.fontScale),
-            "--ot-app-frame-width": `${scaleState.frameWidth}px`,
-            "--ot-app-frame-height": `${scaleState.frameHeight}px`,
+            // Unscaled (phones, narrow windows): fill the viewport, which
+            // follows the browser bars (100dvh) sooner than resize fires.
+            "--ot-app-frame-width": fillViewport ? "100%" : `${scaleState.frameWidth}px`,
+            "--ot-app-frame-height": fillViewport ? "100%" : `${scaleState.frameHeight}px`,
           } as React.CSSProperties
         }
       >
@@ -473,6 +498,7 @@ function WorkspaceLayout() {
   const {
     t,
     theme,
+    paperScheme,
     themePreference,
     locale,
     setTheme,
@@ -2334,7 +2360,7 @@ function WorkspaceLayout() {
       {onboardingOverlay?.mode === "upgrade" && (
         <VersionUpdatePage
           currentVersion={currentUpgradeVersion}
-          theme={theme}
+          theme={theme === 'paper' ? (paperScheme === 'dark' ? 'dark' : 'light') : theme}
           t={t}
           onClose={() => setOnboardingOverlay(null)}
           versionUpdateInfo={versionUpdate.info}

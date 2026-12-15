@@ -29,14 +29,14 @@ export const isPreviewPdfPath = (path: string) => /\.pdf$/i.test(path);
 
 /** Read-only code view: highlighted, numbered, wrapped for narrow screens. */
 function CodeView({ path, content }: { path: string; content: string }) {
-  const { theme } = useWorkspace();
+  const { theme, paperScheme } = useWorkspace();
   const language = useCodeLanguage(path);
   return (
     <CodeMirror
       value={content}
       readOnly
       editable={false}
-      theme={theme === "paper" ? "light" : theme}
+      theme={theme === "paper" ? paperScheme : theme}
       extensions={[...language, EditorView.lineWrapping]}
       basicSetup={{
         lineNumbers: true,

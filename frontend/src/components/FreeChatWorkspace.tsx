@@ -1,7 +1,7 @@
 import { resolveUserMessageMentions } from "@/lib/userMessageRouting";
 import { modelDiffers } from "@/lib/mappers";
 import { PaperChatHeader } from "@/components/PaperChatHeader";
-import { WorkspaceFilePreview } from "@/components/WorkspaceFilePreview";
+import { SessionOverviewDrawer } from "@/components/SessionOverviewDrawer";
 import { isLocalDesktopOrigin } from "@/lib/lanApi";
 import { runtimeModelLabel } from "@/lib/runtimeModelLabel";
 import { AgentCharacterAvatar } from "@/components/AgentCharacterAvatar";
@@ -15,6 +15,34 @@ import React, {
   useLayoutEffect,
 } from "react";
 import { useWorkspace } from "@/context/WorkspaceContext";
+import {
+  applyChatClear,
+  nextChatClearPoint,
+  useChatClearedAt,
+} from "@/context/workspace/chatScreenClear";
+import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
+import { handoffReleaseView } from "@/lib/handoffRelease";
+import { stableClientMessageId } from "@/lib/failedSend";
+import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
+import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
+import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
+import { buildMarkdownDraft } from "@/lib/markdownDraft";
+import {
+  readerIsScrolling,
+  checkShowEarlier,
+  lastUserScrollAfterRelease,
+  SHOW_EARLIER_IDLE_MS,
+  SHOW_EARLIER_THRESHOLD_PX,
+  waitBeforeMovingView,
+  type ReaderScrollState,
+} from "@/lib/chatScrollPolicy";
+import {
+  earlierStartId,
+  renderWindowInitial,
+  renderWindowStart,
+  startIdRevealing,
+} from "@/lib/renderWindow";
+import { copyPlainText } from "@/lib/clipboard";
 import { useAppScale } from "@/context/AppScaleContext";
 import {
   Plus,
@@ -33,9 +61,15 @@ import {
   Undo2,
   Columns2,
   Brain,
+  ArrowDown,
+  FilePlus,
+  Focus,
+  Forward,
 } from "lucide-react";
 import { ResourceStateNotice } from "@/components/ResourceState";
 import { ScrollArea } from "@/components/ScrollArea";
+import { lazyPage } from "@/components/lazy/lazyPage";
+import { canLoadEarlier, hiddenByClear } from "@/lib/messagePages";
 import { AgentMessageContent } from "@/components/AgentMessageContent";
 import { SessionSourceControlPanel } from "@/components/source-control/SessionSourceControlPanel";
 import {
@@ -107,6 +141,7 @@ import {
   RELATED_FILES_MIN_WIDTH,
   RELATED_FILES_MAX_WIDTH,
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
+  CHAT_TO_LATEST_THRESHOLD_PX,
   RELATED_FILES_MIN_CENTER_WIDTH,
   RELATED_FILES_SEPARATOR_WIDTH,
   getVisibleSidebarMemberCount,
@@ -142,6 +177,21 @@ type AttachmentImagePreview = {
   sizeBytes?: number;
 };
 
+// The file preview carries the code editor; it loads the first time a file
+// is opened instead of with the app.
+const WorkspaceFilePreview = lazyPage(
+  () =>
+    import("@/components/WorkspaceFilePreview").then(
+      (m) => m.WorkspaceFilePreview,
+    ),
+  {
+    // Over the chat, where the preview panel would be (not below the chat,
+    // out of sight).
+    failedClassName:
+      "absolute inset-3 z-30 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-lg",
+  },
+);
+
 export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   embedded = false,
   onOpenDiffTab,
@@ -157,6 +207,8 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     memberQueuesBySessionAgentId,
     queuedUserMessagesById,
     sendMessage,
+    retryFailedMessage,
+    discardFailedMessage,
     members,
     locale,
     chatInputMode,
@@ -168,6 +220,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     refreshSessions,
     messagesAsync,
     refreshMessages,
+    messagesHasMore,
+    loadEarlierMessages,
+    loadMessagesSince,
     markSessionAgentStopped,
     membersAsync,
     refreshMembers,
@@ -200,6 +255,14 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const [quotedMessage, setQuotedMessage] =
     useState<QuotedMessageReference | null>(null);
   const [composerFocusRequestKey, setComposerFocusRequestKey] = useState(0);
+  // "Forward to a member": quote the reply and start the draft with @name.
+  const [composerPrefill, setComposerPrefill] = useState<{
+    key: number;
+    text: string;
+  } | null>(null);
+  const [forwardMenuMessageId, setForwardMenuMessageId] = useState<
+    string | null
+  >(null);
   const [attachmentImagePreview, setAttachmentImagePreview] =
     useState<AttachmentImagePreview | null>(null);
   const [relatedFilesWidth, setRelatedFilesWidth] = useState(
@@ -235,6 +298,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const workspaceRootRef = useRef<HTMLDivElement>(null);
   const chatMessagesScrollRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatContentRef = useRef<HTMLDivElement>(null);
+  /** A jump to the latest message is scrolling; the reader has not taken over. */
+  const jumpingToLatestRef = useRef(false);
   const memberRailRef = useRef<HTMLDivElement>(null);
   const copiedResetTimerRef = useRef<number | null>(null);
   const linkedWorkItemsRequestIdRef = useRef(0);
@@ -270,7 +336,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const mainAgentHandle =
     mainAgentName ?? sidebarMembers[0]?.name ?? "@agent";
   const normalizedMainAgentHandle = normalizeMentionHandle(mainAgentHandle);
-  const displayedMessages = selectedSidebarMember
+  const memberFilteredMessages = selectedSidebarMember
     ? messages.filter((message) => {
         if (!message.isUser) {
           return message.sessionAgentId
@@ -295,10 +361,305 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         );
       })
     : messages;
+  // "Clear screen" hides what came before without deleting it. Retry notices
+  // whose retry has already replied are dropped too.
+  const [chatClearedAt, setChatClearedAt] = useChatClearedAt(activeSessionId);
+  // "Only this round": one question and everything answering it, ignoring
+  // the member filter and the clear point while it is on.
+  const [focusedRoundId, setFocusedRoundId] = useState<string | null>(null);
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const roundRootIds = useMemo(() => messagesWithReplies(messages), [messages]);
+  const {
+    visible: displayedMessages,
+    hiddenCount: hiddenMessageCount,
+  } = useMemo(
+    () =>
+      focusedRoundId
+        ? {
+            visible: hideRecoveredRetryNotices(
+              roundMessages(messages, focusedRoundId),
+            ),
+            hiddenCount: 0,
+          }
+        : applyChatClear(
+            hideRecoveredRetryNotices(memberFilteredMessages),
+            chatClearedAt,
+          ),
+    [focusedRoundId, messages, memberFilteredMessages, chatClearedAt],
+  );
+  const chatClearNext = useMemo(
+    () => nextChatClearPoint(messages, chatClearedAt),
+    [messages, chatClearedAt],
+  );
+  const toggleChatScreenClear = useCallback(() => {
+    if (chatClearNext.kind === "clear") setChatClearedAt(chatClearNext.point);
+    else if (chatClearNext.kind === "restore") setChatClearedAt(null);
+  }, [chatClearNext, setChatClearedAt]);
   const compareGroupsBySourceId = useMemo(
     () => buildCompareReplyGroups(displayedMessages),
     [displayedMessages],
   );
+  // Only the latest messages are rendered when a chat opens; earlier ones
+  // join as the reader scrolls up or jumps to one. The window is pinned by
+  // its first message id and starts over whenever the view changes.
+  const displayedMessageIds = useMemo(
+    () => displayedMessages.map((message) => message.id),
+    [displayedMessages],
+  );
+  const renderWindowKey = `${activeSessionId ?? ""}|${focusedRoundId ?? ""}|${
+    selectedSidebarMemberId ?? ""
+  }|${chatClearedAt ?? ""}`;
+  const [renderWindowPin, setRenderWindowPin] = useState<{
+    key: string;
+    startId: string | null;
+  }>({ key: renderWindowKey, startId: null });
+  const renderWindowStartId =
+    renderWindowPin.key === renderWindowKey ? renderWindowPin.startId : null;
+  const renderStartIndex = renderWindowStart(
+    displayedMessageIds,
+    renderWindowStartId,
+    renderWindowInitial(Boolean(focusedRoundId), displayedMessageIds.length),
+  );
+  const renderedMessages = useMemo(
+    () =>
+      renderStartIndex > 0
+        ? displayedMessages.slice(renderStartIndex)
+        : displayedMessages,
+    [displayedMessages, renderStartIndex],
+  );
+  const earlierMessageCount = renderStartIndex;
+  // Only a member's latest message offers to continue an interrupted run.
+  const latestAgentMessageIds = useMemo(
+    () => latestMessageIdBySessionAgent(messages),
+    [messages],
+  );
+  // Older messages the backend has that are not loaded yet (a long chat
+  // loads its latest page first) and that would be shown.
+  const canLoadEarlierMessages = canLoadEarlier({
+    hasMore: messagesHasMore,
+    oldestCreatedAt: messages.find((message) => message.createdAt)?.createdAt,
+    clearedAt: chatClearedAt,
+    inRoundView: Boolean(focusedRoundId),
+  });
+  // The view reading back (a chat left meanwhile does not lock the next).
+  const [loadingEarlierKey, setLoadingEarlierKey] = useState<string | null>(null);
+  const loadingEarlier = loadingEarlierKey === renderWindowKey;
+  const loadingEarlierRef = useRef<string | null>(null);
+  // Set when a page read back arrives, so it is then revealed; only in the
+  // view that asked for it.
+  const [earlierPageArrived, setEarlierPageArrived] = useState<{
+    key: string;
+    count: number;
+  }>({ key: "", count: 0 });
+  const renderWindowKeyRef = useRef(renderWindowKey);
+  renderWindowKeyRef.current = renderWindowKey;
+  // Pin the window once the chat has messages, so later ones extend it.
+  useEffect(() => {
+    if (renderWindowStartId || displayedMessageIds.length === 0) return;
+    const startId = displayedMessageIds[renderStartIndex];
+    if (startId) setRenderWindowPin({ key: renderWindowKey, startId });
+  }, [
+    displayedMessageIds,
+    renderStartIndex,
+    renderWindowKey,
+    renderWindowStartId,
+  ]);
+
+  // Entering the round view starts at its question; leaving it returns to
+  // where the reader was (with the same rows rendered), following new
+  // messages again if they were.
+  const roundReturnRef = useRef<{
+    scrollTop: number;
+    follow: boolean;
+    windowKey: string;
+    windowStartId: string | null;
+  } | null>(null);
+
+  // Showing earlier messages keeps the first visible message where it was.
+  // The rows are added above, so the reader stays put when the view moves
+  // down by exactly the height they added.
+  const renderAnchorRef = useRef<{ key: string; scrollHeight: number } | null>(
+    null,
+  );
+  // While a jump scrolls to a message, reaching the top must not add rows:
+  // moving the content would leave the smooth scroll at the wrong place.
+  const messageJumpUntilRef = useRef(0);
+  // When the reader last moved the view themselves (wheel and momentum
+  // events, touch). Moving it from code while they scroll leaves WebKit
+  // showing a blank area until the next scroll.
+  const userScrolledAtRef = useRef(0);
+  const chatPointerHeldRef = useRef(false);
+  /** The view scrolled while the pointer was held (a drag, not a click). */
+  const pointerScrolledRef = useRef(false);
+  const showEarlierTimerRef = useRef<number | null>(null);
+  const followTimerRef = useRef<number | null>(null);
+  const readerScrollState = useCallback(
+    (): ReaderScrollState => ({
+      now: Date.now(),
+      lastUserScrollAt: userScrolledAtRef.current,
+      pointerHeld: chatPointerHeldRef.current,
+    }),
+    [],
+  );
+  const clearScrollTimers = useCallback(() => {
+    if (showEarlierTimerRef.current !== null) {
+      window.clearTimeout(showEarlierTimerRef.current);
+      showEarlierTimerRef.current = null;
+    }
+    if (followTimerRef.current !== null) {
+      window.clearTimeout(followTimerRef.current);
+      followTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => clearScrollTimers, [clearScrollTimers]);
+  // Another chat or view: pending moves and the last chat's scrolling end.
+  useEffect(() => {
+    clearScrollTimers();
+    userScrolledAtRef.current = 0;
+  }, [renderWindowKey, clearScrollTimers]);
+  // At the top of what is loaded: read the page before it from the backend;
+  // it is revealed once it arrives (see below).
+  const loadEarlierPage = useCallback(async () => {
+    const key = renderWindowKeyRef.current;
+    if (loadingEarlierRef.current === key) return;
+    loadingEarlierRef.current = key;
+    setLoadingEarlierKey(key);
+    try {
+      if ((await loadEarlierMessages()) && renderWindowKeyRef.current === key) {
+        setEarlierPageArrived((prev) => ({ key, count: prev.count + 1 }));
+      }
+    } finally {
+      if (loadingEarlierRef.current === key) loadingEarlierRef.current = null;
+      setLoadingEarlierKey((current) => (current === key ? null : current));
+    }
+  }, [loadEarlierMessages]);
+  const showEarlierMessages = useCallback(() => {
+    if (renderAnchorRef.current) return;
+    const startId = earlierStartId(displayedMessageIds, renderStartIndex);
+    if (!startId) {
+      if (canLoadEarlierMessages) void loadEarlierPage();
+      return;
+    }
+    const view = chatMessagesScrollRef.current;
+    if (view) {
+      renderAnchorRef.current = {
+        key: renderWindowKey,
+        scrollHeight: view.scrollHeight,
+      };
+    }
+    // The reader is reading back: the taller content must not pull the view
+    // to the bottom (a short window may still count as at the bottom).
+    chatAutoFollowRef.current = false;
+    jumpingToLatestRef.current = false;
+    setRenderWindowPin({ key: renderWindowKey, startId });
+  }, [
+    canLoadEarlierMessages,
+    displayedMessageIds,
+    loadEarlierPage,
+    renderStartIndex,
+    renderWindowKey,
+  ]);
+  const showEarlierMessagesRef = useRef(showEarlierMessages);
+  showEarlierMessagesRef.current = showEarlierMessages;
+  // Near the top of what is rendered, earlier messages join once the scroll
+  // comes to rest; while it has not (or the scrollbar is held), check again.
+  const scheduleShowEarlierCheck = useCallback(() => {
+    const run = (delay: number) => {
+      if (showEarlierTimerRef.current !== null) {
+        window.clearTimeout(showEarlierTimerRef.current);
+      }
+      showEarlierTimerRef.current = window.setTimeout(() => {
+        showEarlierTimerRef.current = null;
+        const element = chatMessagesScrollRef.current;
+        if (!element) return;
+        const result = checkShowEarlier({
+          ...readerScrollState(),
+          scrollTop: element.scrollTop,
+          viewHeight: element.clientHeight,
+          jumpUntil: messageJumpUntilRef.current,
+        });
+        if (result === "show") showEarlierMessagesRef.current();
+        else if (result !== "no") run(result.retryInMs);
+      }, delay);
+    };
+    run(SHOW_EARLIER_IDLE_MS);
+  }, [readerScrollState]);
+  // A page read back has arrived: reveal it, or, while the reader is
+  // scrolling, once they stop near the top (moving the view mid-scroll
+  // leaves WebKit painting blank areas).
+  const handledEarlierPageRef = useRef(0);
+  useEffect(() => {
+    if (earlierPageArrived.count === handledEarlierPageRef.current) return;
+    handledEarlierPageRef.current = earlierPageArrived.count;
+    if (earlierPageArrived.key !== renderWindowKey) return;
+    // Only reveals what was read; it never asks for the next page by itself
+    // (with a member filter a page may show nothing new; the reader asks).
+    if (!earlierStartId(displayedMessageIds, renderStartIndex)) return;
+    // The reader went back to the latest meanwhile: leave the view alone.
+    if (chatAutoFollowRef.current) return;
+    if (readerIsScrolling(readerScrollState())) {
+      scheduleShowEarlierCheck();
+      return;
+    }
+    const element = chatMessagesScrollRef.current;
+    if (
+      element &&
+      element.scrollTop >=
+        Math.max(SHOW_EARLIER_THRESHOLD_PX, element.clientHeight)
+    ) {
+      return;
+    }
+    showEarlierMessagesRef.current();
+  }, [
+    displayedMessageIds,
+    earlierPageArrived,
+    readerScrollState,
+    renderStartIndex,
+    renderWindowKey,
+    scheduleShowEarlierCheck,
+  ]);
+  useLayoutEffect(() => {
+    const anchor = renderAnchorRef.current;
+    if (!anchor) return;
+    renderAnchorRef.current = null;
+    const view = chatMessagesScrollRef.current;
+    // Only in the view it was taken in: another chat has its own position.
+    if (anchor.key !== renderWindowKey) return;
+    const added = view ? view.scrollHeight - anchor.scrollHeight : 0;
+    if (view && added > 0) view.scrollTop += added;
+    // Runs on every new pin or view as well, so an anchor never lingers and
+    // blocks the next "show earlier".
+  }, [renderStartIndex, renderWindowPin, renderWindowKey]);
+
+  // Jumping to a message renders it first if it is above the window (or the
+  // view had to change to show it), then scrolls to it.
+  const scrollTargetIdRef = useRef<string | null>(null);
+  const [scrollRequest, setScrollRequest] = useState(0);
+  const requestScrollToMessage = useCallback((messageId: string) => {
+    scrollTargetIdRef.current = messageId;
+    setScrollRequest((count) => count + 1);
+  }, []);
+  useLayoutEffect(() => {
+    const targetId = scrollTargetIdRef.current;
+    if (!targetId) return;
+    const startId = startIdRevealing(
+      displayedMessageIds,
+      renderStartIndex,
+      targetId,
+    );
+    if (startId) {
+      setRenderWindowPin({ key: renderWindowKey, startId });
+      return;
+    }
+    scrollTargetIdRef.current = null;
+    messageJumpUntilRef.current = Date.now() + 1000;
+    window.requestAnimationFrame(() =>
+      document
+        .getElementById(`chat-message-${targetId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" }),
+    );
+  }, [scrollRequest, displayedMessageIds, renderStartIndex, renderWindowKey]);
+
   const toggleCompareGroup = useCallback((sourceMessageId: string) => {
     setExpandedCompareIds((prev) => {
       const next = new Set(prev);
@@ -336,6 +697,69 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     },
     [locale, showToast],
   );
+  // "Save to Team brain" for any reply: kept as a decision entry with the
+  // question it answered. The member's name is in the title so replies of
+  // several members to one question get their own entries.
+  const [savingToBrainId, setSavingToBrainId] = useState<string | null>(null);
+  const [savedToBrainIds, setSavedToBrainIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const handleSaveReplyToBrain = useCallback(
+    async (reply: Message) => {
+      const question =
+        messages.find((message) => message.id === reply.sourceMessageId)
+          ?.text ?? "";
+      const name = displayChatSenderName(reply.sender);
+      const words = (question || reply.replyText || reply.text)
+        .trim()
+        .split(/\s+/)
+        .slice(0, 8)
+        .join(" ");
+      setSavingToBrainId(reply.id);
+      try {
+        const res = await brainApi.adoptDecision({
+          title: `${words} (${name})`,
+          winner_agent: reply.sender,
+          winner_model: reply.model ?? null,
+          question,
+          answer: reply.replyText ?? reply.text,
+          alternatives: [],
+        });
+        setSavedToBrainIds((prev) => new Set(prev).add(reply.id));
+        showToast(t("message.savedToBrain", { path: res.path }));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        setSavingToBrainId(null);
+      }
+    },
+    [messages, showToast, t],
+  );
+  // "Collect into a Markdown draft": pick replies, preview and edit the
+  // Markdown, then copy it or put it in the composer for a member to save.
+  const [draftPickIds, setDraftPickIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [markdownDraftText, setMarkdownDraftText] = useState<string | null>(
+    null,
+  );
+  const toggleDraftPick = useCallback((messageId: string) => {
+    setDraftPickIds((current) => {
+      const next = new Set(current);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      return next;
+    });
+  }, []);
+  const openMarkdownDraft = useCallback(() => {
+    setMarkdownDraftText(
+      buildMarkdownDraft(messages, draftPickIds, {
+        title: t("draft.title"),
+        question: t("draft.question"),
+      }),
+    );
+  }, [draftPickIds, messages, t]);
+  const closeMarkdownDraft = useCallback(() => setMarkdownDraftText(null), []);
   const workflowCardMessageIds = useMemo(
     () =>
       messages
@@ -389,18 +813,18 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   const jumpToUnfinishedWorkflowCard = useCallback(() => {
     if (!unfinishedWorkflowCardMessageId) return;
     chatAutoFollowRef.current = false;
-    const scrollToCard = () =>
-      document
-        .getElementById(`chat-message-${unfinishedWorkflowCardMessageId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
-
-    if (selectedSidebarMemberId) {
-      setSelectedSidebarMemberId(null);
-      window.requestAnimationFrame(scrollToCard);
-      return;
+    if (focusedRoundId) {
+      roundReturnRef.current = null;
+      setFocusedRoundId(null);
     }
-    scrollToCard();
-  }, [selectedSidebarMemberId, unfinishedWorkflowCardMessageId]);
+    if (selectedSidebarMemberId) setSelectedSidebarMemberId(null);
+    requestScrollToMessage(unfinishedWorkflowCardMessageId);
+  }, [
+    focusedRoundId,
+    requestScrollToMessage,
+    selectedSidebarMemberId,
+    unfinishedWorkflowCardMessageId,
+  ]);
 
   const messagesById = useMemo(
     () =>
@@ -549,6 +973,12 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   useShortcutScope('session-workspace', {
     active: Boolean(activeSessionId),
     rootRef: workspaceRootRef,
+  });
+  // Global scope so it also works while typing in the chat box.
+  useCommandHandler('chat.screen.clear', {
+    scope: "global",
+    enabled: Boolean(activeSessionId),
+    execute: toggleChatScreenClear,
   });
   useCommandHandler('sidebar.right.toggle', {
     scope: "page",
@@ -773,16 +1203,217 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   }, []);
 
   const scrollChatToBottom = useCallback(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    const element = chatMessagesScrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
   }, []);
 
-  const handleChatScroll = useCallback(() => {
-    chatAutoFollowRef.current = isChatScrolledToBottom();
-  }, [isChatScrolledToBottom]);
+  // Replies that arrived while the reader was scrolled up, for the
+  // "N new replies" button; reaching the bottom marks them seen.
+  const replyIds = useMemo(
+    () => finishedReplyIds(displayedMessages),
+    [displayedMessages],
+  );
+  const seenReplyIdsRef = useRef<Set<string>>(new Set());
+  const [unseenReplyCount, setUnseenReplyCount] = useState(0);
+  const markRepliesSeen = useCallback(() => {
+    for (const id of replyIds) seenReplyIdsRef.current.add(id);
+    setUnseenReplyCount(0);
+  }, [replyIds]);
 
+  // Scrolled more than about a screen up from the latest message: offer a
+  // button back down (a long chat may also open away from the bottom).
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const updateAwayFromBottom = useCallback(() => {
+    const element = chatMessagesScrollRef.current;
+    setAwayFromBottom(
+      !!element &&
+        element.scrollHeight - element.scrollTop - element.clientHeight >
+          CHAT_TO_LATEST_THRESHOLD_PX,
+    );
+  }, []);
+
+  // Follows the latest message (when following), but never moves the view
+  // while the reader is scrolling: it waits until they stop, then catches up.
+  // Shared by new messages and by content growing (ResizeObserver).
+  const followLatest = useCallback(() => {
+    if (followTimerRef.current !== null) {
+      window.clearTimeout(followTimerRef.current);
+      followTimerRef.current = null;
+    }
+    const wait = waitBeforeMovingView(readerScrollState());
+    if (wait > 0) {
+      followTimerRef.current = window.setTimeout(() => {
+        followTimerRef.current = null;
+        followLatestRef.current();
+      }, wait);
+      return;
+    }
+    if (chatAutoFollowRef.current) scrollChatToBottom();
+    updateAwayFromBottom();
+  }, [readerScrollState, scrollChatToBottom, updateAwayFromBottom]);
+  const followLatestRef = useRef(followLatest);
+  followLatestRef.current = followLatest;
+
+  const handleChatScroll = useCallback(() => {
+    if (chatPointerHeldRef.current) pointerScrolledRef.current = true;
+    const atBottom = isChatScrolledToBottom();
+    if (jumpingToLatestRef.current && !atBottom) {
+      // Our own smooth scroll on its way down: keep following, and leave
+      // the unread count until the bottom is reached.
+      updateAwayFromBottom();
+      return;
+    }
+    jumpingToLatestRef.current = false;
+    // Only the reader stops following the latest message. A scroll event
+    // the code or the layout caused (content growing between our scroll to
+    // the bottom and the event) must not, or the next reply stays below.
+    if (atBottom) {
+      chatAutoFollowRef.current = true;
+    } else if (readerIsScrolling(readerScrollState())) {
+      chatAutoFollowRef.current = false;
+    }
+    if (atBottom) markRepliesSeen();
+    updateAwayFromBottom();
+    scheduleShowEarlierCheck();
+  }, [
+    isChatScrolledToBottom,
+    markRepliesSeen,
+    readerScrollState,
+    scheduleShowEarlierCheck,
+    updateAwayFromBottom,
+  ]);
+  const scheduleShowEarlierRef = useRef(scheduleShowEarlierCheck);
+  scheduleShowEarlierRef.current = scheduleShowEarlierCheck;
+  const handleChatScrollRef = useRef(handleChatScroll);
+  handleChatScrollRef.current = handleChatScroll;
+
+  const roundScrollPendingRef = useRef<"enter" | "exit" | null>(null);
+  const enterRoundFocus = useCallback((messageId: string) => {
+    const element = chatMessagesScrollRef.current;
+    if (!roundReturnRef.current) {
+      roundReturnRef.current = {
+        scrollTop: element?.scrollTop ?? 0,
+        follow: chatAutoFollowRef.current,
+        windowKey: renderWindowKey,
+        windowStartId: renderWindowStartId,
+      };
+    }
+    chatAutoFollowRef.current = false;
+    roundScrollPendingRef.current = "enter";
+    setFocusedRoundId(messageId);
+  }, [renderWindowKey, renderWindowStartId]);
+  const exitRoundFocus = useCallback(() => {
+    chatAutoFollowRef.current = false;
+    roundScrollPendingRef.current = "exit";
+    // The saved scroll position only fits the rows rendered back then.
+    const saved = roundReturnRef.current;
+    if (saved?.windowStartId) {
+      setRenderWindowPin({
+        key: saved.windowKey,
+        startId: saved.windowStartId,
+      });
+    }
+    setFocusedRoundId(null);
+  }, []);
+  useLayoutEffect(() => {
+    const pending = roundScrollPendingRef.current;
+    if (!pending) return;
+    roundScrollPendingRef.current = null;
+    const element = chatMessagesScrollRef.current;
+    if (pending === "enter") {
+      if (element) element.scrollTop = 0;
+      return;
+    }
+    const saved = roundReturnRef.current;
+    roundReturnRef.current = null;
+    if (saved?.follow) {
+      chatAutoFollowRef.current = true;
+      scrollChatToBottom();
+    } else if (element && saved) {
+      element.scrollTop = saved.scrollTop;
+    }
+  }, [focusedRoundId, scrollChatToBottom]);
+  // Escape leaves the round view, unless the reader is typing.
+  useEffect(() => {
+    if (!focusedRoundId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      exitRoundFocus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focusedRoundId, exitRoundFocus]);
+
+  const jumpToNewReplies = useCallback(() => {
+    const element = chatMessagesScrollRef.current;
+    chatAutoFollowRef.current = true;
+    if (!element || isChatScrolledToBottom()) {
+      markRepliesSeen();
+      return;
+    }
+    // Replies count as seen once the bottom is reached (handleChatScroll).
+    jumpingToLatestRef.current = true;
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    // Should the animation stop short (no final scroll event), the guard
+    // still ends and the position is judged as usual.
+    window.setTimeout(() => {
+      if (!jumpingToLatestRef.current) return;
+      jumpingToLatestRef.current = false;
+      handleChatScrollRef.current();
+    }, 2000);
+  }, [isChatScrolledToBottom, markRepliesSeen]);
+
+  // The reader scrolling or touching takes over from a jump in progress.
+  const stopJumpToLatest = useCallback(() => {
+    jumpingToLatestRef.current = false;
+    userScrolledAtRef.current = Date.now();
+  }, []);
+  // Dragging the scrollbar sends no wheel events; it counts as the reader
+  // scrolling for as long as the pointer is held.
+  // A plain click does not count: only a drag that scrolled the view.
+  const handleChatPointerDown = useCallback(() => {
+    chatPointerHeldRef.current = true;
+    pointerScrolledRef.current = false;
+    jumpingToLatestRef.current = false;
+  }, []);
+  useEffect(() => {
+    const release = () => {
+      if (!chatPointerHeldRef.current) return;
+      chatPointerHeldRef.current = false;
+      const scrolled = pointerScrolledRef.current;
+      pointerScrolledRef.current = false;
+      userScrolledAtRef.current = lastUserScrollAfterRelease({
+        now: Date.now(),
+        lastUserScrollAt: userScrolledAtRef.current,
+        scrolledWhileHeld: scrolled,
+      });
+      // Following that waited for the drag catches up (after the settle
+      // time); earlier messages are checked only after an actual drag.
+      followLatestRef.current();
+      if (scrolled) scheduleShowEarlierRef.current();
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, []);
+
+  // Touching only stops a jump; moving the finger counts as scrolling.
+  const stopJumpToLatestOnly = useCallback(() => {
+    jumpingToLatestRef.current = false;
+  }, []);
+  const markUserScrolling = useCallback(() => {
+    userScrolledAtRef.current = Date.now();
+  }, []);
   const handleChatWheel = useCallback(
     (event: React.WheelEvent<HTMLDivElement>) => {
+      userScrolledAtRef.current = Date.now();
       if (event.deltaY < 0) {
+        jumpingToLatestRef.current = false;
         chatAutoFollowRef.current = false;
         return;
       }
@@ -804,13 +1435,47 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     if (sessionChanged) {
       chatAutoFollowRef.current = true;
       scrollChatToBottom();
+      for (const id of replyIds) seenReplyIdsRef.current.add(id);
+      setUnseenReplyCount(0);
       return;
     }
 
     if (chatAutoFollowRef.current) {
-      scrollChatToBottom();
+      // Before paint when the reader is idle; while they scroll, once done.
+      if (readerIsScrolling(readerScrollState())) followLatestRef.current();
+      else scrollChatToBottom();
+      for (const id of replyIds) seenReplyIdsRef.current.add(id);
+      setUnseenReplyCount(0);
+    } else {
+      // Earlier replies read back are not new.
+      setUnseenReplyCount(
+        countUnseenAfterLastSeen(replyIds, seenReplyIdsRef.current),
+      );
     }
-  }, [activeSessionId, messages, scrollChatToBottom]);
+  }, [
+    activeSessionId,
+    messages,
+    replyIds,
+    readerScrollState,
+    scrollChatToBottom,
+  ]);
+
+  // A live reply grows word by word without changing the message list, so
+  // follow its height too while the reader is at the bottom.
+  useEffect(() => {
+    const content = chatContentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    // While the reader is scrolling, following waits until they stop.
+    const observer = new ResizeObserver(() => {
+      if (followTimerRef.current === null) followLatestRef.current();
+    });
+    observer.observe(content);
+    // The view itself resizing (the window laid out after start, the
+    // composer growing) must keep the latest message in view too.
+    const view = chatMessagesScrollRef.current;
+    if (view) observer.observe(view);
+    return () => observer.disconnect();
+  }, [activeSessionId]);
 
   useEffect(
     () => () => {
@@ -824,6 +1489,12 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   useEffect(() => {
     setCopiedMessageId(null);
     setQuotedMessage(null);
+    setForwardMenuMessageId(null);
+    setFocusedRoundId(null);
+    roundReturnRef.current = null;
+    setDraftPickIds(new Set());
+    setMarkdownDraftText(null);
+    setOverviewOpen(false);
     setSelectedSidebarMemberId(null);
     setStoppingSessionAgentIds({});
   }, [activeSessionId]);
@@ -1066,22 +1737,65 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     }
   };
 
+  const jumpSequenceRef = useRef(0);
+  // A jump still loading in a chat the reader left must not pull the view
+  // when they come back.
+  useEffect(() => {
+    jumpSequenceRef.current += 1;
+  }, [activeSessionId]);
   const handleJumpToMessage = useCallback(
     (messageId: string) => {
       chatAutoFollowRef.current = false;
-      const scrollToMessage = () =>
-        document
-          .getElementById(`chat-message-${messageId}`)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" });
-
+      // A message outside the round view: leave it to show the message.
+      const leavingRound = Boolean(
+        focusedRoundId &&
+          !displayedMessages.some((message) => message.id === messageId),
+      );
+      const staysInRound = Boolean(focusedRoundId) && !leavingRound;
+      if (leavingRound) {
+        roundReturnRef.current = null;
+        setFocusedRoundId(null);
+      }
+      // The member filter may hide it too, also after leaving a round.
       if (selectedSidebarMemberId) {
         setSelectedSidebarMemberId(null);
-        window.requestAnimationFrame(scrollToMessage);
+      }
+      // The latest jump wins over earlier ones still loading.
+      const jump = ++jumpSequenceRef.current;
+      const scrollTo = (target: Message) => {
+        // Cleared from the screen: bring the hidden messages back to show it.
+        // (The round view ignores the clear point; leaving it does not.)
+        if (!staysInRound && hiddenByClear(target, chatClearedAt)) {
+          setChatClearedAt(null);
+        }
+        requestScrollToMessage(target.id);
+      };
+      const loaded = messages.find((message) => message.id === messageId);
+      if (loaded) {
+        scrollTo(loaded);
         return;
       }
-      scrollToMessage();
+      // Earlier than what is loaded: read it (and all after it) first.
+      void loadMessagesSince(messageId).then((result) => {
+        if (jump !== jumpSequenceRef.current) return;
+        if (result.status === "loaded") scrollTo(result.message);
+        else if (result.status === "not-found") showToast(t("chat.messageNotFound"));
+        else if (result.status === "failed") showToast(t("chat.messageLoadFailed"), "error");
+        // Cancelled: the chat changed or was cleared; nothing to say.
+      });
     },
-    [selectedSidebarMemberId],
+    [
+      chatClearedAt,
+      displayedMessages,
+      focusedRoundId,
+      loadMessagesSince,
+      messages,
+      requestScrollToMessage,
+      selectedSidebarMemberId,
+      setChatClearedAt,
+      showToast,
+      t,
+    ],
   );
 
   // Set when the last undo found files edited after the run; the next click forces it.
@@ -1155,6 +1869,29 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     setComposerFocusRequestKey((key) => key + 1);
   };
 
+  // Any click elsewhere closes the forward menu.
+  useEffect(() => {
+    if (!forwardMenuMessageId) return;
+    const close = () => setForwardMenuMessageId(null);
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [forwardMenuMessageId]);
+
+  const handleForwardAgentMessage = (
+    messageId: string,
+    sender: string,
+    text: string,
+    memberName: string,
+  ) => {
+    setForwardMenuMessageId(null);
+    handleQuoteAgentMessage(messageId, sender, text);
+    // Member names already carry their "@".
+    setComposerPrefill((current) => ({
+      key: (current?.key ?? 0) + 1,
+      text: `@${memberName.replace(/^@/, "")} `,
+    }));
+  };
+
   const handleStopAgentMessage = async (
     sessionAgentId: string,
     runId?: string,
@@ -1188,18 +1925,161 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
 
   const { requestDispatchAcknowledgement } = useWorkspace();
 
+  // Independent answers: while on, each message sent asks every member for
+  // their own answer, hiding the others' replies to it. Off in a new chat.
+  const [independentRound, setIndependentRound] = useState(false);
+  useEffect(() => setIndependentRound(false), [activeSessionId]);
+
+  // A new message starts a new round: leave "only this round" so it and its
+  // replies show, and follow them at the bottom.
+  const prepareViewForNewMessage = useCallback(() => {
+    chatAutoFollowRef.current = true;
+    roundReturnRef.current = null;
+    setFocusedRoundId(null);
+  }, []);
+
+  // Members a "Continue" was just sent to. It stays until a newer message
+  // from them arrives (the button then belongs to that one), and is dropped
+  // at once if the send fails so it can be retried. Cleared per chat.
+  // Keyed by session agent, holding the interrupted message the continue
+  // was for, so a newer interruption of the same member is not held back.
+  const [resumePendingMap, setResumePendingMap] = useState<ReadonlyMap<string, string>>(
+    new Map(),
+  );
+  const resumePendingRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    resumePendingRef.current = new Map();
+    setResumePendingMap(new Map());
+  }, [activeSessionId]);
+  const resumePending = useMemo(
+    () =>
+      new Set(
+        [...resumePendingMap]
+          .filter(([sessionAgentId, messageId]) => latestAgentMessageIds.get(sessionAgentId) === messageId)
+          .map(([sessionAgentId]) => sessionAgentId),
+      ),
+    [latestAgentMessageIds, resumePendingMap],
+  );
+  const queueStatusBySessionAgentId = useMemo(() => {
+    const statuses: Record<string, string | undefined> = {};
+    for (const queue of Object.values(memberQueuesBySessionAgentId)) {
+      if (queue.session_id === activeSessionId) {
+        statuses[queue.session_agent_id] = String(queue.status);
+      }
+    }
+    return statuses;
+  }, [activeSessionId, memberQueuesBySessionAgentId]);
+  const handleResumeInterrupted = useCallback(
+    (message: Message, handle: string) => {
+      const sessionAgentId = message.sessionAgentId;
+      if (!sessionAgentId || !message.interruption) return;
+      // Synchronous guard: a second click before the state updates is ignored.
+      if (resumePendingRef.current.get(sessionAgentId) === message.id) return;
+      resumePendingRef.current.set(sessionAgentId, message.id);
+      setResumePendingMap(new Map(resumePendingRef.current));
+      // The map is replaced when the chat changes, so an answer to a click
+      // from before leaving and coming back cannot release a newer one.
+      const pendingAtClick = resumePendingRef.current;
+      prepareViewForNewMessage();
+      const reason = t(`chat.interruption.${message.interruption}`);
+      sendMessage(
+        t("chat.interruption.resumePrompt", { agent: handle, reason }),
+        {
+          // Quote the interrupted reply so its context survives other talk.
+          quotedMessage: {
+            id: message.id,
+            sender: handle,
+            content: message.text,
+            summary: summarizeMessage(message.text),
+          },
+          clientMessageId: stableClientMessageId("resume", message.id),
+          onSettled: (sent) => {
+            if (sent) return;
+            if (pendingAtClick !== resumePendingRef.current) return;
+            if (pendingAtClick.get(sessionAgentId) !== message.id) return;
+            resumePendingRef.current.delete(sessionAgentId);
+            setResumePendingMap(new Map(resumePendingRef.current));
+          },
+        },
+      );
+    },
+    [prepareViewForNewMessage, sendMessage, t],
+  );
+
+  // Held handoffs the user passed on by hand. A saved release carries
+  // `handoff_release_of`, so the history restores it after a reload; until
+  // then this map tracks sends in flight ("pending") and just confirmed
+  // ("sent"). Message ids are unique, so it is not cleared per chat, and a
+  // send still waiting when the user leaves keeps its button disabled.
+  const [handoffReleases, setHandoffReleases] = useState<
+    ReadonlyMap<string, "pending" | "sent">
+  >(new Map());
+  const handoffReleasesRef = useRef<Map<string, "pending" | "sent">>(new Map());
+  const releasedHandoffIds = useMemo(
+    () =>
+      new Set(
+        messages.flatMap((message) =>
+          message.handoffReleaseOf ? [message.handoffReleaseOf] : [],
+        ),
+      ),
+    [messages],
+  );
+  const memberNames = useMemo(() => members.map((member) => member.name), [members]);
+  const handoffViewFor = useCallback(
+    (message: Message) =>
+      handoffReleaseView(
+        message.handoffHeld?.target,
+        releasedHandoffIds.has(message.id) ? "sent" : handoffReleases.get(message.id),
+        memberNames,
+      ),
+    [handoffReleases, memberNames, releasedHandoffIds],
+  );
+  const handleReleaseHandoff = useCallback(
+    (message: Message, target: string) => {
+      // Synchronous guard: a second click before the state updates is ignored.
+      if (handoffReleasesRef.current.has(message.id)) return;
+      // A member who left would never get it.
+      if (!handoffViewFor(message).canRelease) return;
+      const update = (state: "pending" | "sent" | null) => {
+        if (state) handoffReleasesRef.current.set(message.id, state);
+        else handoffReleasesRef.current.delete(message.id);
+        setHandoffReleases(new Map(handoffReleasesRef.current));
+      };
+      update("pending");
+      prepareViewForNewMessage();
+      sendMessage(
+        // Only the target is named: every "@name" in the text is a recipient.
+        t("chat.handoffHeldReleasePrompt", { target: `@${target}` }),
+        {
+          // Quote the held reply so the target gets its full text.
+          quotedMessage: {
+            id: message.id,
+            sender: message.sender,
+            content: message.text,
+            summary: summarizeMessage(message.text),
+          },
+          handoffReleaseOf: message.id,
+          clientMessageId: stableClientMessageId("handoff", message.id),
+          onSettled: (sent) => update(sent ? "sent" : null),
+        },
+      );
+    },
+    [handoffViewFor, prepareViewForNewMessage, sendMessage, t],
+  );
+
   const handleComposerSubmit = useCallback(
     async (
       payload: ChatComposerSubmit,
     ): Promise<ChatComposerSubmitResult> => {
       if (payload.sessionId !== activeSessionId) return "rejected";
-      chatAutoFollowRef.current = true;
+      prepareViewForNewMessage();
 
       if (payload.files.length === 0) {
         if (payload.quotedMessageId !== quotedMessage?.id) return "rejected";
         sendMessage(payload.text, {
           chatInputMode: payload.inputMode,
           ...(quotedMessage ? { quotedMessage } : {}),
+          ...(independentRound ? { independent: true } : {}),
         });
         return "accepted";
       }
@@ -1247,6 +2127,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     },
     [
       activeSessionId,
+      independentRound,
       requestDispatchAcknowledgement,
       ensureWorkflowRouteToMainAgent,
       locale,
@@ -1439,7 +2320,9 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
 
   const displayMentionForUserMessage = (message: Message) => {
     if (extractMentionHandles(message.text).length > 0) return null;
-    const routedMention = message.mentions?.[0];
+    // Show who it really went to: an unmentioned message is routed
+    // automatically, often to whoever spoke last rather than the lead.
+    const routedMention = message.mentions?.[0] ?? message.routedTo?.[0];
     if (routedMention) {
       const normalized = normalizeMentionHandle(routedMention);
       return (
@@ -1532,7 +2415,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           </div>
         </div>
       )}
-      {theme === "paper" && <PaperChatHeader filesAvailable={canFitRelatedFiles} filesOpen={isRelatedFilesOpen} onToggleFiles={() => setIsRelatedFilesOpen(value => !value)} />}
+      {theme === "paper" && <PaperChatHeader filesAvailable={canFitRelatedFiles} filesOpen={isRelatedFilesOpen} onToggleFiles={() => setIsRelatedFilesOpen(value => !value)} screenCleared={chatClearNext.kind === "restore"} onToggleScreenClear={toggleChatScreenClear} onToggleOverview={sessionsAsync.source === "api" ? () => setOverviewOpen(value => !value) : undefined} />}
       <div
         data-paper-chat-grid={theme === "paper" ? "true" : undefined}
         style={
@@ -1604,10 +2487,16 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           <div className="relative mb-4 min-h-0 flex-1">
           <ScrollArea
             ref={chatMessagesScrollRef}
-            className="paper-chat-messages h-full space-y-4 pr-1"
+            className="paper-chat-messages h-full pr-1"
             onScroll={handleChatScroll}
             onWheel={handleChatWheel}
+            onTouchStart={stopJumpToLatestOnly}
+            onTouchMove={markUserScrolling}
+            onPointerDown={handleChatPointerDown}
+            onKeyDown={stopJumpToLatest}
           >
+            {/* The content, watched for growing (the view keeps its height). */}
+            <div ref={chatContentRef} className="space-y-4">
             {(!messagesAsync.loading || displayedMessages.length === 0) && (
               <ResourceStateNotice
                 resource={messagesAsync}
@@ -1620,7 +2509,48 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 onRetry={() => void refreshMessages()}
               />
             )}
-            {displayedMessages.length === 0 && activeSessionId && sessionsAsync.source === "api" && (
+            {focusedRoundId && (
+              <div className="paper-chat-round sticky top-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface-1)] py-2 text-[12px] text-[var(--ink-tertiary)]">
+                <Focus className="h-3.5 w-3.5" />
+                <span>{t("chat.round.banner", { count: displayedMessages.length })}</span>
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)]"
+                  onClick={exitRoundFocus}
+                >
+                  {t("chat.round.exit")}
+                </button>
+              </div>
+            )}
+            {hiddenMessageCount > 0 && (
+              <div className="paper-chat-cleared flex items-center justify-center gap-2 py-2 text-[12px] text-[var(--ink-tertiary)]">
+                <span>{t("chat.screenClear.hidden", { count: hiddenMessageCount })}</span>
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)]"
+                  onClick={() => setChatClearedAt(null)}
+                >
+                  {t("chat.screenClear.restore")}
+                </button>
+              </div>
+            )}
+            {(earlierMessageCount > 0 || canLoadEarlierMessages) && (
+              <div className="paper-chat-earlier flex items-center justify-center py-2 text-[12px]">
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)] disabled:opacity-60"
+                  onClick={showEarlierMessages}
+                  disabled={loadingEarlier && earlierMessageCount === 0}
+                >
+                  {earlierMessageCount > 0
+                    ? t("chat.showEarlier", { count: earlierMessageCount })
+                    : loadingEarlier
+                      ? t("chat.loadingEarlier")
+                      : t("chat.loadEarlier")}
+                </button>
+              </div>
+            )}
+            {displayedMessages.length === 0 && hiddenMessageCount === 0 && activeSessionId && sessionsAsync.source === "api" && (
               <EmptyChatExamples
                 sessionId={activeSessionId}
                 memberNames={members.map((member) => member.name.replace(/^@/, ""))}
@@ -1628,7 +2558,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 onPick={notifyChatInputPrefill}
               />
             )}
-            {displayedMessages.map((msg) => (
+            {renderedMessages.map((msg) => (
               <div
                 key={msg.id}
                 id={`chat-message-${msg.id}`}
@@ -1674,7 +2604,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         </span>
                       )
                     )}
-                    <span className="text-[10px] font-mono text-[var(--ink-tertiary)] ml-auto">
+                    {msg.isUser && roundRootIds.has(msg.id) && focusedRoundId !== msg.id && (
+                      <button
+                        type="button"
+                        onClick={() => enterRoundFocus(msg.id)}
+                        className="paper-round-focus ml-auto flex items-center gap-1 rounded-sm px-1 text-[10px] text-[var(--ink-tertiary)] opacity-0 transition hover:text-[var(--primary)] focus-visible:opacity-100 group-hover/message:opacity-100"
+                        title={t("chat.round.focus")}
+                        aria-label={t("chat.round.focus")}
+                      >
+                        <Focus className="h-3 w-3" />
+                        <span>{t("chat.round.focus")}</span>
+                      </button>
+                    )}
+                    <span
+                      className={`text-[10px] font-mono text-[var(--ink-tertiary)] ${
+                        msg.isUser && roundRootIds.has(msg.id) && focusedRoundId !== msg.id
+                          ? ""
+                          : "ml-auto"
+                      }`}
+                    >
                       {formatMessageTime(msg.time)}
                     </span>
                   </div>
@@ -1738,6 +2686,25 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         )}
                         {formatMsgText(msg.text)}
                       </div>
+                      {msg.sendFailed && activeSessionId && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-red-400">
+                          <span title={msg.sendFailed}>{t("chat.sendFailed")}</span>
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-3)]"
+                            onClick={() => retryFailedMessage(activeSessionId, msg.id)}
+                          >
+                            {t("chat.sendFailedRetry")}
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-3)]"
+                            onClick={() => discardFailedMessage(activeSessionId, msg.id)}
+                          >
+                            {t("chat.sendFailedDiscard")}
+                          </button>
+                        </div>
+                      )}
                       {compareGroupsBySourceId.has(msg.id) && (() => {
                         const group = compareGroupsBySourceId.get(msg.id)!;
                         const isExpanded = expandedCompareIds.has(msg.id);
@@ -1837,6 +2804,82 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                       messageFontSize={chatMessageFontSize}
                       onOpenArtifact={handleOpenArtifact}
                     />
+                  )}
+                  {msg.handoffHeld && (
+                    <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2 py-1 text-[11px] text-[var(--ink-tertiary)]">
+                      <span>
+                        {(() => {
+                          const target = msg.handoffHeld.target
+                            ? `@${msg.handoffHeld.target}`
+                            : "";
+                          switch (handoffViewFor(msg).note) {
+                            case "sent":
+                              return t("chat.handoffHeldReleased", { target });
+                            case "pending":
+                              return t("chat.handoffHeldReleasing", { target });
+                            case "gone":
+                              return t("chat.handoffHeldTargetGone", { target });
+                            case "held":
+                              return t("chat.handoffHeldTarget", { target });
+                            default:
+                              return t("chat.handoffHeld");
+                          }
+                        })()}
+                      </span>
+                      {handoffViewFor(msg).canRelease &&
+                        sessionsAsync.source === "api" && (
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-1.5 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-3)]"
+                            onClick={() =>
+                              handleReleaseHandoff(msg, msg.handoffHeld!.target!)
+                            }
+                          >
+                            {t("chat.handoffHeldRelease", {
+                              target: `@${msg.handoffHeld.target}`,
+                            })}
+                          </button>
+                        )}
+                    </div>
+                  )}
+
+                  {msg.interruption && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-muted)]">
+                      <span>
+                        {t("chat.interruption.label", {
+                          reason: t(`chat.interruption.${msg.interruption}`),
+                        })}
+                      </span>
+                      {(() => {
+                        const handle = resumeTargetFor(msg, {
+                          latestIds: latestAgentMessageIds,
+                          members,
+                          queueStatuses: queueStatusBySessionAgentId,
+                          pending: resumePending,
+                        });
+                        return handle ? (
+                          <button
+                            type="button"
+                            className="rounded border border-[var(--hairline)] px-2 py-0.5 text-[var(--ink)] hover:bg-[var(--surface-2)]"
+                            onClick={() => handleResumeInterrupted(msg, handle)}
+                          >
+                            {t("chat.interruption.resume")}
+                          </button>
+                        ) : null;
+                      })()}
+                    </div>
+                  )}
+
+                  {msg.protocolRawOutput && (
+                    // The reply could not be processed; its text stays readable.
+                    <details className="mt-2 rounded border border-[var(--hairline)] px-2 py-1 text-[12px]">
+                      <summary className="cursor-pointer text-[var(--ink-muted)]">
+                        {t("chat.protocolRawOutput")}
+                      </summary>
+                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--ink)]">
+                        {msg.protocolRawOutput}
+                      </pre>
+                    </details>
                   )}
 
                   {msg.attachments && msg.attachments.length > 0 && (
@@ -1944,7 +2987,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                 {!msg.isUser &&
                   (msg.mentions ?? []).some((name) => !["user", "you", "me"].includes(name.toLowerCase())) && (
                     <div className="ui-handoff">
-                      → {t("message.handedTo")}{" "}
+                      {/* A held handoff never reached its target. */}
+                      {msg.handoffHeld && handoffViewFor(msg).paused
+                        ? `⏸ ${t("message.handoffPaused")} `
+                        : `→ ${t("message.handedTo")} `}
                       {(msg.mentions ?? [])
                         .filter((name) => !["user", "you", "me"].includes(name.toLowerCase()))
                         .map((name) => `@${name}`)
@@ -2009,7 +3055,11 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
-                        handleQuoteAgentMessage(msg.id, msg.sender, msg.text);
+                        handleQuoteAgentMessage(
+                          msg.id,
+                          msg.sender,
+                          msg.replyText ?? msg.text,
+                        );
                       }}
                       className="flex h-6 w-6 items-center justify-center rounded-sm text-[var(--ink-tertiary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--ink-subtle)]"
                       title={t("message.quote")}
@@ -2017,6 +3067,109 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                     >
                       <Quote className="h-3 w-3" />
                     </button>
+                    {members.some(
+                      (member) =>
+                        normalizeMentionHandle(member.name) !==
+                        normalizeMentionHandle(msg.sender),
+                    ) && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setForwardMenuMessageId((current) =>
+                              current === msg.id ? null : msg.id,
+                            );
+                          }}
+                          className="flex h-6 w-6 items-center justify-center rounded-sm text-[var(--ink-tertiary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--ink-subtle)]"
+                          title={t("message.forward")}
+                          aria-label={t("message.forward")}
+                          aria-expanded={forwardMenuMessageId === msg.id}
+                        >
+                          <Forward className="h-3 w-3" />
+                        </button>
+                        {forwardMenuMessageId === msg.id && (
+                          <div
+                            role="menu"
+                            className="paper-forward-menu absolute right-0 top-7 z-20 min-w-[140px] rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] py-1 shadow-md"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            {members
+                              .filter(
+                                (member) =>
+                                  normalizeMentionHandle(member.name) !==
+                                  normalizeMentionHandle(msg.sender),
+                              )
+                              .map((member) => (
+                                <button
+                                  key={member.id}
+                                  type="button"
+                                  role="menuitem"
+                                  className="block w-full px-3 py-1.5 text-left text-[12px] text-[var(--ink)] hover:bg-[var(--surface-2)]"
+                                  onClick={() =>
+                                    handleForwardAgentMessage(
+                                      msg.id,
+                                      msg.sender,
+                                      msg.replyText ?? msg.text,
+                                      member.name,
+                                    )
+                                  }
+                                >
+                                  {t("message.forwardTo", {
+                                    name: member.name.replace(/^@/, ""),
+                                  })}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {!msg.isAgentRunning && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleDraftPick(msg.id);
+                        }}
+                        className={`flex h-6 w-6 items-center justify-center rounded-sm transition hover:bg-[var(--surface-2)] ${
+                          draftPickIds.has(msg.id)
+                            ? "text-[var(--primary)]"
+                            : "text-[var(--ink-tertiary)] hover:text-[var(--ink-subtle)]"
+                        }`}
+                        title={t(
+                          draftPickIds.has(msg.id) ? "draft.unpick" : "draft.pick",
+                        )}
+                        aria-label={t("draft.pick")}
+                        aria-pressed={draftPickIds.has(msg.id)}
+                      >
+                        <FilePlus className="h-3 w-3" />
+                      </button>
+                    )}
+                    {!msg.isAgentRunning && sessionsAsync.source === "api" && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (!savedToBrainIds.has(msg.id)) {
+                            void handleSaveReplyToBrain(msg);
+                          }
+                        }}
+                        disabled={savingToBrainId === msg.id}
+                        className="flex h-6 w-6 items-center justify-center rounded-sm text-[var(--ink-tertiary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--ink-subtle)] disabled:opacity-50"
+                        title={t(
+                          savedToBrainIds.has(msg.id)
+                            ? "message.savedToBrainShort"
+                            : "message.saveToBrain",
+                        )}
+                        aria-label={t("message.saveToBrain")}
+                      >
+                        {savedToBrainIds.has(msg.id) ? (
+                          <Check className="h-3 w-3 text-[var(--success)]" />
+                        ) : (
+                          <Brain className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
                     {!msg.isAgentRunning &&
                       msg.runId &&
                       currentWorkspacePath &&
@@ -2048,6 +3201,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               </div>
             ))}
             <div ref={chatEndRef} />
+            </div>
           </ScrollArea>
           {previewFile &&
             activeSessionId &&
@@ -2072,6 +3226,112 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               }
             />
           )}
+          {overviewOpen && activeSessionId && (
+            <SessionOverviewDrawer
+              sessionId={activeSessionId}
+              members={members}
+              t={t}
+              onClose={() => setOverviewOpen(false)}
+              onOpenFile={(path) => previewArtifact(path)}
+            />
+          )}
+          {draftPickIds.size > 0 && markdownDraftText === null && (
+            <div className="paper-draft-bar absolute bottom-3 right-3 z-10 flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md">
+              <FilePlus className="h-3.5 w-3.5 text-[var(--primary)]" />
+              <span>{t("draft.picked", { count: draftPickIds.size })}</span>
+              <button
+                type="button"
+                className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:bg-[var(--surface-2)]"
+                onClick={openMarkdownDraft}
+              >
+                {t("draft.preview")}
+              </button>
+              <button
+                type="button"
+                className="rounded px-1.5 py-0.5 text-[var(--ink-tertiary)] hover:bg-[var(--surface-2)]"
+                onClick={() => setDraftPickIds(new Set())}
+              >
+                {t("draft.clear")}
+              </button>
+            </div>
+          )}
+          {markdownDraftText !== null && (
+            <div className="paper-draft-preview absolute inset-x-3 bottom-3 top-12 z-20 flex flex-col gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] p-3 shadow-lg">
+              <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--ink)]">
+                <FilePlus className="h-3.5 w-3.5" />
+                <span className="flex-1">{t("draft.previewTitle", { count: draftPickIds.size })}</span>
+                <button
+                  type="button"
+                  className="flex h-6 w-6 items-center justify-center rounded text-[var(--ink-tertiary)] hover:bg-[var(--surface-2)]"
+                  onClick={closeMarkdownDraft}
+                  aria-label={t("draft.close")}
+                  title={t("draft.close")}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <textarea
+                className="min-h-0 flex-1 resize-none rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-2 font-mono text-[12px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--primary)]"
+                value={markdownDraftText}
+                onChange={(event) => setMarkdownDraftText(event.target.value)}
+                spellCheck={false}
+              />
+              <div className="flex items-center justify-end gap-2 text-[12px]">
+                <button
+                  type="button"
+                  className="ui-btn"
+                  onClick={() => {
+                    void copyPlainText(markdownDraftText).then((ok) =>
+                      showToast(t(ok ? "draft.copied" : "message.copyFailed")),
+                    );
+                  }}
+                >
+                  {t("draft.copy")}
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-primary"
+                  onClick={() => {
+                    const text = markdownDraftText;
+                    setComposerPrefill((current) => ({
+                      key: (current?.key ?? 0) + 1,
+                      text: `${t("draft.composerLead")}\n\n${text}\n`,
+                    }));
+                    setMarkdownDraftText(null);
+                    setDraftPickIds(new Set());
+                  }}
+                >
+                  {t("draft.toComposer")}
+                </button>
+              </div>
+            </div>
+          )}
+          {unseenReplyCount > 0 ? (
+            <button
+              type="button"
+              className="paper-chat-new-replies absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]"
+              onClick={jumpToNewReplies}
+            >
+              {t("chat.newReplies", { count: unseenReplyCount })}
+              <ArrowDown size={13} />
+            </button>
+          ) : (
+            awayFromBottom &&
+            !focusedRoundId && (
+              <button
+                type="button"
+                className={`paper-chat-to-latest absolute right-4 z-10 flex h-11 w-11 items-center justify-center ${
+                  // Above the Markdown draft bar, which sits in this corner.
+                  draftPickIds.size > 0 && markdownDraftText === null ? "bottom-16" : "bottom-3"
+                } rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--ink)] shadow-md transition hover:bg-[var(--surface-2)]`}
+                onClick={jumpToNewReplies}
+                title={t("chat.toLatest")}
+                aria-label={t("chat.toLatest")}
+              >
+                <ArrowDown size={16} />
+              </button>
+            )
+          )}
           </div>
 
           <FreeChatApprovalTray
@@ -2079,6 +3339,23 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             members={members}
             onError={showToast}
           />
+
+          <div className="paper-independent-toggle flex items-center gap-2 px-4 pb-1 text-[11px] text-[var(--ink-tertiary)]">
+            <button
+              type="button"
+              aria-pressed={independentRound}
+              onClick={() => setIndependentRound((value) => !value)}
+              title={t("independent.hint")}
+              className={`rounded-full border px-2 py-0.5 transition ${
+                independentRound
+                  ? "border-[var(--primary)] bg-[color-mix(in_srgb,var(--primary)_12%,transparent)] text-[var(--ink)]"
+                  : "border-[var(--hairline)] hover:bg-[var(--surface-2)]"
+              }`}
+            >
+              {independentRound ? t("independent.on") : t("independent.off")}
+            </button>
+            {independentRound && <span>{t("independent.hint")}</span>}
+          </div>
 
           <ChatComposer
             key={activeSessionId}
@@ -2090,6 +3367,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             mainAgentName={mainAgentHandle}
             apiAvailable={sessionsAsync.source === "api"}
             focusRequestKey={composerFocusRequestKey}
+            prefill={composerPrefill}
             t={t}
             onRetryMembers={handleRetryComposerMembers}
             onInputModeChange={setChatInputMode}

@@ -33,8 +33,8 @@ use crate::{
     executors::{
         amp::Amp, antigravity::Antigravity, claude::ClaudeCode, codex::Codex, copilot::Copilot,
         cursor::CursorAgent, deepseek_harness::DeepseekHarness, droid::Droid, gemini::Gemini,
-        hermes::Hermes, kimi::KimiCode, kiro::KiroCli, opencode::Opencode, pi::Pi, qoder::QoderCli,
-        qwen::QwenCode,
+        hermes::Hermes, kimi::KimiCode, kiro::KiroCli, omp::Omp, opencode::Opencode, pi::Pi,
+        qoder::QoderCli, qwen::QwenCode,
     },
     logs::utils::patch,
     mcp_config::{McpConfig, MemberMcpConfig},
@@ -58,6 +58,7 @@ pub mod gemini;
 pub mod hermes;
 pub mod kimi;
 pub mod kiro;
+pub mod omp;
 pub mod opencode;
 pub mod pi;
 #[cfg(feature = "qa-mode")]
@@ -181,6 +182,7 @@ pub enum CodingAgent {
     KiroCli,
     DeepseekHarness,
     Antigravity,
+    Omp,
     #[cfg(feature = "qa-mode")]
     QaMock(QaMockExecutor),
     #[cfg(feature = "qa-mode")]
@@ -198,6 +200,7 @@ impl CodingAgent {
             Self::Hermes(config) => config.acp_mcp_policy = policy,
             Self::KiroCli(config) => config.acp_mcp_policy = policy,
             Self::Antigravity(config) => config.acp_mcp_policy = policy,
+            Self::Omp(config) => config.acp_mcp_policy = policy,
             #[cfg(feature = "qa-mode")]
             Self::AcpQa(config) => config.acp_mcp_policy = policy,
             _ => {}
@@ -277,7 +280,7 @@ impl CodingAgent {
                 BaseAgentCapability::SetupHelper,
                 BaseAgentCapability::ContextUsage,
             ],
-            Self::Amp(_) | Self::Gemini(_) | Self::QwenCode(_) | Self::Droid(_) => {
+            Self::Amp(_) | Self::Gemini(_) | Self::QwenCode(_) | Self::Droid(_) | Self::Omp(_) => {
                 vec![BaseAgentCapability::SessionFork]
             }
             Self::CursorAgent(_) => vec![BaseAgentCapability::SetupHelper],
@@ -969,6 +972,18 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&BaseCodingAgent::Pi).unwrap(),
             r#""PI""#
+        );
+    }
+
+    #[test]
+    fn omp_is_a_strongly_typed_production_variant() {
+        assert_eq!(
+            BaseCodingAgent::from_str("OMP").unwrap(),
+            BaseCodingAgent::Omp
+        );
+        assert_eq!(
+            serde_json::to_string(&BaseCodingAgent::Omp).unwrap(),
+            r#""OMP""#
         );
     }
 

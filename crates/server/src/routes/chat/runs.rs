@@ -409,35 +409,56 @@ pub async fn get_run_files(
     Path(run_id): Path<Uuid>,
     Query(query): Query<ChatRunFilesQuery>,
 ) -> Result<ResponseJson<ApiResponse<ChatRunFilesResponse>>, ApiError> {
-    let Some(run) = ChatRun::find_by_id(&deployment.db().pool, run_id).await? else {
+    let pool = &deployment.db().pool;
+    let Some(run) = ChatRun::find_by_id(pool, run_id).await? else {
         return Err(ApiError::BadRequest("Chat run not found".to_string()));
     };
-
     let include_diff = query.include_diff.unwrap_or(false);
-    let workspace_path = if let Some(session) =
-        ChatSession::find_by_id(&deployment.db().pool, run.session_id).await?
-    {
-        match run.workspace_path.as_deref() {
-            Some(path) => {
-                resolve_session_workspace_path_for_request(&deployment.db().pool, &session, path)
-                    .await?
-                    .or_else(|| run.workspace_path.clone())
-            }
-            None => run.workspace_path.clone(),
-        }
-    } else {
-        run.workspace_path.clone()
-    };
-    let is_git_repo = workspace_path
-        .as_deref()
-        .map(|path| git2::Repository::open(path).is_ok())
-        .unwrap_or(false);
+    let session = ChatSession::find_by_id(pool, run.session_id).await?;
+    let workspace_path = request_workspace_path(pool, session.as_ref(), &run).await?;
+    let is_git_repo = is_git_repo(workspace_path.as_deref());
+    Ok(ResponseJson(ApiResponse::success(run_files_response(
+        run,
+        workspace_path,
+        is_git_repo,
+        include_diff,
+    ))))
+}
 
-    let mut effective_run = run.clone();
-    effective_run.workspace_path = workspace_path.clone();
-    let changes = collect_run_files(&effective_run, include_diff);
+/// The run's workspace path resolved the way requests see it (a session's
+/// worktree, for example), so its files are read from there.
+async fn request_workspace_path(
+    pool: &sqlx::SqlitePool,
+    session: Option<&ChatSession>,
+    run: &ChatRun,
+) -> Result<Option<String>, ApiError> {
+    Ok(match (session, run.workspace_path.as_deref()) {
+        (Some(session), Some(path)) => {
+            resolve_session_workspace_path_for_request(pool, session, path)
+                .await?
+                .or_else(|| run.workspace_path.clone())
+        }
+        _ => run.workspace_path.clone(),
+    })
+}
+
+fn is_git_repo(workspace_path: Option<&str>) -> bool {
+    workspace_path
+        .map(|path| git2::Repository::open(path).is_ok())
+        .unwrap_or(false)
+}
+
+/// Reads the run's captured files from disk (blocking).
+fn run_files_response(
+    mut run: ChatRun,
+    workspace_path: Option<String>,
+    is_git_repo: bool,
+    include_diff: bool,
+) -> ChatRunFilesResponse {
+    run.workspace_path = workspace_path.clone();
+    let changes = collect_run_files(&run, include_diff);
     tracing::debug!(
-        run_id = %run_id,
+        run_id = %run.id,
         session_id = %run.session_id,
         session_agent_id = %run.session_agent_id,
         run_index = run.run_index,
@@ -450,14 +471,134 @@ pub async fn get_run_files(
         untracked_count = changes.untracked.len(),
         "[chat_runs] Returning structured run file changes"
     );
-
-    Ok(ResponseJson(ApiResponse::success(ChatRunFilesResponse {
-        run_id,
+    ChatRunFilesResponse {
+        run_id: run.id,
         workspace_path,
         is_git_repo,
         changes,
         error: None,
-    })))
+    }
+}
+
+/// At most this many runs per batch request.
+pub const RUN_FILES_BATCH_MAX: usize = 100;
+
+#[derive(Debug, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatRunFilesBatchRequest {
+    pub run_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ChatRunFilesBatchResponse {
+    /// One entry per run found (in the order asked), without diffs; unknown
+    /// runs are left out.
+    pub runs: Vec<ChatRunFilesResponse>,
+}
+
+/// The requested run ids without repeats, in the order asked; too many is an
+/// error (the limit counts distinct runs).
+fn batch_run_ids(run_ids: Vec<Uuid>) -> Result<Vec<Uuid>, ApiError> {
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<Uuid> = run_ids.into_iter().filter(|id| seen.insert(*id)).collect();
+    if ids.len() > RUN_FILES_BATCH_MAX {
+        return Err(ApiError::BadRequest(format!(
+            "At most {RUN_FILES_BATCH_MAX} runs per request"
+        )));
+    }
+    Ok(ids)
+}
+
+/// The changed-file lists (paths and counts) of several runs in one request,
+/// so a chat showing many replies does not send one request per reply. Runs
+/// are read in one query; each session and workspace is looked up once.
+pub async fn get_run_files_batch(
+    State(deployment): State<DeploymentImpl>,
+    axum::Json(body): axum::Json<ChatRunFilesBatchRequest>,
+) -> Result<ResponseJson<ApiResponse<ChatRunFilesBatchResponse>>, ApiError> {
+    let ids = batch_run_ids(body.run_ids)?;
+    let pool = &deployment.db().pool;
+    let mut found: std::collections::HashMap<Uuid, ChatRun> = ChatRun::find_by_ids(pool, &ids)
+        .await?
+        .into_iter()
+        .map(|run| (run.id, run))
+        .collect();
+
+    let mut sessions: std::collections::HashMap<Uuid, Option<ChatSession>> =
+        std::collections::HashMap::new();
+    let mut resolved: std::collections::HashMap<(Uuid, String), Option<String>> =
+        std::collections::HashMap::new();
+    let mut runs = Vec::with_capacity(found.len());
+    for id in &ids {
+        let Some(run) = found.remove(id) else {
+            continue;
+        };
+        let workspace_path = match run.workspace_path.clone() {
+            None => None,
+            Some(path) => {
+                let key = (run.session_id, path);
+                if let Some(cached) = resolved.get(&key) {
+                    cached.clone()
+                } else {
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        sessions.entry(run.session_id)
+                    {
+                        entry.insert(ChatSession::find_by_id(pool, run.session_id).await?);
+                    }
+                    let session = sessions.get(&run.session_id).and_then(Option::as_ref);
+                    let workspace_path = request_workspace_path(pool, session, &run).await?;
+                    resolved.insert(key, workspace_path.clone());
+                    workspace_path
+                }
+            }
+        };
+        runs.push((run, workspace_path));
+    }
+
+    let responses = tokio::task::spawn_blocking(move || {
+        let mut git_repos: std::collections::HashMap<Option<String>, bool> =
+            std::collections::HashMap::new();
+        runs.into_iter()
+            .map(|(run, workspace_path)| {
+                let is_git_repo = *git_repos
+                    .entry(workspace_path.clone())
+                    .or_insert_with(|| is_git_repo(workspace_path.as_deref()));
+                run_files_response(run, workspace_path, is_git_repo, false)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|err| ApiError::Io(std::io::Error::other(err)))?;
+    Ok(ResponseJson(ApiResponse::success(
+        ChatRunFilesBatchResponse { runs: responses },
+    )))
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn batch_run_ids_drops_repeats_and_keeps_order() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(batch_run_ids(vec![a, b, a, b]).unwrap(), vec![a, b]);
+        assert!(batch_run_ids(Vec::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_run_ids_allows_up_to_the_limit_of_distinct_runs() {
+        let at_limit: Vec<Uuid> = (0..RUN_FILES_BATCH_MAX).map(|_| Uuid::new_v4()).collect();
+        assert_eq!(batch_run_ids(at_limit).unwrap().len(), RUN_FILES_BATCH_MAX);
+
+        let over: Vec<Uuid> = (0..=RUN_FILES_BATCH_MAX).map(|_| Uuid::new_v4()).collect();
+        assert!(matches!(batch_run_ids(over), Err(ApiError::BadRequest(_))));
+
+        // Repeats do not count toward the limit.
+        let mut repeated: Vec<Uuid> = (0..RUN_FILES_BATCH_MAX).map(|_| Uuid::new_v4()).collect();
+        repeated.extend(repeated.clone());
+        assert_eq!(batch_run_ids(repeated).unwrap().len(), RUN_FILES_BATCH_MAX);
+    }
 }
 
 #[derive(Debug, Deserialize)]

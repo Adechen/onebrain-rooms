@@ -661,6 +661,11 @@
       "DEFAULT": {
         "ANTIGRAVITY": {}
       }
+    },
+    "OMP": {
+      "DEFAULT": {
+        "OMP": {}
+      }
     }
   }
 }

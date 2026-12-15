@@ -38,4 +38,9 @@ assert.deepEqual(summarizeResourceState(erroredEmpty, labels), {
 const healthyApi = succeed(['api']);
 assert.equal(summarizeResourceState(healthyApi, labels), null);
 
+// Refreshing data already loaded from the server shows no loading notice.
+assert.equal(summarizeResourceState(beginLoad(succeed(['api'])), labels), null);
+// Refreshing after the server returned nothing still says it is loading.
+assert.equal(summarizeResourceState(beginLoad(succeed<string[]>([])), labels)?.kind, 'loading');
+
 console.log('ResourceState tests passed');

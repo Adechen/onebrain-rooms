@@ -62,6 +62,7 @@ export const normalizeRunnerType = (
     "QODER_CLI",
     "PI",
     "ANTIGRAVITY",
+    "OMP",
   ];
   return known.includes(normalized as BaseCodingAgent)
     ? (normalized as BaseCodingAgent)
@@ -84,7 +85,8 @@ export const runnerSupportsAcp = (runnerType: BaseCodingAgent): boolean =>
   runnerType === "KIRO_CLI" ||
   runnerType === "QODER_CLI" ||
   runnerType === "PI" ||
-  runnerType === "ANTIGRAVITY";
+  runnerType === "ANTIGRAVITY" ||
+  runnerType === "OMP";
 
 export type AcpCapabilityGates = {
   /** The agent advertises at least one ACP auth method to select from. */

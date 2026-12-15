@@ -100,6 +100,10 @@ assert.match(
 // Zero-width spaces the author wrote are kept.
 assert.match(bold('alpha​beta'), /alpha​beta/);
 assert.match(bold('**他說「好」。**接著 alpha​beta'), /alpha​beta/);
+assert.equal(
+  cjkFriendlyEmphasis('- 步驟\n  ```\n  。**接\n  ```'),
+  '- 步驟\n  ```\n  。**接\n  ```',
+);
 
 // An opening pair split by markup trims the first mark.
 assert.match(

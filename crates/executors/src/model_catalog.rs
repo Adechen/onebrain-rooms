@@ -27,6 +27,10 @@ pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 pub const GEMINI_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
 /// Effort levels accepted by `agy --effort`.
 pub const ANTIGRAVITY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Thinking effort levels accepted by `omp --thinking`.
+pub const OMP_EFFORTS: &[&str] = &[
+    "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct ModelChoice {
@@ -48,6 +52,9 @@ pub struct ModelPreset {
 pub struct ModelCatalog {
     pub runner: String,
     pub models: Vec<ModelChoice>,
+    /// Runner-level thinking-effort options, even when no model list was discovered yet.
+    #[serde(default)]
+    pub supported_efforts: Vec<String>,
     /// Where the list was read from, so the UI can say so.
     pub source: String,
     /// Cheapest setup that is still good for everyday work.
@@ -79,6 +86,7 @@ pub fn effort_is_supported(runner: &str, effort: &str) -> bool {
     match runner {
         "CLAUDE_CODE" => CLAUDE_EFFORTS.contains(&effort.as_str()),
         "ANTIGRAVITY" => ANTIGRAVITY_EFFORTS.contains(&effort.as_str()),
+        "OMP" => OMP_EFFORTS.contains(&effort.as_str()),
         "CODEX" => {
             serde_json::from_value::<CodexReasoningEffort>(Value::String(effort.clone())).is_ok()
         }
@@ -97,6 +105,7 @@ pub fn supported_efforts_for(runner: &str) -> &'static [&'static str] {
     match runner {
         "CLAUDE_CODE" => CLAUDE_EFFORTS,
         "ANTIGRAVITY" => ANTIGRAVITY_EFFORTS,
+        "OMP" => OMP_EFFORTS,
         "GEMINI" => GEMINI_EFFORTS,
         _ => &[],
     }
@@ -192,9 +201,18 @@ pub fn codex_catalog_from(cache: Option<&Value>) -> Option<ModelCatalog> {
         return None;
     }
     let (value, strongest) = codex_presets(&models);
+    let mut supported_efforts = Vec::new();
+    for model in &models {
+        for effort in &model.efforts {
+            if !supported_efforts.contains(effort) {
+                supported_efforts.push(effort.clone());
+            }
+        }
+    }
     Some(ModelCatalog {
         runner: "CODEX".to_string(),
         models,
+        supported_efforts,
         source: "~/.codex/models_cache.json".to_string(),
         value,
         strongest,
@@ -499,6 +517,7 @@ pub fn claude_catalog_from_sources(
         .unwrap_or("opus");
     ModelCatalog {
         runner: "CLAUDE_CODE".to_string(),
+        supported_efforts: CLAUDE_EFFORTS.iter().map(|e| (*e).to_string()).collect(),
         source: "Claude Code aliases and ~/.claude.json".to_string(),
         value: Some(preset(newest_sonnet, Some("medium"))),
         strongest: Some(preset(newest_opus, Some("high"))),
@@ -621,6 +640,7 @@ pub fn gemini_catalog_from(ids: Vec<String>) -> Option<ModelCatalog> {
     Some(ModelCatalog {
         runner: "GEMINI".to_string(),
         models,
+        supported_efforts: GEMINI_EFFORTS.iter().map(|e| (*e).to_string()).collect(),
         source: "installed Gemini CLI".to_string(),
         value,
         strongest,
@@ -745,6 +765,7 @@ pub fn plain_catalog(runner: &str, ids: &[String], source: &str) -> ModelCatalog
     ModelCatalog {
         runner: runner.to_string(),
         models,
+        supported_efforts: efforts,
         source: source.to_string(),
         value,
         strongest,
@@ -962,6 +983,16 @@ mod tests {
         assert!(ids.contains(&"deepseek-v4-flash".to_string()));
         assert!(ids.contains(&"deepseek-custom-pro".to_string()));
         assert!(ids.contains(&"deepseek-chat".to_string()));
+    }
+
+    #[test]
+    fn plain_catalog_exposes_runner_efforts_even_when_models_empty() {
+        let catalog = plain_catalog("ANTIGRAVITY", &[], "last runtime check");
+        assert!(catalog.models.is_empty());
+        assert_eq!(
+            catalog.supported_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
     }
 }
 

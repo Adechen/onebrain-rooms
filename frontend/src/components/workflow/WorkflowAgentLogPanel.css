@@ -514,6 +514,14 @@
   font-weight: 600;
 }
 
+/* Folded reasoning, opened. */
+.wf-log-thinking-body {
+  margin: 2px 0 6px 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline, #23252a);
+  color: var(--ink-subtle, #8a8f98);
+}
+
 /* Collapsed run of tool calls (Codex-style summary row) */
 .wf-log-collapsed-group {
   display: block;

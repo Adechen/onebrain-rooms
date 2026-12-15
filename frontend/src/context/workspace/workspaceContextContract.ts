@@ -34,6 +34,8 @@ export interface WorkspaceContextProps {
   requestDispatchAcknowledgement?: (sessionId: string, pending: import('@/lib/chatQueueApi').NeedsAckDetails, retry: () => Promise<void>) => void;
   dispatchAcknowledgements?: Record<string, import('@/lib/chatQueueApi').DispatchAcknowledgement>;
   theme: Theme;
+  /** Colours of the paper layout, after following the system if asked. */
+  paperScheme: import('./workspaceContextUtils').PaperScheme;
   themePreference: ThemePreference;
   setTheme: (theme: ThemePreference) => void;
   locale: Locale;
@@ -90,6 +92,10 @@ export interface WorkspaceContextProps {
     text: string,
     options?: SendMessageOptions,
   ) => void;
+  /** Send a message that failed again, with its original options. */
+  retryFailedMessage: (sessionId: string, messageId: string) => void;
+  /** Drop a message that failed to send. */
+  discardFailedMessage: (sessionId: string, messageId: string) => void;
   addMemberToOrganization: (name: string, model: string) => void;
   addProviderToKeychain: (name: string, key: string) => void;
   t: (key: string, replacements?: Record<string, string | number>) => string;
@@ -105,9 +111,16 @@ export interface WorkspaceContextProps {
   archiveSession: (sessionId: string) => Promise<void>;
   pinSession: (sessionId: string, pinned: boolean) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
+  clearSessionHistory: (sessionId: string) => Promise<void>;
   restoreSession: (sessionId: string) => Promise<void>;
   messagesAsync: AsyncResourceState<Message[]>;
   refreshMessages: () => Promise<void>;
+  /** Older messages exist before the first loaded one (a long chat loads its latest page first). */
+  messagesHasMore: boolean;
+  /** Read the page before the oldest loaded message; resolves to whether anything was read. */
+  loadEarlierMessages: () => Promise<boolean>;
+  /** Read a message that is not loaded and everything after it. */
+  loadMessagesSince: (messageId: string) => Promise<LoadMessageResult>;
   markSessionAgentStopped: (sessionAgentId: string) => void;
   refreshMemberQueues: () => Promise<void>;
   deleteQueuedMessage: (sessionId: string, queueId: string) => Promise<void>;
@@ -148,3 +161,13 @@ export interface WorkspaceContextProps {
   resetWorkspaceChanges: () => void;
   refreshAll: () => Promise<void>;
 }
+
+/**
+ * Reading a message to jump to it: loaded, not in this chat (or hidden),
+ * failed (offline), or cancelled (the chat changed or was cleared meanwhile).
+ */
+export type LoadMessageResult =
+  | { status: 'loaded'; message: Message }
+  | { status: 'not-found' }
+  | { status: 'failed' }
+  | { status: 'cancelled' };

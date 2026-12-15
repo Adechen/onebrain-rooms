@@ -14,6 +14,24 @@ const WORKFLOW_AGENT_SESSION_STATE_MIGRATION_VERSION: i64 = 20260423100000;
 const PROJECT_CENTRIC_BACKEND_SCHEMA_MIGRATION_VERSION: i64 = 20260531120000;
 const CACHE_TOKEN_PRICING_MIGRATION_VERSION: i64 = 20260602120000;
 const MEMBER_EXECUTION_CONFIG_MIGRATION_VERSION: i64 = 20260603120000;
+const APPROVAL_RULES_MIGRATION_VERSION: i64 = 20261213120000;
+/// The columns of approval_rules as the first version of its migration made
+/// it, before `request_kind` and `cwd`.
+const APPROVAL_RULES_FIRST_COLUMNS: &[&str] = &[
+    "id",
+    "scope",
+    "session_id",
+    "workspace_root",
+    "agent_id",
+    "runner",
+    "tool_name",
+    "match_key",
+    "script_path",
+    "script_sha256",
+    "use_count",
+    "last_used_at",
+    "created_at",
+];
 
 async fn apply_workflow_execution_status_migration_shim(
     pool: &Pool<Sqlite>,
@@ -1292,6 +1310,83 @@ async fn apply_member_execution_config_migration_shim(
     Ok(())
 }
 
+/// The first approval_rules migration had no `request_kind` or `cwd`; a later
+/// change added them by editing that same file. A database that ran the first
+/// version keeps the old table and an old checksum, which sqlx would refuse.
+/// Old rules can't be told apart by request kind or working directory, so
+/// they are dropped and the table is rebuilt from the current migration.
+async fn apply_approval_rules_migration_shim(
+    pool: &Pool<Sqlite>,
+    migrator: &sqlx::migrate::Migrator,
+) -> Result<(), Error> {
+    let Some(migration) = migrator
+        .iter()
+        .find(|migration| migration.version == APPROVAL_RULES_MIGRATION_VERSION)
+    else {
+        return Ok(());
+    };
+
+    if !table_exists(pool, "_sqlx_migrations").await?
+        || !table_exists(pool, "approval_rules").await?
+    {
+        return Ok(());
+    }
+    let mut columns: Vec<String> = sqlx::query("PRAGMA table_info(approval_rules)")
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect();
+    if columns.iter().any(|c| c == "request_kind") && columns.iter().any(|c| c == "cwd") {
+        return Ok(());
+    }
+    // Only the exact table the first version made is rebuilt; anything else
+    // is not ours to guess about, and its rules are not dropped.
+    columns.sort();
+    let mut first = APPROVAL_RULES_FIRST_COLUMNS.to_vec();
+    first.sort_unstable();
+    if columns != first {
+        return Err(Error::Protocol(format!(
+            "approval_rules has an unknown schema ({}); not rebuilding it",
+            columns.join(", ")
+        )));
+    }
+
+    tracing::warn!(
+        "Rebuilding approval_rules from migration {}; remembered approvals from the earlier schema are dropped",
+        APPROVAL_RULES_MIGRATION_VERSION
+    );
+
+    // One batch on one connection, so the rebuild and the ledger row land
+    // together or not at all. (A `Transaction` borrowed across these awaits
+    // makes the startup future fail sqlx's `Send` bounds.)
+    let checksum: String = migration
+        .checksum
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    let batch = format!(
+        "BEGIN IMMEDIATE;\n\
+         DROP TABLE approval_rules;\n\
+         {sql}\n;\n\
+         INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)\n\
+         VALUES ({version}, '{description}', 1, X'{checksum}', 0)\n\
+         ON CONFLICT(version) DO UPDATE SET\n\
+             description = excluded.description,\n\
+             success = excluded.success,\n\
+             checksum = excluded.checksum,\n\
+             execution_time = excluded.execution_time;\n\
+         COMMIT;",
+        sql = migration.sql,
+        version = migration.version,
+        description = migration.description.replace('\'', "''"),
+    );
+    // A failure here stops startup; nothing runs on this database after it.
+    sqlx::raw_sql(&batch).execute(pool).await?;
+
+    Ok(())
+}
+
 async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), Error> {
     use std::collections::HashSet;
 
@@ -1301,6 +1396,7 @@ async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), Error> {
     apply_project_centric_backend_schema_migration_shim(pool, &migrator).await?;
     apply_cache_token_pricing_migration_shim(pool, &migrator).await?;
     apply_member_execution_config_migration_shim(pool, &migrator).await?;
+    apply_approval_rules_migration_shim(pool, &migrator).await?;
     let mut processed_versions: HashSet<i64> = HashSet::new();
 
     loop {
@@ -1428,7 +1524,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        CACHE_TOKEN_PRICING_MIGRATION_VERSION, MEMBER_EXECUTION_CONFIG_MIGRATION_VERSION,
+        APPROVAL_RULES_MIGRATION_VERSION, CACHE_TOKEN_PRICING_MIGRATION_VERSION,
+        MEMBER_EXECUTION_CONFIG_MIGRATION_VERSION,
         PROJECT_CENTRIC_BACKEND_SCHEMA_MIGRATION_VERSION, run_migrations,
     };
     use crate::models::{
@@ -1740,6 +1837,218 @@ mod tests {
         .await
         .expect("read cache token pricing migration ledger row");
         assert_eq!(ledger_count, 1);
+    }
+
+    /// The approval_rules table as the first version of its migration made it,
+    /// before `request_kind` and `cwd` were added.
+    const APPROVAL_RULES_FIRST_SCHEMA: &str = r#"
+        CREATE TABLE approval_rules (
+            id              BLOB PRIMARY KEY,
+            scope           TEXT NOT NULL CHECK (scope IN ('session', 'project')),
+            session_id      BLOB,
+            workspace_root  TEXT,
+            agent_id        BLOB NOT NULL,
+            runner          TEXT NOT NULL,
+            tool_name       TEXT NOT NULL,
+            match_key       TEXT NOT NULL,
+            script_path     TEXT,
+            script_sha256   TEXT,
+            use_count       INTEGER NOT NULL DEFAULT 0,
+            last_used_at    TEXT,
+            created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY (agent_id) REFERENCES chat_agents(id) ON DELETE CASCADE,
+            CHECK (
+                (scope = 'session' AND session_id IS NOT NULL)
+                OR (scope = 'project' AND workspace_root IS NOT NULL)
+            )
+        );
+        CREATE INDEX idx_approval_rules_lookup
+            ON approval_rules(agent_id, tool_name, match_key);
+    "#;
+
+    async fn approval_rule_agent(pool: &SqlitePool) -> Uuid {
+        ChatAgent::create(
+            pool,
+            &CreateChatAgent {
+                name: "approver".to_string(),
+                runner_type: "codex".to_string(),
+                system_prompt: Some(String::new()),
+                tools_enabled: Some(serde_json::json!({})),
+                model_name: None,
+                owner_project_id: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("create chat agent")
+        .id
+    }
+
+    async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> bool {
+        sqlx::query(&format!("PRAGMA table_info({table})"))
+            .fetch_all(pool)
+            .await
+            .expect("read table columns")
+            .iter()
+            .any(|row| row.get::<String, _>("name") == column)
+    }
+
+    async fn approval_rule_count(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM approval_rules")
+            .fetch_one(pool)
+            .await
+            .expect("count approval rules")
+    }
+
+    async fn approval_rules_checksum(pool: &SqlitePool) -> Vec<u8> {
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = ?1")
+            .bind(APPROVAL_RULES_MIGRATION_VERSION)
+            .fetch_one(pool)
+            .await
+            .expect("read approval rules checksum")
+    }
+
+    fn current_approval_rules_checksum() -> Vec<u8> {
+        sqlx::migrate!("./migrations")
+            .iter()
+            .find(|m| m.version == APPROVAL_RULES_MIGRATION_VERSION)
+            .expect("approval rules migration")
+            .checksum
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn approval_rules_fresh_database_has_kind_and_cwd() {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("create sqlite memory pool");
+        run_migrations(&pool).await.expect("run migrations");
+
+        assert!(has_column(&pool, "approval_rules", "request_kind").await);
+        assert!(has_column(&pool, "approval_rules", "cwd").await);
+        assert_eq!(
+            approval_rules_checksum(&pool).await,
+            current_approval_rules_checksum()
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_rules_first_schema_is_rebuilt_and_old_rules_dropped() {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("create sqlite memory pool");
+        run_migrations(&pool).await.expect("run migrations");
+
+        // Put the database back to where the first migration left it.
+        sqlx::raw_sql("DROP TABLE approval_rules")
+            .execute(&pool)
+            .await
+            .expect("drop approval rules");
+        sqlx::raw_sql(APPROVAL_RULES_FIRST_SCHEMA)
+            .execute(&pool)
+            .await
+            .expect("create first approval rules schema");
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2")
+            .bind(vec![0u8; 48])
+            .bind(APPROVAL_RULES_MIGRATION_VERSION)
+            .execute(&pool)
+            .await
+            .expect("store first checksum");
+        let agent_id = approval_rule_agent(&pool).await;
+        sqlx::query(
+            "INSERT INTO approval_rules (id, scope, workspace_root, agent_id, runner, tool_name, match_key)
+             VALUES (?1, 'project', '/ws', ?2, 'codex', 'shell', 'ls')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("insert first-schema rule");
+
+        run_migrations(&pool)
+            .await
+            .expect("migrations accept the first approval rules schema");
+
+        assert!(has_column(&pool, "approval_rules", "request_kind").await);
+        assert!(has_column(&pool, "approval_rules", "cwd").await);
+        assert_eq!(approval_rule_count(&pool).await, 0);
+        assert_eq!(
+            approval_rules_checksum(&pool).await,
+            current_approval_rules_checksum()
+        );
+        let index_count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_approval_rules_lookup'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read approval rules index");
+        assert_eq!(index_count, 1);
+    }
+
+    #[tokio::test]
+    async fn approval_rules_unknown_schema_is_left_alone_and_reported() {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("create sqlite memory pool");
+        run_migrations(&pool).await.expect("run migrations");
+
+        // The first schema plus request_kind but no cwd: not a version we made.
+        sqlx::raw_sql("DROP TABLE approval_rules")
+            .execute(&pool)
+            .await
+            .expect("drop approval rules");
+        sqlx::raw_sql(APPROVAL_RULES_FIRST_SCHEMA)
+            .execute(&pool)
+            .await
+            .expect("create first approval rules schema");
+        sqlx::raw_sql("ALTER TABLE approval_rules ADD COLUMN request_kind TEXT")
+            .execute(&pool)
+            .await
+            .expect("add request_kind");
+        let agent_id = approval_rule_agent(&pool).await;
+        sqlx::query(
+            "INSERT INTO approval_rules (id, scope, workspace_root, agent_id, runner, tool_name, match_key)
+             VALUES (?1, 'project', '/ws', ?2, 'codex', 'shell', 'ls')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("insert rule");
+
+        let err = run_migrations(&pool)
+            .await
+            .expect_err("an unknown approval_rules schema stops startup");
+        assert!(err.to_string().contains("unknown schema"), "{err}");
+        assert_eq!(approval_rule_count(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn approval_rules_current_schema_keeps_rules_on_rerun() {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("create sqlite memory pool");
+        run_migrations(&pool).await.expect("run migrations");
+
+        let agent_id = approval_rule_agent(&pool).await;
+        sqlx::query(
+            "INSERT INTO approval_rules (id, scope, workspace_root, agent_id, runner, request_kind, tool_name, match_key, cwd)
+             VALUES (?1, 'project', '/ws', ?2, 'codex', 'command', 'shell', 'ls', '/ws')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("insert current-schema rule");
+
+        run_migrations(&pool).await.expect("rerun migrations");
+
+        assert_eq!(approval_rule_count(&pool).await, 1);
+        assert_eq!(
+            approval_rules_checksum(&pool).await,
+            current_approval_rules_checksum()
+        );
     }
 
     #[tokio::test]

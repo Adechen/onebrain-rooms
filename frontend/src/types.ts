@@ -104,6 +104,8 @@ export interface Message {
   requestedModel?: string;
   clientMessageId?: string;
   mentions?: string[];
+  /** Members a message was actually delivered to, including automatic routing. */
+  routedTo?: string[];
   quotedMessage?: QuotedMessageReference;
   referenceMessageId?: string;
   attachments?: ChatAttachment[];
@@ -116,6 +118,22 @@ export interface Message {
   runId?: string;
   sessionAgentId?: string;
   sourceMessageId?: string;
+  /** "Invalid reply, retrying" notice the runner posts before a protocol retry. */
+  protocolRetryNotice?: boolean;
+  /** What an agent returned when its reply could not be processed. */
+  protocolRawOutput?: string;
+  /** Why this agent run ended without finishing (timeout, quota, stopped, ...). */
+  interruption?: import('@/lib/runInterruption').InterruptionReason;
+  /** On a local user message the backend refused: why it was not sent. */
+  sendFailed?: string;
+  /** On a user message: the held agent reply it passed on by hand. */
+  handoffReleaseOf?: string;
+  /** Set when the backend posted an agent-to-agent handoff without waking the target. */
+  handoffHeld?: {
+    reason: string;
+    target?: string;
+    userMessages?: number;
+  };
   i18nKey?: string;
   i18nParams?: Record<string, string | number>;
   workflowCard?: WorkflowCardMessageReference;
@@ -1129,7 +1147,7 @@ export type AvailabilityInfo =
   | { type: 'INSTALLATION_FOUND' }
   | { type: 'NOT_FOUND' };
 
-export type AgentRunMode = 'auto' | 'local' | 'disabled';
+export type AgentRunMode = 'auto' | 'local' | 'pinned' | 'disabled';
 
 export type AgentRuntimeModelSource = 'runner' | 'profile_fallback' | 'none';
 

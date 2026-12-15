@@ -1,11 +1,15 @@
 import { resolveUserMessageMentions } from "@/lib/userMessageRouting";
+import { failedSendOutcome } from "@/lib/failedSend";
+import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
+import { createSameTickRequests } from '@/lib/sameTickRequests';
 import { useDispatchAcknowledgements } from './workspace/useWorkspaceChatRuntime';
 import React, {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -46,8 +50,30 @@ import {
   mapSessionAgentsToMembers,
   mapSessions,
 } from '@/lib/mappers';
-import { resolveMessageReferences } from '@/lib/messageReferences';
-import { beginLoad, fail, initialAsync, succeed } from '@/lib/asyncResource';
+import { isTransientRequestError } from '@/lib/batchedRequests';
+import {
+  missingReferenceIds,
+  rememberReferencedMessages,
+  resolveMessageReferences,
+} from '@/lib/messageReferences';
+import {
+  MAX_EMPTY_PAGES_IN_A_ROW,
+  createPagingGenerations,
+  earlierPageStillApplies,
+  MESSAGE_PAGE_SIZE,
+  mergeLatestPage,
+  mergeSincePage,
+  prependEarlierPage,
+  readBackMovedOn,
+} from '@/lib/messagePages';
+import {
+  beginLoad,
+  fail,
+  failKeepingData,
+  initialAsync,
+  succeed,
+} from '@/lib/asyncResource';
+import { createLatestRequest } from '@/lib/latestRequest';
 import {
   hasRunningWorkflowActivity,
   isWorkflowSidebarRunning,
@@ -58,7 +84,10 @@ import {
 } from '@/lib/executorApprovalEvents';
 import { useWorkspaceState } from './workspace/useWorkspaceState';
 import { useWorkspaceChatRuntime } from './workspace/useWorkspaceChatRuntime';
-import type { WorkspaceContextProps } from './workspace/workspaceContextContract';
+import type {
+  LoadMessageResult,
+  WorkspaceContextProps,
+} from './workspace/workspaceContextContract';
 import type { ChatStreamEvent } from './workspace/workspaceChatStreamTypes';
 export type { WorkspaceContextProps } from './workspace/workspaceContextContract';
 import {
@@ -125,6 +154,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   const workspaceState = useWorkspaceState();
   const {
     themePreference,
+    paperScheme,
     setThemePreferenceState,
     systemTheme,
     setSystemTheme,
@@ -853,6 +883,62 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [refreshSessionLists],
   );
 
+  // refreshMessages and refreshMembers start together when a chat opens and
+  // ask for the same three lists; requests of the same tick share one fetch.
+  const shareSameTickRef = useRef(createSameTickRequests());
+  const listAgentsShared = useCallback(
+    (projectId: string | null | undefined) =>
+      shareSameTickRef.current(`agents:${projectId ?? ''}`, () =>
+        chatAgentsApi.list(projectId ? { projectId } : undefined),
+      ),
+    [],
+  );
+  const listSessionAgentsShared = useCallback(
+    (sessionId: string) =>
+      shareSameTickRef.current(`session-agents:${sessionId}`, () =>
+        sessionAgentsApi.list(sessionId),
+      ),
+    [],
+  );
+  const listProjectMembersShared = useCallback(
+    (projectId: string) =>
+      shareSameTickRef.current(`project-members:${projectId}`, () =>
+        projectApi.listMembers(projectId),
+      ),
+    [],
+  );
+
+  // Per chat: whether older messages exist and where reading back continues
+  // (a long chat loads its latest page first and reads back on demand), and
+  // a generation that clearing the history bumps, so answers to requests
+  // made before it are dropped.
+  const messagesPagingRef = useRef<
+    Record<string, { hasMore: boolean; before: string | null }>
+  >({});
+  const pagingGenerationsRef = useRef(createPagingGenerations());
+  const [messagesHasMoreBySession, setMessagesHasMoreBySession] = useState<
+    Record<string, boolean>
+  >({});
+  const setSessionPaging = useCallback(
+    (sid: string, paging: { hasMore: boolean; before: string | null }) => {
+      messagesPagingRef.current = { ...messagesPagingRef.current, [sid]: paging };
+      setMessagesHasMoreBySession((prev) =>
+        prev[sid] === paging.hasMore ? prev : { ...prev, [sid]: paging.hasMore },
+      );
+    },
+    [],
+  );
+  // Leaving a chat makes answers to its pending page requests stale, so
+  // coming back (A, B, then A) never applies one from the earlier visit.
+  useEffect(() => {
+    const sid = activeSessionId;
+    return () => {
+      if (sid) pagingGenerationsRef.current.invalidate(sid);
+    };
+  }, [activeSessionId]);
+  const loadedPaging = (sid: string) =>
+    messagesPagingRef.current[sid] ?? { hasMore: false, before: null };
+
   const refreshMessages = useCallback(async (): Promise<void> => {
     const sid = activeSessionIdRef.current;
     const requestId = messagesRequestIdRef.current + 1;
@@ -869,23 +955,23 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     setMessagesAsync(beginLoad);
+    // A history cleared meanwhile makes this answer stale.
+    const generation = pagingGenerationsRef.current.current(sid);
     try {
       const projectId = selectedProjectIdRef.current;
       const requestedAt = Date.now();
       const [
-        backendMsgs,
+        backendPage,
         backendAgents,
         sessionAgents,
         projectMembers,
         runtimeSnapshot,
       ] =
         await Promise.all([
-          chatMessagesApi.list(sid),
-          chatAgentsApi
-            .list(projectId ? { projectId } : undefined)
-            .catch(() => []),
-          sessionAgentsApi.list(sid).catch(() => []),
-          projectId ? projectApi.listMembers(projectId).catch(() => []) : [],
+          chatMessagesApi.page(sid, { limit: MESSAGE_PAGE_SIZE }),
+          listAgentsShared(projectId).catch(() => []),
+          listSessionAgentsShared(sid).catch(() => []),
+          projectId ? listProjectMembersShared(projectId).catch(() => []) : [],
           chatRuntimeApi.getSnapshot(sid).catch(() => null),
         ]);
       // A failed runtime fetch must preserve the current run projection
@@ -924,10 +1010,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       agentNamesByIdRef.current = agentNamesById;
       agentModelsByIdRef.current = agentModelsById;
-      const mapped = mapMessages(backendMsgs, {
+      const mapped = mapMessages(backendPage.messages, {
         agentNamesById,
         agentModelsById,
       });
+      if (pagingGenerationsRef.current.current(sid) !== generation) return;
       setAllMessages((prev) => {
         const current = filterMessagesForSession(sid, prev[sid] ?? []);
         // Persisted messages are the truth. Keep only optimistic user
@@ -945,7 +1032,23 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           const clientId = userMessageClientId(message);
           return clientId !== undefined && !persistedClientIds.has(clientId);
         });
-        const next = resolveMessageReferences([...mapped, ...carried]);
+        // The latest page; earlier messages read back before are kept.
+        const merged = mergeLatestPage(
+          {
+            messages: current.filter(
+              (message) =>
+                !message.isAgentRunning && !isOptimisticUserMessage(message),
+            ),
+            ...loadedPaging(sid),
+          },
+          {
+            messages: mapped,
+            hasMore: backendPage.has_more,
+            before: backendPage.next_before,
+          },
+        );
+        setSessionPaging(sid, { hasMore: merged.hasMore, before: merged.before });
+        const next = resolveMessageReferences([...merged.messages, ...carried]);
         if (shouldUpdateActiveMessages()) {
           setMessagesAsync(
             succeed(
@@ -968,7 +1071,169 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         setMessagesAsync((prev) => fail(prev, err, mock));
       }
     }
-  }, [applyChatRuntimeSnapshot, dispatchChatDeliverySync]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    applyChatRuntimeSnapshot,
+    dispatchChatDeliverySync,
+    listAgentsShared,
+    listProjectMembersShared,
+    listSessionAgentsShared,
+    setSessionPaging,
+  ]);
+
+  const mapPagedMessages = useCallback(
+    (backend: Parameters<typeof mapMessages>[0]) =>
+      mapMessages(backend, {
+        agentNamesById: agentNamesByIdRef.current,
+        agentModelsById: agentModelsByIdRef.current,
+      }),
+    [],
+  );
+
+  // Reading back: the page before where reading back stopped. Pages holding
+  // only hidden messages are passed over (a few in a row); it stops when the
+  // backend no longer moves on. Resolves to whether new messages were added.
+  const loadingEarlierRef = useRef(new Set<string>());
+  const loadEarlierMessages = useCallback(async (): Promise<boolean> => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || loadingEarlierRef.current.has(sid)) return false;
+    loadingEarlierRef.current.add(sid);
+    const generation = pagingGenerationsRef.current.current(sid);
+    try {
+      for (let pages = 0; pages < MAX_EMPTY_PAGES_IN_A_ROW; pages += 1) {
+        const paging = loadedPaging(sid);
+        if (!paging.hasMore || !paging.before) return false;
+        const page = await chatMessagesApi.page(sid, {
+          limit: MESSAGE_PAGE_SIZE,
+          before: paging.before,
+        });
+        // Cleared meanwhile, or the reader went to another chat.
+        if (
+          !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+        ) {
+          return false;
+        }
+        // A jump or refresh moved where reading back continues meanwhile:
+        // this answer is out of date.
+        if (!earlierPageStillApplies(paging.before, loadedPaging(sid))) return false;
+        const pageLoaded = {
+          messages: mapPagedMessages(page.messages),
+          hasMore: page.has_more,
+          before: page.next_before,
+        };
+        if (!readBackMovedOn(paging.before, pageLoaded)) {
+          setSessionPaging(sid, { hasMore: false, before: paging.before });
+          return false;
+        }
+        setSessionPaging(sid, { hasMore: pageLoaded.hasMore, before: pageLoaded.before });
+        const loadedIds = new Set(
+          (allMessagesRef.current[sid] ?? []).map((message) => message.id),
+        );
+        // Only messages not loaded yet count (and are revealed).
+        if (pageLoaded.messages.some((message) => !loadedIds.has(message.id))) {
+          setAllMessages((prev) => {
+            const current = filterMessagesForSession(sid, prev[sid] ?? []);
+            const merged = prependEarlierPage(
+              { messages: current, ...paging },
+              pageLoaded,
+            );
+            return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
+          });
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      loadingEarlierRef.current.delete(sid);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapPagedMessages, setAllMessages, setSessionPaging]);
+
+  // Jumping to a message that is not loaded: read it and everything after
+  // it. Resolves to the message once loaded, or why not.
+  const loadMessagesSince = useCallback(
+    async (messageId: string): Promise<LoadMessageResult> => {
+      const sid = activeSessionIdRef.current;
+      if (!sid) return { status: 'cancelled' };
+      const loaded = (allMessagesRef.current[sid] ?? []).find(
+        (message) => message.id === messageId,
+      );
+      if (loaded) return { status: 'loaded', message: loaded };
+      const generation = pagingGenerationsRef.current.current(sid);
+      let page: Awaited<ReturnType<typeof chatMessagesApi.page>>;
+      try {
+        page = await chatMessagesApi.page(sid, { since: messageId });
+      } catch (error) {
+        // A clear or a chat switch during the request makes its failure moot.
+        if (
+          !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+        ) {
+          return { status: 'cancelled' };
+        }
+        // The backend answers 400 for a message that is not in this chat.
+        return (error as { status?: number } | null)?.status === 400
+          ? { status: 'not-found' }
+          : { status: 'failed' };
+      }
+      if (
+        !pagingGenerationsRef.current.isCurrent(sid, generation, activeSessionIdRef.current)
+      ) {
+        return { status: 'cancelled' };
+      }
+      const mapped = mapPagedMessages(page.messages);
+      const pageLoaded = {
+        messages: mapped,
+        hasMore: page.has_more,
+        before: page.next_before,
+      };
+      setAllMessages((prev) => {
+        const current = filterMessagesForSession(sid, prev[sid] ?? []);
+        const merged = mergeSincePage(
+          { messages: current, ...loadedPaging(sid) },
+          pageLoaded,
+        );
+        setSessionPaging(sid, { hasMore: merged.hasMore, before: merged.before });
+        return { ...prev, [sid]: resolveMessageReferences(merged.messages) };
+      });
+      const message = mapped.find((candidate) => candidate.id === messageId);
+      // Read but hidden from the list (a system notice): nothing to show.
+      return message ? { status: 'loaded', message } : { status: 'not-found' };
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allMessagesRef, mapPagedMessages, setAllMessages, setSessionPaging],
+  );
+
+  const clearSessionHistory = useCallback(
+    async (sessionId: string): Promise<void> => {
+      // Answers to page requests made before the clear must not bring the
+      // cleared messages back.
+      // If the clear fails, where reading back continues stays as it was.
+      try {
+        pagingGenerationsRef.current.invalidate(sessionId);
+        await chatSessionsApi.clearHistory(sessionId);
+        pagingGenerationsRef.current.invalidate(sessionId);
+        setSessionPaging(sessionId, { hasMore: false, before: null });
+        // Nothing is left to hide, so a stale clear point would only confuse.
+        setChatClearedAt(sessionId, null);
+        if (activeSessionIdRef.current === sessionId) {
+          await refreshMessages();
+        } else {
+          setAllMessages((prev) => ({ ...prev, [sessionId]: [] }));
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? `Clear failed: ${err.message}`
+            : 'Clear failed.',
+          'error',
+        );
+        throw err;
+      }
+    },
+    [refreshMessages, setAllMessages, setSessionPaging],
+  );
 
   // Mark a session agent as stop-requested without removing its visible
   // delivery card. The card should switch directly to the backend's
@@ -1057,6 +1322,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [mergeMemberQueueSnapshot],
   );
 
+  const membersRequestRef = useRef(
+    createLatestRequest(() => activeSessionIdRef.current),
+  );
+  /** The chat whose members `membersAsync` holds. */
+  const membersSidRef = useRef<string | null>(null);
+  const membersAsyncRef = useRef(membersAsync);
+  membersAsyncRef.current = membersAsync;
+
   const continueMemberQueue = useCallback(
     async (sessionId: string, sessionAgentId: string): Promise<void> => {
       const response = await chatQueuesApi.continueMember(
@@ -1070,23 +1343,36 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const refreshMembers = useCallback(async (): Promise<void> => {
     const sid = activeSessionIdRef.current;
+    // Only the newest request for the chat still open may apply its result:
+    // switching chats (or refreshing again) makes older answers stale.
+    const current = membersRequestRef.current.begin(sid);
+    const stale = () => !current();
     if (!sid) {
+      membersSidRef.current = null;
       setMembersAsync(succeed([]));
       setMainAgentName(null);
       return;
     }
 
-    setMembersAsync(beginLoad);
+    if (membersSidRef.current !== sid) {
+      // Another chat's members must not show while this chat's load.
+      membersSidRef.current = sid;
+      setMembersAsync(beginLoad(initialAsync<Member[]>([])));
+    } else {
+      setMembersAsync(beginLoad);
+    }
     try {
       const projectId = selectedProjectIdRef.current;
       const ignoredSessionAgentIds = new Set(
         optimisticallyStoppedSessionAgentIdsRef.current,
       );
       const [agents, sessionAgents, projectMembers] = await Promise.all([
-        chatAgentsApi.list(projectId ? { projectId } : undefined),
-        sessionAgentsApi.list(sid).catch(() => []),
-        projectId ? projectApi.listMembers(projectId).catch(() => []) : [],
+        listAgentsShared(projectId),
+        // A failure here is an error, not a chat without members.
+        listSessionAgentsShared(sid),
+        projectId ? listProjectMembersShared(projectId).catch(() => []) : [],
       ]);
+      if (stale()) return;
       setSessionRunningIndicator(
         sid,
         hasRunningSessionAgent(sessionAgents, ignoredSessionAgentIds),
@@ -1139,13 +1425,27 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       );
       setMembersAsync(succeed(mapped));
     } catch (err) {
+      if (stale()) return;
+      // A failed refresh keeps this chat's members already shown (still as
+      // the server's, with the error); only a chat with none loaded yet
+      // falls back to the local placeholder.
+      if (membersAsyncRef.current.source === 'api') {
+        setMembersAsync((prev) => failKeepingData(prev, err));
+        return;
+      }
       workflowRouteAgentIdRef.current = null;
       setMainAgentName(mockBootstrapRef.current?.members[0]?.name ?? null);
       setMembersAsync((prev) =>
         fail(prev, err, mockBootstrapRef.current?.members ?? []),
       );
     }
-  }, [setSessionRunningIndicator, syncSessionLeadAgent]);
+  }, [
+    listAgentsShared,
+    listProjectMembersShared,
+    listSessionAgentsShared,
+    setSessionRunningIndicator,
+    syncSessionLeadAgent,
+  ]);
 
   const refreshProviders = useCallback(async (): Promise<void> => {
     setProvidersAsync(beginLoad);
@@ -1511,6 +1811,51 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         activeSessionId,
       )
     : [];
+  // Quotes of messages that are not loaded (earlier than the loaded pages):
+  // read those messages once so the quotes still show.
+  const referenceFetchesRef = useRef(new Set<string>());
+  const activeSessionStoredMessages = activeSessionId
+    ? allMessages[activeSessionId]
+    : undefined;
+  useEffect(() => {
+    if (!activeSessionId || !activeSessionStoredMessages) return;
+    const missing = missingReferenceIds(activeSessionStoredMessages)
+      .filter((id) => !referenceFetchesRef.current.has(id))
+      .slice(0, 20);
+    if (missing.length === 0) return;
+    for (const id of missing) referenceFetchesRef.current.add(id);
+    const sid = activeSessionId;
+    void Promise.allSettled(missing.map((id) => chatMessagesApi.get(id))).then(
+      (results) => {
+        results.forEach((result, index) => {
+          // A failure that may pass (offline) is tried again later; a
+          // message that is gone is not asked for again.
+          if (result.status === 'rejected' && isTransientRequestError(result.reason)) {
+            referenceFetchesRef.current.delete(missing[index]);
+          }
+        });
+        // Names and models are the open chat's: map only for it.
+        if (activeSessionIdRef.current !== sid) {
+          for (const id of missing) referenceFetchesRef.current.delete(id);
+          return;
+        }
+        const found = results.flatMap((result) =>
+          result.status === 'fulfilled' ? [result.value] : [],
+        );
+        if (found.length === 0) return;
+        rememberReferencedMessages(mapPagedMessages(found));
+        setAllMessages((prev) =>
+          prev[sid]
+            ? { ...prev, [sid]: resolveMessageReferences(prev[sid]) }
+            : prev,
+        );
+      },
+    );
+  }, [activeSessionId, activeSessionStoredMessages, mapPagedMessages, setAllMessages]);
+  const messagesHasMore = activeSessionId
+    ? (messagesHasMoreBySession[activeSessionId] ?? false)
+    : false;
+
   const queuedUserMessagesById = activeSessionId
     ? queuedUserMessagesByIdFromSnapshot(
         activeSessionMessageSnapshot,
@@ -1622,15 +1967,22 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const { dispatchAcknowledgements, requestDispatchAcknowledgement } = useDispatchAcknowledgements();
 
+  // Text and options of sends the backend refused, for "Send again".
+  const failedSendsRef = useRef(
+    new Map<string, { text: string; options: SendMessageOptions }>(),
+  );
+
   const sendMessageToSession = (
     sessionId: string,
     text: string,
     options: SendMessageOptions = {},
   ) => {
-    if (!text.trim()) return;
+    if (!text.trim() || !sessionId) {
+      options.onSettled?.(false);
+      return;
+    }
 
     const sid = sessionId;
-    if (!sid) return;
     const effectiveChatInputMode =
       options.chatInputMode ??
       chatInputModeBySessionId[sid] ??
@@ -1652,7 +2004,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       !hasRouteMentionOverride
         ? []
         : routeMentions;
-    const userMsgId = createClientMessageId();
+    const userMsgId = options.clientMessageId ?? createClientMessageId();
     const userMsg: Message = {
       id: userMsgId,
       sessionId: sid,
@@ -1680,6 +2032,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     // Mock-only session (e.g., backend offline): use the local cascade.
     if (!shouldPersistToBackend) {
       dispatchMockReply(text, sid);
+      options.onSettled?.(true);
       return;
     }
 
@@ -1700,6 +2053,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       meta.mentions = routeMentions;
     }
     meta.client_message_id = userMsgId;
+    if (options.independent) {
+      meta.independent = true;
+    }
+    if (options.handoffReleaseOf) {
+      meta.handoff_release_of = options.handoffReleaseOf;
+    }
     if (options.quotedMessage) {
       meta.reference = { message_id: options.quotedMessage.id };
     }
@@ -1726,6 +2085,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         const incomingMessage = mapBackendChatMessage(response.message);
         upsertStreamedMessage(sid, incomingMessage);
         applyChatRuntimeSnapshot(response.runtime);
+        options.onSettled?.(true);
       })
       .catch((err) => {
         if (err instanceof NeedsAckError) {
@@ -1733,29 +2093,70 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
             const response = await persistMessage(true);
             upsertStreamedMessage(sid, mapBackendChatMessage(response.message));
             applyChatRuntimeSnapshot(response.runtime);
+            options.onSettled?.(true);
           });
           return;
         }
+        const reason = err instanceof Error && err.message ? err.message : t('chat.sendFailed');
+        const current = filterMessagesForSession(sid, allMessagesRef.current[sid] ?? []);
+        const outcome = failedSendOutcome(current, userMsgId, options);
+        if (outcome === 'arrived') {
+          // Saved after all (the answer was lost, the stream brought it).
+          options.onSettled?.(true);
+          return;
+        }
+        options.onSettled?.(false);
+        showToast(`${t('chat.sendFailed')}: ${reason}`, 'warning');
+        if (outcome === 'drop') {
+          // The caller's own button is the one way to send it again.
+          removeLocalMessage(sid, userMsgId);
+          return;
+        }
+        // The message stays marked unsent, to be sent again under the same
+        // id or dropped. It is never answered locally, which would look
+        // like a real reply.
+        failedSendsRef.current.set(userMsgId, { text, options });
         setAllMessages((prev) => {
           const current = filterMessagesForSession(sid, prev[sid] ?? []);
+          const failed = { ...userMsg, sendFailed: reason };
           const hasUserMessage = current.some(
             (message) => userMessageClientId(message) === userMsgId,
           );
           return {
             ...prev,
-            [sid]: hasUserMessage ? current : [...current, userMsg],
+            [sid]: hasUserMessage
+              ? current.map((message) =>
+                  userMessageClientId(message) === userMsgId ? failed : message,
+                )
+              : [...current, failed],
           };
         });
-        // Roll forward with mock cascade so the UI is never stuck silent.
-        showToast(
-          err instanceof Error
-            ? `Send failed: ${err.message} (using mock reply)`
-            : 'Send failed (using mock reply)',
-          'warning',
-        );
-        dispatchMockReply(text, sid);
       });
   };
+
+  const removeLocalMessage = (sessionId: string, messageId: string) => {
+    failedSendsRef.current.delete(messageId);
+    setAllMessages((prev) => ({
+      ...prev,
+      [sessionId]: filterMessagesForSession(sessionId, prev[sessionId] ?? []).filter(
+        (message) => message.id !== messageId,
+      ),
+    }));
+  };
+
+  const retryFailedMessage = (sessionId: string, messageId: string) => {
+    const failed = failedSendsRef.current.get(messageId);
+    if (!failed) return;
+    removeLocalMessage(sessionId, messageId);
+    // Same id: if the first try was saved, the backend returns that one.
+    sendMessageToSession(sessionId, failed.text, {
+      ...failed.options,
+      clientMessageId: messageId,
+    });
+  };
+
+  const discardFailedMessage = (sessionId: string, messageId: string) =>
+    removeLocalMessage(sessionId, messageId);
 
   const sendMessage = (text: string, options: SendMessageOptions = {}) => {
     sendMessageToSession(activeSessionIdRef.current, text, options);
@@ -1805,6 +2206,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         dispatchAcknowledgements,
         requestDispatchAcknowledgement,
         theme,
+        paperScheme,
         themePreference,
         setTheme,
         locale,
@@ -1858,6 +2260,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
         sendMessage,
         sendMessageToSession,
+        retryFailedMessage,
+        discardFailedMessage,
         addMemberToOrganization,
         addProviderToKeychain,
 
@@ -1875,9 +2279,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         archiveSession,
         pinSession,
         deleteSession,
+        clearSessionHistory,
         restoreSession,
         messagesAsync,
         refreshMessages,
+        messagesHasMore,
+        loadEarlierMessages,
+        loadMessagesSince,
         markSessionAgentStopped,
         refreshMemberQueues,
         deleteQueuedMessage,

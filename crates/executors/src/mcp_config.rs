@@ -69,7 +69,23 @@ impl fmt::Display for MemberMcpConfigValidationError {
 
 impl std::error::Error for MemberMcpConfigValidationError {}
 
+/// The member MCP server name OneBrain treats as CodeGraph.
+pub const CODEGRAPH_SERVER_KEY: &str = "codegraph";
+
 impl MemberMcpConfig {
+    /// This config without a `codegraph` server when `workspace` and its
+    /// parents have no `.codegraph/` index: there it has nothing to answer,
+    /// and would only add a process and its tool definitions to every run.
+    pub fn for_workspace(mut self, workspace: &Path) -> Self {
+        let indexed = workspace
+            .ancestors()
+            .any(|dir| dir.join(".codegraph").is_dir());
+        if !indexed {
+            self.mcp_servers.remove(CODEGRAPH_SERVER_KEY);
+        }
+        self
+    }
+
     pub fn validate(&self, member: &str) -> Result<(), MemberMcpConfigValidationError> {
         for (server_name, definition) in &self.mcp_servers {
             if server_name.trim().is_empty() {
@@ -686,7 +702,8 @@ impl CodingAgent {
             | CodingAgent::Hermes(_)
             | CodingAgent::KiroCli(_)
             | CodingAgent::DeepseekHarness(_)
-            | CodingAgent::Antigravity(_) => Passthrough,
+            | CodingAgent::Antigravity(_)
+            | CodingAgent::Omp(_) => Passthrough,
             #[cfg(feature = "qa-mode")]
             CodingAgent::QaMock(_) | CodingAgent::AcpQa(_) => Passthrough,
         };
@@ -699,6 +716,37 @@ impl CodingAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codegraph_runs_only_in_an_indexed_workspace() {
+        let config = MemberMcpConfig {
+            mcp_servers: BTreeMap::from([
+                (
+                    CODEGRAPH_SERVER_KEY.to_string(),
+                    serde_json::json!({"command": "codegraph"}),
+                ),
+                ("other".to_string(), serde_json::json!({"command": "x"})),
+            ]),
+        };
+        let plain = tempfile::tempdir().unwrap();
+        let kept = config.clone().for_workspace(plain.path());
+        assert!(!kept.mcp_servers.contains_key(CODEGRAPH_SERVER_KEY));
+        assert!(kept.mcp_servers.contains_key("other"));
+
+        let indexed = tempfile::tempdir().unwrap();
+        std::fs::create_dir(indexed.path().join(".codegraph")).unwrap();
+        let nested = indexed.path().join("src/app");
+        std::fs::create_dir_all(&nested).unwrap();
+        for dir in [indexed.path(), nested.as_path()] {
+            assert!(
+                config
+                    .clone()
+                    .for_workspace(dir)
+                    .mcp_servers
+                    .contains_key(CODEGRAPH_SERVER_KEY)
+            );
+        }
+    }
 
     #[test]
     fn member_mcp_config_valid_config_round_trips_in_stable_order() {

@@ -7,6 +7,7 @@ import {
   groupApprovalRequests,
   partitionApprovalOptions,
   shouldShowApprovalSummary,
+  visibleApprovalOptions,
   type ApprovalTranslate,
 } from './executorApprovalPresentation';
 import type { ChatExecutorApprovalRequest } from '../../../../shared/types';
@@ -53,10 +54,35 @@ const partitionedOptions = partitionApprovalOptions([
   { option_id: 'once', kind: 'allow_once', label: 'Once' },
 ]);
 assert.equal(partitionedOptions.allowOnce?.option_id, 'once');
-assert.equal(partitionedOptions.allowAlways?.option_id, 'always');
+assert.deepEqual(
+  partitionedOptions.moreAllow.map((option) => option.option_id),
+  ['always'],
+);
 assert.deepEqual(
   partitionedOptions.otherOptions.map((option) => option.option_id),
   ['deny'],
+);
+
+// OneBrain's remembered choices go in the allow menu; the project-wide one
+// is hidden on a paired phone.
+const rememberOptions = [
+  { option_id: 'once', kind: 'allow_once', label: 'Once' },
+  { option_id: 'onebrain:remember_session', kind: 'remember_session', label: 'Chat' },
+  { option_id: 'onebrain:remember_project', kind: 'remember_project', label: 'Project' },
+  { option_id: 'deny', kind: 'reject_once', label: 'Deny' },
+];
+assert.deepEqual(
+  partitionApprovalOptions(rememberOptions).moreAllow.map((option) => option.kind),
+  ['remember_session', 'remember_project'],
+);
+assert.deepEqual(
+  visibleApprovalOptions(rememberOptions, false).map((option) => option.kind),
+  ['allow_once', 'remember_session', 'reject_once'],
+);
+assert.equal(visibleApprovalOptions(rememberOptions, true).length, 4);
+assert.equal(
+  approvalOptionLabel(rememberOptions[2], translate),
+  'Always allow in this project',
 );
 
 const commandRequest = {
@@ -150,12 +176,16 @@ assert.ok(
 );
 assert.ok(
   approvalTraySource.includes('const trigger = allowMenuRef.current;') &&
-    approvalTraySource.includes('left: Math.max(8, rect.left)') &&
-    approvalTraySource.includes('minWidth: rect.width + 8') &&
+    approvalTraySource.includes(
+      'const right = Math.max(8, window.innerWidth - rect.right);',
+    ) &&
+    approvalTraySource.includes('const menuHeight = menuItemCount * 28 + 20;') &&
+    approvalTraySource.includes('window.innerHeight - rect.bottom < menuHeight + 8') &&
+    approvalTraySource.includes('const minWidth = rect.width + 8;') &&
     approvalTraySource.includes('minWidth: allowMenuPosition.minWidth') &&
-    approvalTraySource.includes('whitespace-nowrap rounded-md') &&
-    approvalTraySource.includes('pl-1 pr-2.5 text-left'),
-  'always-allow menu stays compact and aligns its label with the primary allow action',
+    approvalTraySource.includes('items-center rounded-md bg-transparent px-2.5 text-left') &&
+    approvalTraySource.includes('<span className="min-w-0 truncate">'),
+  'allow menu stays compact, anchors to the button\'s right edge and opens upward near the bottom',
 );
 
 console.log('executor approval presentation tests passed');

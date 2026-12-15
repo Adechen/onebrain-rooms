@@ -396,10 +396,16 @@ pub(crate) fn validate_chat_protocol_context(
                     .unwrap_or_else(|| target.trim().to_string());
                 let comparison_key = normalized.to_ascii_lowercase();
                 if !allowed_targets.contains(&comparison_key) {
+                    let mut available = allowed_targets.iter().cloned().collect::<Vec<_>>();
+                    available.sort();
                     return Err(OutputValidationFailure::one(
                         "invalid_send_target",
                         format!("/{index}/to"),
-                        format!("send target '{normalized}' is not available in this chat"),
+                        format!(
+                            "send target '{normalized}' is not available in this chat; \
+                             available targets: {}",
+                            available.join(", ")
+                        ),
                     ));
                 }
                 if !seen_targets.insert(comparison_key) {
@@ -448,8 +454,21 @@ pub(crate) fn chat_validation_failure_as_protocol_error(
         } else {
             ChatProtocolNoticeCode::InvalidJson
         },
-        target: invalid_target.map(|error| error.message.clone()),
-        detail: Some(failure.to_string()),
+        // The target is the name the agent used; the detail says why it is
+        // not available and lists the names that are.
+        target: invalid_target.map(|error| {
+            error
+                .message
+                .split('\'')
+                .nth(1)
+                .unwrap_or(error.message.as_str())
+                .to_string()
+        }),
+        detail: Some(
+            invalid_target
+                .map(|error| error.message.clone())
+                .unwrap_or_else(|| failure.to_string()),
+        ),
     }
 }
 

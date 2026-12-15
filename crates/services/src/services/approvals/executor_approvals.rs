@@ -30,6 +30,7 @@ use utils::{
 };
 use uuid::Uuid;
 
+use super::{memory, policy};
 use crate::services::inbox::InboxService;
 
 const APPROVAL_TIMEOUT: Duration = SESSION_INACTIVITY_TIMEOUT;
@@ -41,6 +42,7 @@ static EVENTS: LazyLock<DashMap<Uuid, broadcast::Sender<ExecutorApprovalEvent>>>
 
 #[derive(Debug, Clone)]
 pub struct ExecutorApprovalScope {
+    pub project_id: Option<Uuid>,
     pub session_id: Uuid,
     pub session_agent_id: Uuid,
     pub run_id: Uuid,
@@ -78,6 +80,14 @@ pub enum ExecutorApprovalEvent {
         session_agent_id: Uuid,
         request: ChatExecutorApprovalRequest,
     },
+}
+
+/// How a call can be remembered, worked out before asking.
+struct Remembered {
+    candidate: memory::Candidate,
+    agent_id: Uuid,
+    /// The agent's one-time allow, sent back for a remembered choice too.
+    allow_option_id: String,
 }
 
 #[derive(Clone)]
@@ -259,22 +269,194 @@ impl ExecutorApprovalBridge {
         Ok(count)
     }
 
+    async fn evaluate_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+        let rules = policy::load_rules_for_scope(
+            &self.db.pool,
+            self.scope.project_id,
+            self.scope.workspace_root.as_deref(),
+        )
+        .await;
+        if rules.is_empty() {
+            return None;
+        }
+        let normalized = normalize_display_input(request.tool_input.clone());
+        let matched = policy::find_matching_rule(&rules, &request.tool_name, &normalized)?;
+        let reason = policy::format_block_reason(matched);
+        let _ = db::models::project_deny_rule::ProjectDenyRule::mark_hit(&self.db.pool, matched.id)
+            .await;
+        let input = sanitize_display_input(request.tool_input.clone());
+        let _ = ChatAuditEvent::record(
+            &self.db.pool,
+            NewChatAuditEvent {
+                session_id: self.scope.session_id,
+                session_agent_id: Some(self.scope.session_agent_id),
+                run_id: Some(self.scope.run_id),
+                kind: ChatAuditKind::ApprovalResolved,
+                dangerous: true,
+                summary: format!(
+                    "Blocked by rule ({}): {}",
+                    matched.name,
+                    audit_summary(&request.tool_name, &input)
+                ),
+                detail: serde_json::json!({
+                    "runner": self.scope.runner,
+                    "tool_name": request.tool_name,
+                    "input": input,
+                    "rule_id": matched.id,
+                    "rule_name": matched.name,
+                    "pattern": matched.pattern,
+                    "match_kind": matched.match_kind,
+                    "reason": reason,
+                    "blocked_by_policy": true,
+                }),
+            },
+        )
+        .await;
+        Some(reason)
+    }
+
     async fn request_and_wait(
         &self,
-        request: ExecutorApprovalRequest,
+        mut request: ExecutorApprovalRequest,
         cancel: CancellationToken,
     ) -> Result<String, ExecutorApprovalError> {
+        if let Some(reason) = self.evaluate_policy_block(&request).await {
+            return Err(ExecutorApprovalError::BlockedByPolicy { reason });
+        }
         if request.options.is_empty() {
             return Err(ExecutorApprovalError::Cancelled);
         }
+        // Judge the same command the card shows and a rule would match, wherever
+        // the agent put it (top level, metadata, ACP raw input, argv array).
+        let risk = super::risk::assess(
+            &request.tool_name,
+            &normalize_display_input(request.tool_input.clone()),
+            self.scope.workspace_root.as_deref(),
+        );
+        let remembered = if risk.dangerous {
+            None
+        } else {
+            self.remembered_choice(&request).await
+        };
+        if let Some(remembered) = &remembered {
+            if let Some(rule) = memory::matching_rule(
+                &self.db.pool,
+                remembered.agent_id,
+                &self.scope.runner,
+                self.scope.session_id,
+                self.scope.workspace_root.as_deref(),
+                &remembered.candidate,
+            )
+            .await
+            {
+                self.record_remembered_allow(&request, &rule).await;
+                return Ok(remembered.allow_option_id.clone());
+            }
+            request.options = memory::offered_options(&request.options, &remembered.candidate);
+        } else {
+            // An agent's own "always allow" lives in its cache, out of reach of
+            // revoking; OneBrain's remembered choices replace it.
+            request.options = memory::without_native_always(&request.options);
+        }
+        let selected = self.ask(request, risk, cancel).await?;
+        match &remembered {
+            Some(remembered) => Ok(self.settle(remembered, selected).await),
+            None => Ok(selected),
+        }
+    }
+
+    /// How this call could be remembered, when it can be: the agent offers
+    /// a one-time allow to answer with, and the call has a command or path.
+    async fn remembered_choice(&self, request: &ExecutorApprovalRequest) -> Option<Remembered> {
+        let allow_option_id = request
+            .options
+            .iter()
+            .find(|option| option.kind == "allow_once")?
+            .option_id
+            .clone();
+        // Only the call's own command field: a display hint such as an
+        // OpenCode permission pattern may not be everything that runs.
+        let command = direct_command(&request.tool_input);
+        let candidate = memory::candidate(
+            &request.tool_name,
+            command.as_deref(),
+            &request.tool_input,
+            self.scope.workspace_root.as_deref(),
+        )?;
+        let agent_id =
+            sqlx::query_scalar::<_, Uuid>("SELECT agent_id FROM chat_session_agents WHERE id = ?1")
+                .bind(self.scope.session_agent_id)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten()?;
+        Some(Remembered {
+            candidate,
+            agent_id,
+            allow_option_id,
+        })
+    }
+
+    /// A remembered rule let this call through: log it like a decision.
+    async fn record_remembered_allow(
+        &self,
+        request: &ExecutorApprovalRequest,
+        rule: &db::models::approval_rule::ApprovalRule,
+    ) {
+        let _ = db::models::approval_rule::ApprovalRule::mark_used(&self.db.pool, rule.id).await;
+        let input = sanitize_display_input(request.tool_input.clone());
+        let _ = ChatAuditEvent::record(
+            &self.db.pool,
+            NewChatAuditEvent {
+                session_id: self.scope.session_id,
+                session_agent_id: Some(self.scope.session_agent_id),
+                run_id: Some(self.scope.run_id),
+                kind: ChatAuditKind::ApprovalResolved,
+                dangerous: false,
+                summary: format!("Remembered: {}", audit_summary(&request.tool_name, &input)),
+                detail: serde_json::json!({
+                    "runner": self.scope.runner,
+                    "tool_name": request.tool_name,
+                    "input": input,
+                    "rule_id": rule.id,
+                    "rule_scope": rule.scope,
+                    "auto_allowed": true,
+                }),
+            },
+        )
+        .await;
+    }
+
+    /// Store a rule when the person chose to remember, and answer the agent
+    /// with its one-time allow either way.
+    async fn settle(&self, remembered: &Remembered, selected: String) -> String {
+        let Some(scope) = memory::remembered_scope(&selected) else {
+            return selected;
+        };
+        if let Some(rule) = memory::new_rule(
+            scope,
+            &remembered.candidate,
+            remembered.agent_id,
+            &self.scope.runner,
+            self.scope.session_id,
+            self.scope.workspace_root.as_deref(),
+        ) && let Err(err) =
+            db::models::approval_rule::ApprovalRule::remember(&self.db.pool, rule).await
+        {
+            tracing::warn!("failed to remember approval: {err}");
+        }
+        remembered.allow_option_id.clone()
+    }
+
+    async fn ask(
+        &self,
+        request: ExecutorApprovalRequest,
+        risk: super::risk::ApprovalRisk,
+        cancel: CancellationToken,
+    ) -> Result<String, ExecutorApprovalError> {
         let expires_at = Utc::now()
             + TimeDelta::from_std(APPROVAL_TIMEOUT)
                 .map_err(ExecutorApprovalError::request_failed)?;
-        let risk = super::risk::assess(
-            &request.tool_name,
-            &request.tool_input,
-            self.scope.workspace_root.as_deref(),
-        );
         // A dangerous call is asked every time: drop "always allow" choices.
         let options: Vec<_> = if risk.dangerous {
             let kept: Vec<_> = request
@@ -441,6 +623,10 @@ impl ExecutorApprovalBridge {
 
 #[async_trait]
 impl ExecutorApprovalService for ExecutorApprovalBridge {
+    async fn check_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+        self.evaluate_policy_block(request).await
+    }
+
     async fn request_tool_approval(
         &self,
         tool_name: &str,
@@ -448,7 +634,7 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
         tool_call_id: &str,
         cancel: CancellationToken,
     ) -> Result<ApprovalStatus, ExecutorApprovalError> {
-        let selected = self
+        let selected = match self
             .request_and_wait(
                 ExecutorApprovalRequest {
                     tool_name: tool_name.to_string(),
@@ -469,7 +655,16 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
                 },
                 cancel,
             )
-            .await?;
+            .await
+        {
+            Ok(selected) => selected,
+            Err(ExecutorApprovalError::BlockedByPolicy { reason }) => {
+                return Ok(ApprovalStatus::Denied {
+                    reason: Some(reason),
+                });
+            }
+            Err(err) => return Err(err),
+        };
         Ok(if selected == "approve" {
             ApprovalStatus::Approved
         } else {
@@ -577,26 +772,10 @@ async fn restore_agent_if_no_pending(
     Ok(())
 }
 
-fn display_input_command(value: &Value) -> Option<&str> {
-    let direct = [
-        "/command",
-        "/metadata/command",
-        "/tool_call/rawInput/command",
-        "/tool_call/raw_input/command",
-        "/toolCall/rawInput/command",
-        "/toolCall/raw_input/command",
-        "/tool_call/command",
-        "/toolCall/command",
-    ]
-    .into_iter()
-    .find_map(|pointer| {
-        value
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|command| !command.is_empty())
-    });
-    direct.or_else(|| {
+/// The command of a tool call, for display. A string, or an argv array such
+/// as Codex's `["bash", "-lc", "..."]`, joined back into one shell line.
+fn display_input_command(value: &Value) -> Option<String> {
+    direct_command(value).or_else(|| {
         let permission = value
             .pointer("/permission")
             .and_then(Value::as_str)
@@ -609,12 +788,46 @@ fn display_input_command(value: &Value) -> Option<&str> {
         } else {
             None
         };
-        command.map(str::trim).filter(|command| !command.is_empty())
+        command
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+            .map(str::to_string)
     })
 }
 
+/// The command from the call's own command field, wherever the agent puts it.
+fn direct_command(value: &Value) -> Option<String> {
+    let as_command = |command: &Value| -> Option<String> {
+        let text = match command {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => {
+                let words: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+                if words.len() != parts.len() {
+                    return None;
+                }
+                shlex::try_join(words.iter().copied()).unwrap_or_else(|_| words.join(" "))
+            }
+            _ => return None,
+        };
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    [
+        "/command",
+        "/metadata/command",
+        "/tool_call/rawInput/command",
+        "/tool_call/raw_input/command",
+        "/toolCall/rawInput/command",
+        "/toolCall/raw_input/command",
+        "/tool_call/command",
+        "/toolCall/command",
+    ]
+    .into_iter()
+    .find_map(|pointer| value.pointer(pointer).and_then(as_command))
+}
+
 fn normalize_display_input(mut value: Value) -> Value {
-    let command = display_input_command(&value).map(str::to_string);
+    let command = display_input_command(&value);
     if let (Value::Object(fields), Some(command)) = (&mut value, command) {
         fields.insert("command".to_string(), Value::String(command));
     }
@@ -767,6 +980,7 @@ mod approval_flow_tests {
         (
             DBService { pool },
             ExecutorApprovalScope {
+                project_id: None,
                 session_id,
                 session_agent_id,
                 run_id,
@@ -860,6 +1074,343 @@ mod approval_flow_tests {
     async fn allow_selection_wakes_waiter_and_restores_agent() {
         resolve_and_wait("proceed_once").await;
     }
+
+    fn command_request(command: &str, call: &str) -> ExecutorApprovalRequest {
+        ExecutorApprovalRequest {
+            tool_name: "bash".to_string(),
+            tool_input: json!({"command": command}),
+            tool_call_id: call.to_string(),
+            options: vec![
+                ExecutorApprovalOption {
+                    option_id: "once".to_string(),
+                    kind: "allow_once".to_string(),
+                    label: "Allow".to_string(),
+                },
+                ExecutorApprovalOption {
+                    option_id: "always".to_string(),
+                    kind: "allow_always".to_string(),
+                    label: "Always".to_string(),
+                },
+                ExecutorApprovalOption {
+                    option_id: "deny".to_string(),
+                    kind: "reject_once".to_string(),
+                    label: "Deny".to_string(),
+                },
+            ],
+        }
+    }
+
+    async fn next_pending(db: &DBService, session_id: Uuid) -> ChatExecutorApprovalRequest {
+        loop {
+            let pending = ExecutorApprovalBridge::list_pending(&db.pool, session_id)
+                .await
+                .expect("list pending approvals");
+            if let Some(request) = pending.into_iter().next() {
+                return request;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn offered_kinds(input: serde_json::Value, call: &str) -> (Vec<String>, bool) {
+        let (db, scope) = setup_bridge().await;
+        let bridge = ExecutorApprovalBridge::new(db.clone(), scope.clone());
+        let mut request = command_request("unused", call);
+        request.tool_input = input;
+        let asking = tokio::spawn(async move {
+            bridge
+                .request_acp_tool_approval(request, CancellationToken::new())
+                .await
+        });
+        let pending = next_pending(&db, scope.session_id).await;
+        asking.abort();
+        let kinds = pending
+            .options
+            .0
+            .iter()
+            .map(|option| option.kind.clone())
+            .collect();
+        let dangerous = pending.risk.as_ref().is_some_and(|risk| risk.dangerous);
+        (kinds, dangerous)
+    }
+
+    #[tokio::test]
+    async fn the_risk_check_reads_the_command_wherever_the_agent_put_it() {
+        // An OpenCode-style metadata command is judged like a top-level one,
+        // so a dangerous call gets no remembered choice.
+        let (kinds, dangerous) =
+            offered_kinds(json!({"metadata": {"command": "shutdown -h now"}}), "meta").await;
+        assert!(dangerous);
+        assert_eq!(kinds, ["allow_once", "reject_once"]);
+    }
+
+    #[tokio::test]
+    async fn a_permission_pattern_alone_is_not_remembered() {
+        // A pattern may not be everything that runs: allow once only, and the
+        // agent's own "always" is not offered either.
+        let (kinds, _) = offered_kinds(
+            json!({"permission": "bash", "patterns": ["ls", "rm -rf build"]}),
+            "pattern",
+        )
+        .await;
+        assert_eq!(kinds, ["allow_once", "reject_once"]);
+    }
+
+    #[tokio::test]
+    async fn a_call_remembered_for_the_chat_goes_through_without_asking() {
+        let (db, scope) = setup_bridge().await;
+        let bridge = ExecutorApprovalBridge::new(db.clone(), scope.clone());
+
+        let asking = {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                bridge
+                    .request_acp_tool_approval(
+                        command_request("pnpm test", "call-1"),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let request = next_pending(&db, scope.session_id).await;
+        let kinds: Vec<_> = request
+            .options
+            .0
+            .iter()
+            .map(|option| option.kind.as_str())
+            .collect();
+        // The agent's own "always" is replaced by OneBrain's remembered choice;
+        // with no workspace there is no project-wide one.
+        assert_eq!(kinds, ["allow_once", "remember_session", "reject_once"]);
+        ExecutorApprovalBridge::resolve(
+            &db.pool,
+            scope.session_id,
+            request.id,
+            memory::REMEMBER_SESSION_OPTION_ID,
+            "test-user",
+        )
+        .await
+        .expect("resolve approval")
+        .expect("pending approval selected");
+        // The agent is answered with its one-time allow.
+        assert_eq!(asking.await.unwrap().unwrap(), "once");
+
+        let again = bridge
+            .request_acp_tool_approval(
+                command_request("pnpm test", "call-2"),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("remembered call allowed");
+        assert_eq!(again, "once");
+        let rules = db::models::approval_rule::ApprovalRule::list(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].use_count, 1);
+        let log = ChatAuditEvent::list(&db.pool, scope.session_id, None, false, 10)
+            .await
+            .unwrap();
+        assert!(
+            log.iter()
+                .any(|event| event.summary.starts_with("Remembered: bash: pnpm test"))
+        );
+
+        // A longer command is not covered by the shorter one.
+        let other = {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                bridge
+                    .request_acp_tool_approval(
+                        command_request("pnpm test && rm -rf ~", "call-3"),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let pending = next_pending(&db, scope.session_id).await;
+        assert_eq!(pending.tool_call_id, "call-3");
+        ExecutorApprovalBridge::resolve(
+            &db.pool,
+            scope.session_id,
+            pending.id,
+            "deny",
+            "test-user",
+        )
+        .await
+        .unwrap();
+        assert_eq!(other.await.unwrap().unwrap(), "deny");
+
+        // Revoking takes effect on the next call.
+        db::models::approval_rule::ApprovalRule::delete_all(&db.pool)
+            .await
+            .unwrap();
+        let after_revoke = {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                bridge
+                    .request_acp_tool_approval(
+                        command_request("pnpm test", "call-4"),
+                        CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        let pending = next_pending(&db, scope.session_id).await;
+        assert_eq!(pending.tool_call_id, "call-4");
+        ExecutorApprovalBridge::resolve(
+            &db.pool,
+            scope.session_id,
+            pending.id,
+            "once",
+            "test-user",
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_revoke.await.unwrap().unwrap(), "once");
+    }
+
+    #[tokio::test]
+    async fn project_deny_rule_blocks_matching_calls_returns_reason_and_allows_non_matching() {
+        use db::models::project_deny_rule::{
+            CreateProjectDenyRule, ProjectDenyRule, ProjectDenyRuleMatchKind,
+        };
+
+        let (db, mut scope) = setup_bridge().await;
+        let project_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (?1, 'RulesTest')")
+            .bind(project_id)
+            .execute(&db.pool)
+            .await
+            .expect("insert project");
+        scope.project_id = Some(project_id);
+
+        let rule = ProjectDenyRule::create(
+            &db.pool,
+            project_id,
+            CreateProjectDenyRule {
+                name: "禁止 push 到 origin".to_string(),
+                pattern: "git push origin".to_string(),
+                match_kind: ProjectDenyRuleMatchKind::CommandContains,
+                reason: "Origin is read-only; never push to origin.".to_string(),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("create deny rule");
+
+        let bridge = ExecutorApprovalBridge::new(db.clone(), scope.clone());
+
+        // 1. Matching tool call via request_tool_approval -> immediately Denied with exact reason
+        let status = bridge
+            .request_tool_approval(
+                "bash",
+                json!({ "command": "git -C /repo push -u origin main" }),
+                "call-blocked-1",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("request_tool_approval returns Denied status");
+        match status {
+            ApprovalStatus::Denied {
+                reason: Some(reason),
+            } => {
+                assert!(
+                    reason.contains("Origin is read-only; never push to origin."),
+                    "denial reason must be returned to agent: {reason}"
+                );
+                assert!(reason.contains("禁止 push 到 origin"));
+            }
+            other => panic!("expected Denied with reason, got {other:?}"),
+        }
+        assert!(
+            ExecutorApprovalBridge::list_pending(&db.pool, scope.session_id)
+                .await
+                .expect("pending")
+                .is_empty(),
+            "blocked call must not wait for interactive approval"
+        );
+
+        // 2. Matching ACP tool call -> immediately returns BlockedByPolicy with exact reason
+        let acp_err = bridge
+            .request_acp_tool_approval(
+                ExecutorApprovalRequest {
+                    tool_name: "bash".to_string(),
+                    tool_input: json!({
+                        "tool_call": {
+                            "rawInput": { "command": "git push origin main" }
+                        }
+                    }),
+                    tool_call_id: "call-blocked-acp".to_string(),
+                    options: vec![
+                        ExecutorApprovalOption {
+                            option_id: "allow".to_string(),
+                            kind: "allow_once".to_string(),
+                            label: "Allow".to_string(),
+                        },
+                        ExecutorApprovalOption {
+                            option_id: "reject".to_string(),
+                            kind: "reject_once".to_string(),
+                            label: "Reject".to_string(),
+                        },
+                    ],
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("ACP call matching deny rule must be blocked");
+        match acp_err {
+            ExecutorApprovalError::BlockedByPolicy { reason } => {
+                assert!(reason.contains("Origin is read-only; never push to origin."));
+            }
+            other => panic!("expected BlockedByPolicy, got {other:?}"),
+        }
+
+        // Hit count and audit log recorded
+        let updated = ProjectDenyRule::find_by_id(&db.pool, project_id, rule.id)
+            .await
+            .expect("find rule")
+            .expect("rule exists");
+        assert_eq!(updated.hit_count, 2);
+        assert!(updated.last_hit_at.is_some());
+
+        // 3. Non-matching command is NOT blocked and proceeds normally to approval
+        let non_match = bridge
+            .check_policy_block(&ExecutorApprovalRequest {
+                tool_name: "bash".to_string(),
+                tool_input: json!({ "command": "git push fork feature" }),
+                tool_call_id: "call-allowed-check".to_string(),
+                options: Vec::new(),
+            })
+            .await;
+        assert!(non_match.is_none());
+
+        let waiter_bridge = bridge.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_bridge
+                .request_tool_approval(
+                    "bash",
+                    json!({ "command": "git push fork feature" }),
+                    "call-allowed-1",
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let pending = loop {
+            let items = ExecutorApprovalBridge::list_pending(&db.pool, scope.session_id)
+                .await
+                .expect("list pending");
+            if let Some(item) = items.into_iter().next() {
+                break item;
+            }
+            tokio::task::yield_now().await;
+        };
+        ExecutorApprovalBridge::resolve(&db.pool, scope.session_id, pending.id, "approve", "user")
+            .await
+            .expect("resolve");
+        let allowed_status = waiter.await.expect("join").expect("approval result");
+        assert!(matches!(allowed_status, ApprovalStatus::Approved));
+    }
 }
 
 #[cfg(test)]
@@ -904,6 +1455,16 @@ mod tests {
         }));
 
         assert_eq!(normalized["command"], "cargo test -p services");
+    }
+
+    #[test]
+    fn display_input_joins_an_argv_command_into_one_line() {
+        let normalized = sanitize_display_input(serde_json::json!({
+            "command": ["bash", "-lc", "git status && ls"],
+            "cwd": "/repo"
+        }));
+
+        assert_eq!(normalized["command"], "bash -lc 'git status && ls'");
     }
 
     #[test]

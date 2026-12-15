@@ -430,11 +430,18 @@ const markdownComponents: Components = {
   },
 };
 
-export const AgentMarkdown: React.FC<AgentMarkdownProps> = ({
+// Module constants: new plugin arrays on every render would make
+// ReactMarkdown parse the whole reply again each time.
+const REMARK_PLUGINS = [remarkGfm];
+const REHYPE_PLUGINS = [rehypeAdjacentPunctuation];
+
+// Memoized: a long chat holds hundreds of replies, and a parent re-render
+// (scrolling, a streaming reply, a menu) must not parse them all again.
+export const AgentMarkdown = React.memo(function AgentMarkdown({
   content,
   fontSize = 14,
   source = false,
-}) => {
+}: AgentMarkdownProps) {
   const parts = useMemo(() => {
     const extracted: AgentMarkdownParts = source
       ? { mentions: [], markdown: content }
@@ -469,12 +476,12 @@ export const AgentMarkdown: React.FC<AgentMarkdownProps> = ({
       {parts.markdown && (
         <ReactMarkdown
           components={markdownComponents}
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeAdjacentPunctuation]}
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
         >
           {parts.markdown}
         </ReactMarkdown>
       )}
     </div>
   );
-};
+});

@@ -383,6 +383,25 @@ impl ChatRun {
         .await
     }
 
+    /// The runs with these ids, in one query; unknown ids are left out.
+    pub async fn find_by_ids(pool: &SqlitePool, ids: &[Uuid]) -> Result<Vec<Self>, sqlx::Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut builder = QueryBuilder::<Sqlite>::new(
+            "SELECT id, session_id, session_agent_id, workspace_path, run_index, run_dir, \
+             input_path, output_path, raw_log_path, meta_path, log_state, artifact_state, \
+             log_truncated, log_capture_degraded, pruned_at, prune_reason, \
+             retention_summary_json, created_at FROM chat_runs WHERE id IN (",
+        );
+        let mut separated = builder.separated(", ");
+        for id in ids {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        builder.build_query_as::<ChatRun>().fetch_all(pool).await
+    }
+
     pub async fn list_retention_for_session(
         pool: &SqlitePool,
         session_id: Uuid,
@@ -733,5 +752,94 @@ mod tests {
         assert_eq!(workspace_a_runs[0].id, run_a.id);
         assert_eq!(workspace_b_runs.len(), 1);
         assert_eq!(workspace_b_runs[0].id, run_b.id);
+    }
+
+    #[tokio::test]
+    async fn find_by_ids_matches_find_by_id_and_skips_unknown_ids() {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("create sqlite memory pool");
+        run_migrations(&pool).await.expect("run migrations");
+        let session = ChatSession::create(
+            &pool,
+            &CreateChatSession {
+                title: Some("test".to_string()),
+                workspace_path: None,
+                project_id: None,
+                worktree_mode: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("create session");
+        let agent = ChatAgent::create(
+            &pool,
+            &CreateChatAgent {
+                name: "tester".to_string(),
+                runner_type: "codex".to_string(),
+                system_prompt: Some(String::new()),
+                tools_enabled: Some(serde_json::json!({})),
+                model_name: None,
+                owner_project_id: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("create agent");
+        let session_agent = ChatSessionAgent::create(
+            &pool,
+            &CreateChatSessionAgent {
+                session_id: session.id,
+                agent_id: agent.id,
+                member_name: None,
+                workspace_path: Some("/workspace/a".to_string()),
+                allowed_skill_ids: Vec::new(),
+                project_member_id: None,
+                execution_config:
+                    crate::models::member_execution_config::MemberExecutionConfig::default(),
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("create session agent");
+        let mut created = Vec::new();
+        for run_index in 1..=2 {
+            let run = ChatRun::create(
+                &pool,
+                &CreateChatRun {
+                    session_id: session.id,
+                    session_agent_id: session_agent.id,
+                    workspace_path: Some(format!("/workspace/{run_index}")),
+                    run_index,
+                    run_dir: format!("/tmp/run-{run_index}"),
+                    input_path: None,
+                    output_path: Some("/tmp/out".to_string()),
+                    raw_log_path: None,
+                    meta_path: None,
+                },
+                Uuid::new_v4(),
+            )
+            .await
+            .expect("create run");
+            created.push(run.id);
+        }
+
+        assert!(ChatRun::find_by_ids(&pool, &[]).await.unwrap().is_empty());
+        let found = ChatRun::find_by_ids(&pool, &[created[0], Uuid::new_v4(), created[1]])
+            .await
+            .expect("find by ids");
+        assert_eq!(found.len(), 2);
+        for run in found {
+            let single = ChatRun::find_by_id(&pool, run.id).await.unwrap().unwrap();
+            assert_eq!(run.session_id, single.session_id);
+            assert_eq!(run.session_agent_id, single.session_agent_id);
+            assert_eq!(run.workspace_path, single.workspace_path);
+            assert_eq!(run.run_index, single.run_index);
+            assert_eq!(run.run_dir, single.run_dir);
+            assert_eq!(run.output_path, single.output_path);
+            assert_eq!(run.log_state, single.log_state);
+            assert_eq!(run.artifact_state, single.artifact_state);
+            assert_eq!(run.created_at, single.created_at);
+        }
     }
 }

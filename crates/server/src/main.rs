@@ -237,7 +237,7 @@ async fn main() -> Result<(), OpenTeamsError> {
         "http://{validation_host}:{actual_port}{OUTPUT_VALIDATION_ROUTE}"
     ))
     .map_err(anyhow::Error::msg)?;
-    let app_router = routes::router(deployment.clone());
+    let app_router = routes::router_with_saved_lan_access(deployment.clone()).await;
 
     tracing::info!("Server running on http://{host}:{actual_port}");
 

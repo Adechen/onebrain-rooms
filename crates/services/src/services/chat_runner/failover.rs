@@ -56,7 +56,7 @@ pub(super) fn format_target_label(
     format!("{base}{model_part}{effort_part}")
 }
 
-fn find_matching_quotas<'a>(
+pub(super) fn find_matching_quotas<'a>(
     runner: &str,
     model: Option<&str>,
     quotas: &'a [RuntimeQuota],

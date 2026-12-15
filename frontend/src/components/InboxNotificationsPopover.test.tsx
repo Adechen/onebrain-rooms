@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import {
   InboxNotificationsPopover,
   inboxNotificationLabel,
+  isActionableInboxItem,
 } from "./InboxNotificationsPopover";
 import { InboxItemSeverity, type InboxItem } from "../../../shared/types";
 import type { Session } from "@/types";
@@ -284,8 +285,11 @@ check(
   approvalActionsSource.includes("approvalOptionLabel(option, translate)") &&
     approvalActionsSource.includes("const orderedOptions") &&
     source.includes('if (kind === "allow_once") return 0') &&
-    source.includes('if (kind === "allow_always") return 1') &&
-    source.includes('if (kind.startsWith("reject")) return 2') &&
+    source.includes('if (kind === "remember_session") return 1') &&
+    source.includes(
+      'if (kind === "remember_project" || kind === "allow_always") return 2',
+    ) &&
+    source.includes('if (kind.startsWith("reject")) return 3') &&
     approvalActionsSource.includes("orderedOptions.map((option)") &&
     approvalActionsSource.includes('option.kind === "allow_once"') &&
     approvalActionsSource.includes("bg-[var(--ink)]") &&
@@ -305,6 +309,22 @@ check(
     approvalActionsSource.includes('className="w-full truncate'),
   approvalActionsSource,
 );
+
+check(
+  "a member reply is not something waiting on the user",
+  !isActionableInboxItem({ ...unreadItem, kind: "chat_message" }),
+);
+for (const kind of [
+  "executor_approval",
+  "chat_agent_failed",
+  "workflow_input",
+  "worktree_conflict",
+]) {
+  check(
+    `${kind} waits on the user`,
+    isActionableInboxItem({ ...unreadItem, kind }),
+  );
+}
 
 if (failures > 0) {
   // eslint-disable-next-line no-console

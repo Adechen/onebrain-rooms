@@ -15,7 +15,28 @@ const OPTION_LABELS: Record<string, [string, string]> = {
   allow_once: ['approvals.option.allowOnce', 'Allow'],
   reject_always: ['approvals.option.rejectAlways', 'Always deny'],
   reject_once: ['approvals.option.rejectOnce', 'Deny'],
+  remember_session: ['approvals.option.rememberSession', 'Allow in this chat'],
+  remember_project: [
+    'approvals.option.rememberProject',
+    'Always allow in this project',
+  ],
 };
+
+/** OneBrain's own remembered choices, kept by OneBrain rather than the agent. */
+export const REMEMBER_PROJECT_KIND = 'remember_project';
+const MORE_ALLOW_KINDS = ['allow_always', 'remember_session', REMEMBER_PROJECT_KIND];
+
+/**
+ * A paired phone may allow once or for this chat; a rule that outlives the
+ * chat is set on the Mac only (the server refuses it from a phone too).
+ */
+export const visibleApprovalOptions = (
+  options: ChatExecutorApprovalOption[],
+  projectRules: boolean,
+) =>
+  projectRules
+    ? options
+    : options.filter((option) => option.kind !== REMEMBER_PROJECT_KIND);
 
 export const approvalOptionLabel = (
   option: ChatExecutorApprovalOption,
@@ -31,10 +52,11 @@ export const partitionApprovalOptions = (
   options: ChatExecutorApprovalOption[],
 ) => ({
   allowOnce: options.find((option) => option.kind === 'allow_once'),
-  allowAlways: options.find((option) => option.kind === 'allow_always'),
+  /** Wider allows, offered in the menu next to the one-time allow. */
+  moreAllow: options.filter((option) => MORE_ALLOW_KINDS.includes(option.kind)),
   otherOptions: options.filter(
     (option) =>
-      option.kind !== 'allow_once' && option.kind !== 'allow_always',
+      option.kind !== 'allow_once' && !MORE_ALLOW_KINDS.includes(option.kind),
   ),
 });
 

@@ -47,6 +47,24 @@ impl ExecutorApprovalService for PiApprovalService {
             .await
     }
 
+    async fn check_policy_block(&self, request: &ExecutorApprovalRequest) -> Option<String> {
+        let mut enriched = request.clone();
+        if let Some(tool) = pi_tool_approval(&request.tool_input) {
+            enriched.tool_name = tool.tool_name;
+            if let Some(command) = tool
+                .input
+                .get("command")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|command| !command.is_empty())
+                && let Some(fields) = enriched.tool_input.as_object_mut()
+            {
+                fields.insert("command".to_string(), Value::String(command.to_string()));
+            }
+        }
+        self.inner.check_policy_block(&enriched).await
+    }
+
     async fn request_acp_tool_approval(
         &self,
         mut request: ExecutorApprovalRequest,
@@ -55,6 +73,20 @@ impl ExecutorApprovalService for PiApprovalService {
         let Some(tool) = pi_tool_approval(&request.tool_input) else {
             return self.inner.request_acp_tool_approval(request, cancel).await;
         };
+        request.tool_name = tool.tool_name.clone();
+        if let Some(command) = tool
+            .input
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+            && let Some(fields) = request.tool_input.as_object_mut()
+        {
+            fields.insert("command".to_string(), Value::String(command.to_string()));
+        }
+        if let Some(reason) = self.inner.check_policy_block(&request).await {
+            return Err(ExecutorApprovalError::BlockedByPolicy { reason });
+        }
         let Some(allow_option_id) = request
             .options
             .iter()
@@ -66,18 +98,6 @@ impl ExecutorApprovalService for PiApprovalService {
         let tool_key = tool.tool_name.to_ascii_lowercase();
         if self.allowed_tools.lock().await.contains(&tool_key) {
             return Ok(allow_option_id);
-        }
-
-        request.tool_name = tool.tool_name;
-        if let Some(command) = tool
-            .input
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|command| !command.is_empty())
-            && let Some(fields) = request.tool_input.as_object_mut()
-        {
-            fields.insert("command".to_string(), Value::String(command.to_string()));
         }
         let inject_session_allow = !request
             .options

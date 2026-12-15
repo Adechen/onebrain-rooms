@@ -176,6 +176,8 @@ export const RELATED_FILES_DEFAULT_WIDTH = 300;
 export const RELATED_FILES_MIN_WIDTH = 200;
 export const RELATED_FILES_MAX_WIDTH = 360;
 export const CHAT_SCROLL_BOTTOM_THRESHOLD_PX = 8;
+/** How far above the latest message the "jump to latest" button appears. */
+export const CHAT_TO_LATEST_THRESHOLD_PX = 150;
 export const RELATED_FILES_MIN_CENTER_WIDTH = 540;
 export const RELATED_FILES_SEPARATOR_WIDTH = 6;
 export const SIDEBAR_MEMBER_AVATAR_WIDTH = 28;
@@ -374,7 +376,7 @@ export function LinkedWorkItemRow({
       <button
         type="button"
         onClick={() => onOpen(item)}
-        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-l-md bg-[var(--surface-1)] px-2 py-1.5 text-left transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40"
+        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-l-md bg-[var(--surface-1)] px-2 py-1.5 text-left transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]/40"
         aria-label={translateWithFallback(
           t,
           "linkedWorkItems.openIssue",
@@ -418,7 +420,7 @@ export function LinkedWorkItemRow({
             event.stopPropagation();
             onStatusMenuOpenChange(item.id, !statusMenuOpen);
           }}
-          className="inline-flex h-full max-w-[128px] items-center gap-1.5 rounded-r-md bg-[var(--surface-1)] px-2 py-1.5 text-[var(--ink-tertiary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 disabled:cursor-not-allowed disabled:opacity-70"
+          className="inline-flex h-full max-w-[128px] items-center gap-1.5 rounded-r-md bg-[var(--surface-1)] px-2 py-1.5 text-[var(--ink-tertiary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]/40 disabled:cursor-not-allowed disabled:opacity-70"
           aria-label={translateWithFallback(
             t,
             "linkedWorkItems.changeStatusFor",

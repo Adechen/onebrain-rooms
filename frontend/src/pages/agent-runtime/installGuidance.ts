@@ -82,6 +82,25 @@ const INSTALL_GUIDES: Partial<Record<BaseCodingAgent, AgentInstallGuideEntry>> =
       authCommands: ["agy"],
       authEnvVars: ["ANTIGRAVITY_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"],
     },
+    OMP: {
+      requiresNode: false,
+      requiresNpm: false,
+      requiresNpx: false,
+      documentationUrl: "https://github.com/can1357/oh-my-pi",
+      windowsSupport: "supported",
+      installCommands: {
+        posix: ["curl -fsSL https://omp.sh/install | sh"],
+        windows: ["irm https://omp.sh/install.ps1 | iex"],
+      },
+      authCommands: ["omp"],
+      authEnvVars: [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+      ],
+    },
     CLAUDE_CODE: {
       requiresNode: true,
       requiresNpm: true,

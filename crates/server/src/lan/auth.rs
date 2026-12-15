@@ -11,6 +11,10 @@ use base64::Engine as _;
 
 use super::{AuthState, COOKIE, SESSION_TTL, hash, random_secret, same_hash};
 
+/// How long a signed-out session's open connections live on, so the sign-out
+/// response itself is delivered. New requests are refused at once.
+const LOGOUT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(super) async fn gate(
     State(auth): State<Arc<AuthState>>,
     mut request: Request,
@@ -70,6 +74,11 @@ pub(super) async fn gate(
         creds
             .session_deadline
             .is_some_and(|deadline| deadline > Instant::now())
+            // `Instant` pauses while the Mac sleeps; the wall-clock expiry
+            // shown to the user is the one that counts.
+            && creds
+                .session_expires_at
+                .is_some_and(|expires| expires > chrono::Utc::now())
             && creds
                 .session_hash
                 .as_ref()
@@ -87,13 +96,41 @@ pub(super) async fn gate(
         return login_form();
     }
     if path == "/lan/logout" && request.method() == Method::POST {
-        let mut creds = auth.credentials.lock().await;
-        creds.session_hash = None;
-        creds.session_deadline = None;
-        creds.session_expires_at = None;
-        creds.connections.cancel();
-        creds.connections = auth.stop.child_token();
-        drop(creds);
+        // Run in its own task so the sign-out finishes even if this request
+        // is dropped (the browser gives up, or the connection is closed).
+        let task_auth = auth.clone();
+        let revoked = tokio::spawn(async move {
+            let mut creds = task_auth.credentials.lock().await;
+            creds.session_hash = None;
+            creds.session_deadline = None;
+            creds.session_expires_at = None;
+            let old_connections =
+                std::mem::replace(&mut creds.connections, task_auth.stop.child_token());
+            let forgotten = task_auth.forget_session().await;
+            drop(creds);
+            // New requests are refused from here on. Close the connections
+            // the session opened a moment later, so this response can still
+            // reach the browser that asked for it.
+            let stop = task_auth.stop.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = stop.cancelled() => {},
+                    _ = tokio::time::sleep(LOGOUT_GRACE) => {},
+                }
+                old_connections.cancel();
+            });
+            forgotten
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(err) = revoked {
+            // Signed out now, but the old sign-in could come back after a restart.
+            tracing::error!(%err, "Could not forget the LAN session");
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Signed out here, but the sign-in could not be removed from the Mac's disk. Turn LAN access off on the Mac.",
+            );
+        }
         return Response::builder()
             .status(StatusCode::NO_CONTENT)
             .header(
@@ -113,7 +150,7 @@ pub(super) async fn gate(
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
         .headers_mut()
-        .insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+        .insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
     response
 }
 
@@ -123,6 +160,20 @@ fn blocked(path: &str) -> bool {
         || path.starts_with("/api/lan/")
         || path == "/api/admin"
         || path.starts_with("/api/admin/")
+        // Remembered approvals (and the commands they hold) are managed on the Mac.
+        || path == "/api/approval-rules"
+        || path.starts_with("/api/approval-rules/")
+        // So are the project rules that refuse agents' tool calls.
+        || (path.starts_with("/api/projects/")
+            && (path.ends_with("/deny-rules") || path.contains("/deny-rules/")))
+        // Packaging runs a command on the Mac; it is started and set up there.
+        || (path.starts_with("/api/projects/")
+            && (path.ends_with("/build-settings")
+                || path.ends_with("/builds")
+                || path.contains("/builds/")))
+        // Terminal conversations on the Mac list other projects' requests.
+        || (path.starts_with("/api/chat/sessions/")
+            && (path.ends_with("/cli-sessions") || path.ends_with("/resume-cli-session")))
         || matches!(
             path,
             "/api/filesystem/select-directory"
@@ -184,23 +235,12 @@ async fn pair(auth: Arc<AuthState>, request: Request) -> Response {
     creds.session_deadline = Some(now + SESSION_TTL);
     creds.session_expires_at =
         Some(chrono::Utc::now() + chrono::Duration::seconds(SESSION_TTL.as_secs() as i64));
-    drop(creds);
     let issued_hash = hash(&secret);
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = auth.stop.cancelled() => {},
-            _ = tokio::time::sleep(SESSION_TTL) => {
-                let mut creds = auth.credentials.lock().await;
-                if creds.session_hash == Some(issued_hash) {
-                    creds.session_hash = None;
-                    creds.session_deadline = None;
-                    creds.session_expires_at = None;
-                    creds.connections.cancel();
-                    creds.connections = auth.stop.child_token();
-                }
-            }
-        }
-    });
+    if let Some(expires_at) = creds.session_expires_at {
+        auth.save_session((issued_hash, expires_at)).await;
+    }
+    drop(creds);
+    super::expire_session_after(auth.clone(), issued_hash, SESSION_TTL);
     Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(header::LOCATION, "/")
@@ -218,13 +258,17 @@ async fn pair(auth: Arc<AuthState>, request: Request) -> Response {
 
 fn login_form() -> Response {
     let css = include_str!("login.css");
+    let script = include_str!("login.js");
     let style_hash = base64::engine::general_purpose::STANDARD.encode(hash(css));
-    let html = include_str!("login.html").replace("{{CSS}}", css);
+    let script_hash = base64::engine::general_purpose::STANDARD.encode(hash(script));
+    let html = include_str!("login.html")
+        .replace("{{CSS}}", css)
+        .replace("{{SCRIPT}}", script);
     Response::builder()
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .header(header::REFERRER_POLICY, "no-referrer")
-        .header("content-security-policy", format!("default-src 'none'; style-src 'sha256-{style_hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"))
+        .header(header::REFERRER_POLICY, "same-origin")
+        .header("content-security-policy", format!("default-src 'none'; style-src 'sha256-{style_hash}'; script-src 'sha256-{script_hash}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"))
         .body(Body::from(html))
         .unwrap()
 }

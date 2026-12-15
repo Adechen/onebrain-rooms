@@ -29,6 +29,13 @@ const isEmptyPayload = <T>(data: T): boolean => {
   return false;
 };
 
+/**
+ * Whether to show a loading state: a refresh over data already loaded from
+ * the server keeps showing that data instead.
+ */
+export const isLoadingWithoutData = <T>(resource: AsyncResourceState<T>): boolean =>
+  resource.loading && !(resource.source === 'api' && !resource.empty);
+
 /** Construct the initial state with a mock fallback payload. */
 export const initialAsync = <T>(mock: T): AsyncResourceState<T> => ({
   data: mock,
@@ -55,6 +62,20 @@ export const succeed = <T>(data: T): AsyncResourceState<T> => ({
   error: null,
   source: 'api',
 });
+
+/**
+ * A refresh failed over data already loaded from the server: keep showing
+ * that data, still marked as the server's, with the error alongside. Any
+ * other state fails as `fail` does.
+ */
+export const failKeepingData = <T>(
+  prev: AsyncResourceState<T>,
+  err: unknown,
+  fallback?: T,
+): AsyncResourceState<T> =>
+  prev.source === 'api'
+    ? { ...fail(prev, err), source: 'api' }
+    : fail(prev, err, fallback);
 
 /**
  * Transition to error. Keeps the previous data unless an explicit `fallback`

@@ -22,15 +22,30 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
-pub(super) fn tls_config(ip: IpAddr) -> Result<(Arc<ServerConfig>, String), String> {
-    let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
-    let mut params =
-        rcgen::CertificateParams::new(vec![ip.to_string()]).map_err(|e| e.to_string())?;
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "OpenTeams temporary LAN access");
-    let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
-    let fingerprint = Sha256::digest(cert.der().as_ref())
+pub(super) struct Tls {
+    pub config: Arc<ServerConfig>,
+    pub fingerprint: String,
+    pub cert_der: Vec<u8>,
+    pub key_der: Vec<u8>,
+}
+
+/// TLS for `ip`, reusing a saved certificate and key (DER) when given, so a
+/// phone that trusted it once does not have to again after a restart.
+pub(super) fn tls_config(ip: IpAddr, saved: Option<(Vec<u8>, Vec<u8>)>) -> Result<Tls, String> {
+    let (cert_der, key_der) = match saved {
+        Some(pair) => pair,
+        None => {
+            let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+            let mut params =
+                rcgen::CertificateParams::new(vec![ip.to_string()]).map_err(|e| e.to_string())?;
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "OpenTeams LAN access");
+            let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
+            (cert.der().to_vec(), key.serialize_der())
+        }
+    };
+    let fingerprint = Sha256::digest(&cert_der)
         .iter()
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()
@@ -42,11 +57,16 @@ pub(super) fn tls_config(ip: IpAddr) -> Result<(Arc<ServerConfig>, String), Stri
     .map_err(|e| e.to_string())?
     .with_no_client_auth()
     .with_single_cert(
-        vec![cert.der().clone()],
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        vec![cert_der.clone().into()],
+        PrivatePkcs8KeyDer::from(key_der.clone()).into(),
     )
     .map_err(|e| e.to_string())?;
-    Ok((Arc::new(config), fingerprint))
+    Ok(Tls {
+        config: Arc::new(config),
+        fingerprint,
+        cert_der,
+        key_der,
+    })
 }
 
 pub(super) fn spawn(

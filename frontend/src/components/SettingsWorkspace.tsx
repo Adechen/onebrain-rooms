@@ -1,4 +1,6 @@
 import { LanAccessSettings } from "./LanAccessSettings";
+import { ApprovalRulesSettings } from "./ApprovalRulesSettings";
+import { ProjectDenyRulesSettings } from "./ProjectDenyRulesSettings";
 import { ContextEconomySettings } from "./ContextEconomySettings";
 import type React from 'react';
 import { useEffect, useState } from 'react';
@@ -712,26 +714,21 @@ export const SettingsWorkspace: React.FC = () => {
                 {translate('settings.appearance.group.appearance', 'Appearance')}
               </h4>
               <div className="settings-list-group rounded-lg border">
-                <div className="settings-theme-selector-row hidden border-b border-[var(--hairline)] px-4 py-3.5">
+                <div className="settings-theme-selector-row border-b border-[var(--hairline)] px-4 py-3.5">
                   <div
-                    className="grid grid-cols-2 gap-5 sm:grid-cols-4"
+                    className="grid grid-cols-3 gap-5"
                     aria-label={t('settings.appearance.theme')}
                   >
                     {([
                       {
-                        id: 'dark',
-                        label: t('settings.appearance.darkThemeDefault'),
-                        Icon: Moon,
-                      },
-                      {
-                        id: 'light',
-                        label: t('settings.appearance.lightThemeInverted'),
-                        Icon: Sun,
-                      },
-                      {
                         id: 'paper',
                         label: translate('settings.appearance.paperTheme', 'Warm white'),
                         Icon: Sun,
+                      },
+                      {
+                        id: 'dark',
+                        label: translate('settings.appearance.paperDarkTheme', 'Warm dark'),
+                        Icon: Moon,
                       },
                       {
                         id: 'system',
@@ -739,8 +736,11 @@ export const SettingsWorkspace: React.FC = () => {
                         Icon: Monitor,
                       },
                     ] as const).map((option) => {
-                      const selected = themePreference === option.id;
-                      const lightPreview = option.id === 'light' || option.id === 'paper';
+                      // An old 'light' choice shows as warm white, which is what it renders.
+                      const selected =
+                        themePreference === option.id ||
+                        (option.id === 'paper' && themePreference === 'light');
+                      const lightPreview = option.id === 'paper';
                       const systemPreview = option.id === 'system';
                       const Icon = option.Icon;
 
@@ -917,6 +917,8 @@ export const SettingsWorkspace: React.FC = () => {
 
             <ContextEconomySettings />
             <LanAccessSettings />
+            <ApprovalRulesSettings />
+            <ProjectDenyRulesSettings />
 
             <section className="space-y-2.5">
               <h4 className="settings-section-header">

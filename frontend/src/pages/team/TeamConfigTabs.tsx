@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { AgentMarkdown } from "@/components/AgentMarkdown";
+import { ProjectDenyRulesSettings } from "@/components/ProjectDenyRulesSettings";
 import {
   DropdownSelect,
   type DropdownSelectOption,
@@ -103,6 +104,7 @@ type TeamConfigTabsProps = {
   skills: BackendChatSkill[];
   skillsError: string | null;
   skillsLoading: boolean;
+  projectId: string | null;
   teamProtocolContent: string;
   teamProtocolDirty: boolean;
   teamProtocolError: string | null;
@@ -1230,6 +1232,7 @@ function McpConfigTab({
 
 function TeamProtocolTab({
   onTeamProtocolChange,
+  projectId,
   t,
   teamProtocolContent,
   teamProtocolError,
@@ -1238,6 +1241,7 @@ function TeamProtocolTab({
 }: Pick<
   TeamConfigTabsProps,
   | "onTeamProtocolChange"
+  | "projectId"
   | "t"
   | "teamProtocolContent"
   | "teamProtocolError"
@@ -1275,6 +1279,8 @@ function TeamProtocolTab({
           minHeightClassName="min-h-[480px]"
         />
       </ConfigSection>
+
+      <ProjectDenyRulesSettings projectId={projectId} />
     </div>
   );
 }
@@ -1435,6 +1441,7 @@ export function TeamConfigTabs(props: TeamConfigTabsProps) {
           />
         ) : (
           <TeamProtocolTab
+            projectId={props.projectId}
             teamProtocolContent={props.teamProtocolContent}
             teamProtocolError={props.teamProtocolError}
             teamProtocolLoading={props.teamProtocolLoading}

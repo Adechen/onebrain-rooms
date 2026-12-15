@@ -32,6 +32,7 @@ import {
 import { agentRuntimeApi } from "@/lib/api";
 import type {
   AcpCapabilityProbe,
+  AgentRunMode,
   AgentRuntimeDiagnostics,
   AgentRuntimeStatus,
   BaseCodingAgent,
@@ -68,6 +69,7 @@ import geminiSchema from "../../../shared/schemas/gemini.json";
 import hermesSchema from "../../../shared/schemas/hermes.json";
 import kimiCodeSchema from "../../../shared/schemas/kimi_code.json";
 import kiroCliSchema from "../../../shared/schemas/kiro_cli.json";
+import ompSchema from "../../../shared/schemas/omp.json";
 import opencodeSchema from "../../../shared/schemas/opencode.json";
 import piSchema from "../../../shared/schemas/pi.json";
 import qoderCliSchema from "../../../shared/schemas/qoder_cli.json";
@@ -153,6 +155,7 @@ const agentBrandMarks: Record<BaseCodingAgent, AgentBrandMark> = {
   },
   KIMI_CODE: { title: "Kimi", logoSrc: "/logos/kimi-logo.svg" },
   KIRO_CLI: { title: "Kiro CLI", logoSrc: "/logos/kiro-logo.svg" },
+  OMP: { title: "Oh My Pi", text: "OMP" },
   OPENCODE: {
     title: "OpenCode",
     logoSrc: "/logos/opencode.svg",
@@ -206,11 +209,18 @@ const agentConfigSchemas: Record<BaseCodingAgent, AgentJsonSchema> = {
   HERMES: hermesSchema,
   KIMI_CODE: kimiCodeSchema,
   KIRO_CLI: kiroCliSchema,
+  OMP: ompSchema,
   OPENCODE: opencodeSchema,
   PI: piSchema,
   QODER_CLI: qoderCliSchema,
   QWEN_CODE: qwenCodeSchema,
 };
+
+// Runners shipped as a pinned npm package whose launch source can be chosen.
+const LAUNCH_SOURCE_RUNNERS = new Set<BaseCodingAgent>([
+  "CLAUDE_CODE" as BaseCodingAgent,
+  "CODEX" as BaseCodingAgent,
+]);
 
 const hiddenConfigFields = new Set([
   "env",
@@ -241,7 +251,8 @@ const isAcpRunner = (runner: BaseCodingAgent): boolean =>
   runner === "QODER_CLI" ||
   runner === "PI" ||
   runner === "KIRO_CLI" ||
-  runner === "ANTIGRAVITY";
+  runner === "ANTIGRAVITY" ||
+  runner === "OMP";
 
 const formatRunnerKey = (runner: BaseCodingAgent): string =>
   runner.toLowerCase().replaceAll("_", " ");
@@ -1171,6 +1182,7 @@ function AgentConfigSidebar({
   onClose,
   onSave,
   onDiagnosticsLoaded,
+  onRunModeChange,
   workspacePath,
   refreshRevision,
   rechecking,
@@ -1186,6 +1198,7 @@ function AgentConfigSidebar({
     envJson: Record<string, string> | null,
   ) => Promise<void>;
   onDiagnosticsLoaded: (diagnostics: AgentRuntimeDiagnostics) => void;
+  onRunModeChange: (runner: BaseCodingAgent, mode: AgentRunMode) => Promise<void>;
   workspacePath?: string;
   refreshRevision: number;
   rechecking: boolean;
@@ -1481,7 +1494,7 @@ function AgentConfigSidebar({
     return () => {
       active = false;
     };
-  }, [refreshRevision, runner.runner_type, workspacePath]);
+  }, [refreshRevision, runner.runner_type, runner.run_mode, workspacePath]);
 
   const handleConfigFieldChange = (
     key: string,
@@ -1613,6 +1626,38 @@ function AgentConfigSidebar({
               label={t("agents.details.baseCommand")}
               value={baseCommand}
             />
+            {LAUNCH_SOURCE_RUNNERS.has(runner.runner_type) &&
+              runner.run_mode !== "disabled" && (
+                <div className="grid grid-cols-[128px_minmax(0,1fr)] items-start gap-3 py-1.5">
+                  <label
+                    htmlFor="agent-launch-source"
+                    className="truncate pt-1 text-[12px] font-medium leading-[1.4] text-[var(--ink-subtle)]"
+                  >
+                    {t("agents.launchSource.label")}
+                  </label>
+                  <div>
+                    <select
+                      id="agent-launch-source"
+                      data-testid="agent-launch-source"
+                      className="w-full rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-2 py-1 text-[12px] text-[var(--ink)] outline-none focus:border-[var(--primary)]"
+                      value={runner.run_mode}
+                      onChange={(event) =>
+                        void onRunModeChange(
+                          runner.runner_type,
+                          event.target.value as AgentRunMode,
+                        ).catch(() => undefined)
+                      }
+                    >
+                      <option value="auto">{t("agents.launchSource.auto")}</option>
+                      <option value="local">{t("agents.launchSource.local")}</option>
+                      <option value="pinned">{t("agents.launchSource.pinned")}</option>
+                    </select>
+                    <p className="mt-1 text-[11px] leading-[1.5] text-[var(--ink-subtle)]">
+                      {t(`agents.launchSource.${runner.run_mode}Hint`)}
+                    </p>
+                  </div>
+                </div>
+              )}
           </div>
           {diagnosticsError && (
             <div className="mt-3 flex items-start gap-2 rounded-[8px] border border-amber-500/20 bg-amber-500/5 p-3 text-[14px] leading-relaxed text-amber-400">
@@ -2091,6 +2136,30 @@ export function AgentsPage() {
     }
   };
 
+  const handleRunModeChange = async (
+    runner: BaseCodingAgent,
+    mode: AgentRunMode,
+  ) => {
+    setSaveError(null);
+    try {
+      const updated = await agentRuntimeApi.updateConfig(runner, {
+        run_mode: mode,
+        env_json: null,
+        executor_options: null,
+      });
+      invalidateSidebarDiagnostics(runner);
+      replaceRuntimeRunner(updated);
+      setSelectedRunner((current) =>
+        current?.runner_type === updated.runner_type ? updated : current,
+      );
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : t("agents.save.failed"),
+      );
+      throw error;
+    }
+  };
+
   const handleOpenConfig = useCallback(
     (runner: AgentRuntimeStatus) => {
       setSelectedRunner(runner);
@@ -2307,6 +2376,7 @@ export function AgentsPage() {
                 onClose={() => setSelectedRunner(null)}
                 onSave={handleSave}
                 onDiagnosticsLoaded={handleDiagnosticsLoaded}
+                onRunModeChange={handleRunModeChange}
                 workspacePath={activeWorkspacePath}
                 refreshRevision={refreshRevision}
                 rechecking={refreshingConfig}
