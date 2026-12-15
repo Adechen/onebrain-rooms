@@ -81,10 +81,15 @@ fn normalize_protocol_send_target(target: &str) -> Option<String> {
     Some(normalized.to_string())
 }
 
+/// Whether an agent `send` with this intent wakes its target. Only intents that
+/// ask the target to act do: `request` (work or an answer), `reply` (an answer to
+/// the target's own message) and `blocker` (the sender is stuck). `notify` and
+/// `confirm` are posted to the room without a run; the target reads them under
+/// "New Since Your Last Turn" the next time it is woken for real.
 fn is_routable_agent_send_intent(intent: Option<&str>) -> bool {
     matches!(
         intent.map(|value| value.trim().to_ascii_lowercase()),
-        Some(intent) if matches!(intent.as_str(), "reply" | "request" | "notify")
+        Some(intent) if matches!(intent.as_str(), "reply" | "request" | "blocker")
     )
 }
 

@@ -20,6 +20,7 @@ import {
   mapSession,
   mapSessionAgentsToMembers,
   handoffReleaseOfFromMeta,
+  notifiedToFromMeta,
   monogramFromName,
   renderKeyMask,
 } from './mappers';
@@ -418,6 +419,14 @@ eq(
 eq('handoff release id', handoffReleaseOfFromMeta({ handoff_release_of: 'm-1' }), 'm-1');
 eq('blank handoff release id', handoffReleaseOfFromMeta({ handoff_release_of: ' ' }), undefined);
 eq('no handoff release', handoffReleaseOfFromMeta({ reference: { message_id: 'm-1' } }), undefined);
+
+// A notify/confirm send wakes nobody, so it is labeled as a notice, not a handoff.
+const sendMeta = (intent: string, to = 'codex') => ({ protocol: { type: 'send', to, intent } });
+eq('notify names its member', notifiedToFromMeta(sendMeta('notify'), []), 'codex');
+eq('confirm names its member', notifiedToFromMeta(sendMeta(' Confirm ', '@codex')), 'codex');
+eq('a request is a handoff', notifiedToFromMeta(sendMeta('request'), []), undefined);
+eq('a notify that woke its target (old row)', notifiedToFromMeta(sendMeta('notify'), ['codex']), undefined);
+eq('a notify to the user', notifiedToFromMeta(sendMeta('notify', 'you'), []), undefined);
 
 if (failures > 0) {
   // eslint-disable-next-line no-console

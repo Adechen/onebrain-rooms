@@ -2998,6 +2998,13 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                     </div>
                   )}
 
+                {!msg.isUser && msg.notifiedTo && (
+                  <div className="ui-handoff">
+                    {/* Posted for the member to read later; it did not wake them. */}
+                    {`ⓘ ${t("message.notifiedTo")} @${msg.notifiedTo}`}
+                  </div>
+                )}
+
                 {!msg.isUser &&
                   msg.isAgentRunning &&
                   msg.runId &&

@@ -492,6 +492,7 @@
   "filePreview.downloadNotUtf8": "Este archivo no es texto UTF-8, así que la vista previa difiere del archivo y no se puede descargar aquí. Usa Mostrar en Finder en el Mac.",
   "filePreview.downloadError": "No se pudo descargar el archivo",
   "message.handoffPaused": "en pausa para",
+  "message.notifiedTo": "notificado (sin despertar)",
   "chat.screenClear.action": "Limpiar pantalla",
   "chat.screenClear.restore": "Mostrar mensajes anteriores",
   "chat.screenClear.hidden": "{count} mensajes anteriores ocultos",

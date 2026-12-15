@@ -492,6 +492,7 @@
   "filePreview.downloadNotUtf8": "這個檔案不是 UTF-8 文字，預覽內容和原檔不同，無法在這裡下載。請在 Mac 上使用「在 Finder 中顯示」。",
   "filePreview.downloadError": "無法下載檔案",
   "message.handoffPaused": "暫停交給",
+  "message.notifiedTo": "已通知（未喚醒）",
   "chat.screenClear.action": "清除畫面",
   "chat.screenClear.restore": "顯示先前訊息",
   "chat.screenClear.hidden": "已隱藏 {count} 則較早的訊息",

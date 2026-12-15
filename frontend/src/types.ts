@@ -128,6 +128,8 @@ export interface Message {
   sendFailed?: string;
   /** On a user message: the held agent reply it passed on by hand. */
   handoffReleaseOf?: string;
+  /** An agent's notify/confirm send: posted to this member without waking it. */
+  notifiedTo?: string;
   /** Set when the backend posted an agent-to-agent handoff without waking the target. */
   handoffHeld?: {
     reason: string;

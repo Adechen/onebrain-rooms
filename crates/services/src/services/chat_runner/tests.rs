@@ -4761,7 +4761,7 @@ fn build_protocol_send_message_meta_includes_token_usage() {
         "you",
         0,
         Some("reply"),
-        Some("The receiver should reply."),
+        Some("Answers the receiver's earlier message."),
         Some(&token_usage),
         Some("gpt-5.5"),
     );
@@ -4800,7 +4800,7 @@ fn build_exact_markdown_prompt_includes_routed_message_intent_meaning() {
     let message = test_message_with_sender(
         ChatSenderType::Agent,
         Some(Uuid::new_v4()),
-        "@product Please confirm the delivery scope",
+        "@product The delivery scope looks good",
         json!({
             "sender": {
                 "label": "architect",
@@ -4834,7 +4834,12 @@ fn build_exact_markdown_prompt_includes_routed_message_intent_meaning() {
     );
 
     assert!(prompt.contains("- intent: confirm"));
-    assert!(prompt.contains("- intent_meaning: Explicit confirmation is required."));
+    assert!(prompt.contains(
+        "- intent_meaning: Confirmation or sign-off (for example LGTM). Informational only. Do not send a reply."
+    ));
+    assert!(prompt.contains(
+        "- response_requirement: Notification only. Do not send a reply or acknowledgment to the sender."
+    ));
     assert!(prompt.contains("## Team Protocol"));
     assert!(prompt.contains("Follow the team protocol."));
 }
@@ -5173,6 +5178,13 @@ fn build_exact_markdown_prompt_matches_expected_input_template() {
     assert!(prompt.contains("send.to"));
     assert!(prompt.contains(
         "Emit at most one `send` item for each `send.to` value per response, including `\"you\"` and every agent."
+    ));
+    assert!(prompt.contains(
+        "Only `request`, `reply` and `blocker` wake another member and cost them a full turn."
+    ));
+    assert!(prompt.contains("`notify` and `confirm` are posted without waking the member"));
+    assert!(prompt.contains(
+        "Do not send another member a message that only acknowledges, agrees or says thanks"
     ));
     assert!(prompt.contains(
         "Never emit multiple `send` items with the same `send.to`; combine their content into one complete Markdown message."

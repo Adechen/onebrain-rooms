@@ -929,6 +929,15 @@ impl ChatRunner {
         } else {
             markdown
                 .push_str("2. `send.to` must match a group member name or `\"you\"` (the user).\n");
+            markdown.push_str(
+                "   - Only `request`, `reply` and `blocker` wake another member and cost them a full turn. Use `request` when you need a member to act or answer, `reply` to answer a member's own message, and `blocker` when you are stuck and need their help.\n",
+            );
+            markdown.push_str(
+                "   - `notify` and `confirm` are posted without waking the member: use them for results, approvals (LGTM) or status that needs no action.\n",
+            );
+            markdown.push_str(
+                "   - Do not send another member a message that only acknowledges, agrees or says thanks; put it in `conclusion` instead.\n",
+            );
         }
         markdown.push_str(
             "3. Emit at most one `send` item for each `send.to` value per response, including `\"you\"` and every agent. Never emit multiple `send` items with the same `send.to`; combine their content into one complete Markdown message.\n",
@@ -1188,7 +1197,7 @@ impl ChatRunner {
             markdown.push_str("- intent_meaning: ");
             markdown.push_str(&meaning);
             markdown.push('\n');
-            if intent == "notify" {
+            if intent == "notify" || intent == "confirm" {
                 markdown.push_str(
                     "- response_requirement: Notification only. Do not send a reply or acknowledgment to the sender.\n",
                 );
@@ -2205,10 +2214,14 @@ impl ChatRunner {
     pub(super) fn protocol_send_intent_meaning(intent: &str) -> Option<&'static str> {
         match intent {
             "request" => Some("Ask for work or information."),
-            "reply" => Some("The receiver should reply."),
+            "reply" => Some(
+                "Answers the receiver's earlier message. Act on it only if it reports a problem or asks something new; do not acknowledge it.",
+            ),
             "notify" => Some("Informational only. Do not send a reply."),
-            "blocker" => Some("Report a blocking issue."),
-            "confirm" => Some("Explicit confirmation is required."),
+            "blocker" => Some("The sender is blocked and needs the receiver's help."),
+            "confirm" => Some(
+                "Confirmation or sign-off (for example LGTM). Informational only. Do not send a reply.",
+            ),
             _ => None,
         }
     }

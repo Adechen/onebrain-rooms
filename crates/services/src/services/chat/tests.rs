@@ -119,15 +119,29 @@ mod tests {
     }
 
     #[test]
-    fn parse_agent_send_mentions_routes_notify_intent() {
-        let mentions = parse_agent_send_mentions(&serde_json::json!({
-            "protocol": {
-                "type": "send",
-                "to": "researcher",
-                "intent": "notify"
-            }
-        }));
-        assert_eq!(mentions, vec!["researcher"]);
+    fn parse_agent_send_mentions_wakes_only_intents_that_ask_for_action() {
+        for intent in ["request", "reply", "blocker", " Blocker "] {
+            let mentions = parse_agent_send_mentions(&serde_json::json!({
+                "protocol": {
+                    "type": "send",
+                    "to": "researcher",
+                    "intent": intent
+                }
+            }));
+            assert_eq!(mentions, vec!["researcher"], "intent {intent:?} wakes");
+        }
+
+        // Pure information is posted but wakes nobody.
+        for intent in ["notify", "confirm"] {
+            let mentions = parse_agent_send_mentions(&serde_json::json!({
+                "protocol": {
+                    "type": "send",
+                    "to": "researcher",
+                    "intent": intent
+                }
+            }));
+            assert!(mentions.is_empty(), "intent {intent:?} must not wake");
+        }
 
         let mentions = parse_agent_send_mentions(&serde_json::json!({
             "protocol": {
@@ -1313,7 +1327,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_message_routes_agent_send_protocol_with_notify_intent() {
+    async fn create_message_does_not_route_agent_send_protocol_with_notify_intent() {
         let pool = setup_chat_message_pool().await;
         let session = create_active_session(&pool).await;
         let sender = create_agent_member(&pool, "planner").await;
@@ -1333,9 +1347,9 @@ mod tests {
             })),
         )
         .await
-        .expect("create notify-routed agent message");
+        .expect("create notify agent message");
 
-        assert_eq!(message.mentions.0, vec!["backend"]);
+        assert!(message.mentions.0.is_empty());
     }
 
     fn make_session_agent(state: ChatSessionAgentState) -> ChatSessionAgent {

@@ -196,6 +196,29 @@ export const protocolRawOutputFromMeta = (
   return typeof raw === 'string' && raw.trim() ? raw : undefined;
 };
 
+/** Send intents the backend posts without waking their target. */
+const NON_WAKING_SEND_INTENTS = new Set(['notify', 'confirm']);
+
+/**
+ * The member an agent's `notify`/`confirm` send was addressed to. Such a send is
+ * posted to the room but wakes nobody, so it must not read as a handoff.
+ * Messages that did wake their target (they carry mentions) return nothing.
+ */
+export const notifiedToFromMeta = (
+  meta: JsonValue | undefined,
+  mentions?: readonly string[],
+): string | undefined => {
+  if ((mentions ?? []).some((m) => m.trim())) return undefined;
+  const protocol = jsonObject(jsonObject(meta)?.protocol);
+  if (protocol?.type !== 'send') return undefined;
+  const intent = typeof protocol.intent === 'string' ? protocol.intent.trim().toLowerCase() : '';
+  if (!NON_WAKING_SEND_INTENTS.has(intent)) return undefined;
+  const target =
+    typeof protocol.to === 'string' ? protocol.to.trim().replace(/^@+/, '') : '';
+  if (!target || ['you', 'user', 'me'].includes(target.toLowerCase())) return undefined;
+  return target;
+};
+
 export const handoffHeldFromMeta = (
   meta: JsonValue | undefined,
   mentions?: readonly string[],
@@ -476,6 +499,10 @@ export const mapMessage = (
     interruption:
       backend.sender_type === 'agent' ? interruptionFromMeta(backend.meta) : undefined,
     handoffHeld: handoffHeldFromMeta(backend.meta, backend.mentions),
+    notifiedTo:
+      backend.sender_type === 'agent'
+        ? notifiedToFromMeta(backend.meta, backend.mentions)
+        : undefined,
     handoffReleaseOf: handoffReleaseOfFromMeta(backend.meta),
     protocolRetryWithdrawn: isWithdrawnProtocolRetryMeta(backend.meta) || undefined,
     protocolRawFallback: isProtocolRawFallbackMeta(backend.meta) || undefined,

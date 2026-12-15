@@ -492,6 +492,7 @@
   "filePreview.downloadNotUtf8": "이 파일은 UTF-8 텍스트가 아니어서 미리보기가 원본과 다르므로 여기서 다운로드할 수 없습니다. Mac에서 Finder에서 보기를 사용하세요.",
   "filePreview.downloadError": "파일을 다운로드할 수 없습니다",
   "message.handoffPaused": "넘김 보류:",
+  "message.notifiedTo": "알림만 (깨우지 않음):",
   "chat.screenClear.action": "화면 지우기",
   "chat.screenClear.restore": "이전 메시지 보기",
   "chat.screenClear.hidden": "이전 메시지 {count}개 숨김",

@@ -492,6 +492,7 @@
   "filePreview.downloadNotUtf8": "このファイルは UTF-8 テキストではないため、プレビューは元のファイルと異なり、ここではダウンロードできません。Mac で「Finder で表示」を使ってください。",
   "filePreview.downloadError": "ファイルをダウンロードできませんでした",
   "message.handoffPaused": "引き継ぎ保留",
+  "message.notifiedTo": "通知のみ（起動なし）",
   "chat.screenClear.action": "画面をクリア",
   "chat.screenClear.restore": "以前のメッセージを表示",
   "chat.screenClear.hidden": "以前のメッセージ {count} 件を非表示",
