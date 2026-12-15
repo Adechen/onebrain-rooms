@@ -134,6 +134,8 @@ export interface Message {
     target?: string;
     userMessages?: number;
   };
+  /** The retry this notice announced was stopped; the notice is hidden. */
+  protocolRetryWithdrawn?: boolean;
   /** The agent's raw text, kept because no retry produced a valid reply. */
   protocolRawFallback?: boolean;
   i18nKey?: string;
