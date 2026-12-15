@@ -99,17 +99,21 @@ impl Default for InboxItemListFilter {
 }
 
 impl InboxItem {
+    /// Unread items in a chat that still ask something of the user. A plain
+    /// "agent replied" notice (`chat_message`) is only news, never an
+    /// unfinished task, so it does not hold the next send.
     pub async fn pending_for_session(
         pool: &SqlitePool,
         session_id: Uuid,
     ) -> Result<Vec<Self>, sqlx::Error> {
-        Self::list(
-            pool,
-            &InboxItemListFilter {
-                session_id: Some(session_id),
-                ..Default::default()
-            },
-        )
+        sqlx::query_as::<_, Self>(&format!(
+            "SELECT {INBOX_ITEM_COLUMNS} FROM inbox_items \
+             WHERE session_id = ?1 AND read_at IS NULL AND archived_at IS NULL \
+             AND kind <> 'chat_message' \
+             ORDER BY created_at DESC, id DESC LIMIT 50"
+        ))
+        .bind(session_id)
+        .fetch_all(pool)
         .await
     }
 
@@ -348,13 +352,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_is_scoped_and_excludes_read_and_archived_items() {
+    async fn pending_is_scoped_and_excludes_read_archived_and_reply_notices() {
         let pool = setup_pool().await;
         let session = Uuid::new_v4();
-        for key in ["pending", "read", "archived", "other"] {
+        for key in ["pending", "read", "archived", "other", "replied"] {
             let mut data = upsert_data(key, key);
             if key != "other" {
                 data.session_id = Some(session);
+            }
+            if key == "replied" {
+                data.kind = "chat_message".to_string();
+                data.severity = InboxItemSeverity::Info;
             }
             let item = InboxItem::upsert(&pool, &data, Uuid::new_v4())
                 .await

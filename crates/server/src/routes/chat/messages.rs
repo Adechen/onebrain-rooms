@@ -286,6 +286,18 @@ async fn admit_free_chat(
     } else {
         None
     };
+    if is_free_chat && *sender_type == ChatSenderType::User && force {
+        // "Dispatch anyway" acknowledges what was listed: mark it read so the
+        // same items do not stop every later send in this chat.
+        let inbox = services::services::inbox::InboxService::new();
+        let ids: Vec<Uuid> = inbox
+            .pending_for_session(pool, session_id)
+            .await?
+            .iter()
+            .map(|item| item.id)
+            .collect();
+        inbox.mark_many_read(pool, &ids).await?;
+    }
     if is_free_chat && *sender_type == ChatSenderType::User && !force {
         let key = services::services::chat::normalized_client_message_id(meta)?;
         let replay = match key {
@@ -1128,6 +1140,36 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        drop(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false)
+                .await
+                .unwrap(),
+        );
+
+        // "Agent replied" notices are news, not unfinished work.
+        let insert = |kind: &'static str| {
+            sqlx::query("INSERT INTO inbox_items (id, session_id, kind, severity, title, source_type, dedupe_key, created_at, updated_at) VALUES (?1, ?2, ?3, 'info', 'x', 'chat_message', 'k' || hex(?1), datetime('now'), datetime('now'))")
+                .bind(uuid::Uuid::new_v4())
+                .bind(session)
+                .bind(kind)
+        };
+        insert("chat_message").execute(&pool).await.unwrap();
+        drop(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false)
+                .await
+                .unwrap(),
+        );
+        // A real leftover holds the send once; "dispatch anyway" clears it.
+        insert("chat_agent_failed").execute(&pool).await.unwrap();
+        assert!(matches!(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false).await,
+            Err(crate::error::ApiError::NeedsAck(_))
+        ));
+        drop(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), true)
+                .await
+                .unwrap(),
+        );
         drop(
             admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false)
                 .await
