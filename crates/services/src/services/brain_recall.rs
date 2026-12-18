@@ -1090,8 +1090,10 @@ pub async fn ingest_from_roots(
     })
 }
 
-/// Index OneBrain's own chat messages after a stable `(created_at, id)`
-/// cursor kept in the `files` state. A row offset (the old cursor) skipped new
+/// Index OneBrain's own chat messages after a `created_at` cursor kept in
+/// the `files` state, with the ids already indexed at that exact time: a
+/// message written later in the same millisecond is still picked up, and one
+/// already indexed is skipped. A row offset (the old cursor) skipped new
 /// messages once older ones were deleted; state without a cursor is reindexed
 /// from the start, which also replaces rows saved with an empty session id.
 async fn ingest_onebrain_chat_messages(
@@ -1105,48 +1107,46 @@ async fn ingest_onebrain_chat_messages(
         0,
         Value::Object(Default::default()),
     ));
-    let cursor = state
+    let cursor: Option<(String, HashSet<Uuid>)> = state
         .get("after_created_at")
         .and_then(Value::as_str)
-        .zip(
-            state
-                .get("after_id")
-                .and_then(Value::as_str)
-                .and_then(|id| Uuid::parse_str(id).ok()),
-        );
+        .zip(state.get("ids_at_cursor").and_then(Value::as_array))
+        .map(|(at, ids)| {
+            let ids = ids
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+            (at.to_string(), ids)
+        });
     let mut seq = state.get("seq").and_then(Value::as_i64).unwrap_or(0);
     let reindex = cursor.is_none();
     if reindex {
         seq = 0;
     }
 
-    let rows_res = match cursor {
-        Some((created_at, id)) => {
-            sqlx::query(
-                "SELECT id, session_id, sender_type, content, created_at
-                 FROM chat_messages
-                 WHERE created_at > ?1 OR (created_at = ?1 AND id > ?2)
-                 ORDER BY created_at ASC, id ASC",
-            )
-            .bind(created_at)
-            .bind(id)
-            .fetch_all(app_pool)
-            .await
-        }
-        None => {
-            sqlx::query(
-                "SELECT id, session_id, sender_type, content, created_at
-                 FROM chat_messages
-                 ORDER BY created_at ASC, id ASC",
-            )
-            .fetch_all(app_pool)
-            .await
-        }
-    };
-
-    let Ok(rows) = rows_res else {
-        return Ok((0, 0));
-    };
+    // A failed read is an error, not "nothing new": the sync must not be
+    // recorded as a success with the chat left out.
+    let rows = sqlx::query(
+        "SELECT id, session_id, sender_type, content, created_at
+         FROM chat_messages
+         WHERE created_at >= ?1
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(cursor.as_ref().map_or("", |(at, _)| at.as_str()))
+    .fetch_all(app_pool)
+    .await?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| {
+            let Some((at, ids)) = &cursor else {
+                return true;
+            };
+            let ts: String = row.try_get("created_at").unwrap_or_default();
+            let id = row.try_get::<Uuid, _>("id").ok();
+            !(ts == *at && id.is_some_and(|id| ids.contains(&id)))
+        })
+        .collect();
     if rows.is_empty() && !reindex {
         return Ok((0, 0));
     }
@@ -1159,14 +1159,18 @@ async fn ingest_onebrain_chat_messages(
     }
     let mut added = 0usize;
     let mut redactions = 0usize;
-    let mut last: Option<(String, Uuid)> = None;
+    let (mut cursor_at, mut ids_at_cursor) = cursor.unwrap_or_default();
 
     for row in &rows {
         let ts: String = row.try_get("created_at").unwrap_or_default();
         let Ok(id) = row.try_get::<Uuid, _>("id") else {
             continue;
         };
-        last = Some((ts.clone(), id));
+        if ts != cursor_at {
+            cursor_at = ts.clone();
+            ids_at_cursor.clear();
+        }
+        ids_at_cursor.insert(id);
         seq += 1;
         let Ok(session_uuid) = row.try_get::<Uuid, _>("session_id") else {
             continue;
@@ -1213,22 +1217,13 @@ async fn ingest_onebrain_chat_messages(
         }
     }
 
-    let mut next_state = serde_json::json!({ "seq": seq });
-    match (last, cursor) {
-        (Some((created_at, id)), _) => {
-            next_state["after_created_at"] = Value::from(created_at);
-            next_state["after_id"] = Value::from(id.to_string());
-        }
-        (None, Some((created_at, id))) => {
-            next_state["after_created_at"] = Value::from(created_at);
-            next_state["after_id"] = Value::from(id.to_string());
-        }
-        // Nothing to index yet: an empty cursor that matches every row.
-        (None, None) => {
-            next_state["after_created_at"] = Value::from("");
-            next_state["after_id"] = Value::from(Uuid::nil().to_string());
-        }
-    }
+    let mut ids: Vec<String> = ids_at_cursor.iter().map(Uuid::to_string).collect();
+    ids.sort();
+    let next_state = serde_json::json!({
+        "seq": seq,
+        "after_created_at": cursor_at,
+        "ids_at_cursor": ids,
+    });
     sqlx::query(
         "INSERT INTO files(path, agent, offset, size, state) VALUES (?, 'onebrain', ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, size=excluded.size, state=excluded.state",
@@ -2023,9 +2018,18 @@ mod tests {
         let session = Uuid::new_v4();
         let a = Uuid::new_v4();
         add_chat(&app, a, session, "alpha note", "2026-12-18 01:00:00.000").await;
-        add_chat(&app, Uuid::new_v4(), session, "bravo note", "2026-12-18 02:00:00.000").await;
+        add_chat(
+            &app,
+            Uuid::new_v4(),
+            session,
+            "bravo note",
+            "2026-12-18 02:00:00.000",
+        )
+        .await;
         let none = HashSet::new();
-        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none).await.unwrap();
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none)
+            .await
+            .unwrap();
         assert_eq!(added, 2);
 
         sqlx::query("DELETE FROM chat_messages WHERE id = ?")
@@ -2033,11 +2037,22 @@ mod tests {
             .execute(&app)
             .await
             .unwrap();
-        add_chat(&app, Uuid::new_v4(), session, "charlie note", "2026-12-18 03:00:00.000").await;
-        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none).await.unwrap();
+        add_chat(
+            &app,
+            Uuid::new_v4(),
+            session,
+            "charlie note",
+            "2026-12-18 03:00:00.000",
+        )
+        .await;
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none)
+            .await
+            .unwrap();
         assert_eq!(added, 1);
         // Nothing new: a third pass adds nothing.
-        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none).await.unwrap();
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none)
+            .await
+            .unwrap();
         assert_eq!(added, 0);
 
         let rows = onebrain_rows(&pool).await;
@@ -2054,8 +2069,22 @@ mod tests {
             .unwrap();
         let app = chat_app_pool().await;
         let session = Uuid::new_v4();
-        add_chat(&app, Uuid::new_v4(), session, "alpha note", "2026-12-18 01:00:00.000").await;
-        add_chat(&app, Uuid::new_v4(), session, "bravo note", "2026-12-18 02:00:00.000").await;
+        add_chat(
+            &app,
+            Uuid::new_v4(),
+            session,
+            "alpha note",
+            "2026-12-18 01:00:00.000",
+        )
+        .await;
+        add_chat(
+            &app,
+            Uuid::new_v4(),
+            session,
+            "bravo note",
+            "2026-12-18 02:00:00.000",
+        )
+        .await;
         // What the old offset cursor left behind: rows with no session id.
         sqlx::query(
             "INSERT INTO messages(agent, session, cwd, domain, ts, role, path, line, text, redactions)
@@ -2084,6 +2113,53 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(state["after_created_at"], "2026-12-18 02:00:00.000");
+    }
+
+    #[tokio::test]
+    async fn a_message_written_later_in_the_same_millisecond_is_still_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let app = chat_app_pool().await;
+        let session = Uuid::new_v4();
+        let at = "2026-12-18 01:00:00.000";
+        let high = Uuid::from_u128(u128::MAX);
+        let low = Uuid::from_u128(1);
+        let none = HashSet::new();
+        add_chat(&app, high, session, "high note", at).await;
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none)
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        add_chat(&app, low, session, "low note", at).await;
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none)
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none)
+            .await
+            .unwrap();
+        assert_eq!(added, 0);
+        assert_eq!(onebrain_rows(&pool).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_chat_read_fails_the_ingest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let app = chat_app_pool().await;
+        sqlx::query("DROP TABLE chat_messages")
+            .execute(&app)
+            .await
+            .unwrap();
+        assert!(
+            ingest_onebrain_chat_messages(&pool, &app, &HashSet::new())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

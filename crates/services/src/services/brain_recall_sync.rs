@@ -1,14 +1,15 @@
 //! Keeps the Brain Recall index fresh without anyone pressing the button.
 //!
 //! One background loop checks once a minute, starting five minutes after the
-//! app opens. It syncs when the last sync is six hours old, or when the group
-//! chat has been quiet for five minutes after new messages. Times are wall
+//! app opens. It syncs when the last sync is six hours old, or once new
+//! messages have come in and every agent run has been over for five minutes
+//! (a run that writes no message for a while still counts as busy). Times are wall
 //! clock, so a Mac that slept through a check catches up once on wake. Manual
 //! and background ingests share `sync`, and the ingest lock in
 //! `brain_recall` runs them one at a time. Only local files are read: no model
 //! is called, so a sync costs no tokens.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
@@ -24,10 +25,11 @@ const QUIET_MINUTES: i64 = 5;
 const FALLBACK_HOURS: i64 = 6;
 const RETRY_MINUTES: i64 = 30;
 
-static SYNCING: AtomicBool = AtomicBool::new(false);
+/// How many syncs are running or waiting for the ingest lock.
+static SYNCING: AtomicUsize = AtomicUsize::new(0);
 
 pub fn is_syncing() -> bool {
-    SYNCING.load(Ordering::SeqCst)
+    SYNCING.load(Ordering::SeqCst) > 0
 }
 
 /// The user's choice when they made one; otherwise on for anyone who has
@@ -53,14 +55,14 @@ struct SyncingFlag;
 
 impl SyncingFlag {
     fn raise() -> Self {
-        SYNCING.store(true, Ordering::SeqCst);
+        SYNCING.fetch_add(1, Ordering::SeqCst);
         Self
     }
 }
 
 impl Drop for SyncingFlag {
     fn drop(&mut self) {
-        SYNCING.store(false, Ordering::SeqCst);
+        SYNCING.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -88,9 +90,9 @@ pub async fn sync(
 struct Schedule {
     /// The newest chat message seen so far.
     seen_activity: Option<String>,
-    /// When new chat messages last showed up.
+    /// When new chat messages last showed up or a run was last seen going.
     last_activity: Option<DateTime<Utc>>,
-    /// New messages arrived since the last sync.
+    /// Something changed since the last successful sync.
     dirty: bool,
     /// After a failed sync, wait until then before trying again.
     retry_after: Option<DateTime<Utc>>,
@@ -103,6 +105,26 @@ impl Schedule {
             self.last_activity = Some(now);
             self.dirty = true;
         }
+    }
+
+    /// A running agent is activity even while it writes nothing, so the
+    /// five quiet minutes start when the last run ends.
+    fn note_running(&mut self, running: bool, now: DateTime<Utc>) {
+        if running {
+            self.last_activity = Some(now);
+            self.dirty = true;
+        }
+    }
+
+    fn succeeded(&mut self) {
+        self.dirty = false;
+        self.retry_after = None;
+    }
+
+    /// `dirty` stays set, so the sync runs again once the wait is over even
+    /// when the last success is recent.
+    fn failed(&mut self, now: DateTime<Utc>) {
+        self.retry_after = Some(now + Duration::minutes(RETRY_MINUTES));
     }
 
     /// Sync when the chat is quiet and either it changed or the last sync is
@@ -127,9 +149,31 @@ async fn latest_chat_activity(app_pool: &SqlitePool) -> Option<String> {
         .flatten()
 }
 
-async fn tick(app_pool: &SqlitePool, schedule: &mut Schedule) -> Result<(), BrainRecallError> {
+/// Whether any agent run is going. Waiting for an approval is not counted:
+/// that can last hours and the run writes nothing meanwhile. A state set
+/// before this server started is left over from a crash (no run outlives the
+/// server) and would otherwise hold every sync back until that member is
+/// touched again.
+async fn any_run_active(app_pool: &SqlitePool, started_at: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS(SELECT 1 FROM chat_session_agents
+         WHERE state IN ('running', 'stopping') AND updated_at >= ?)",
+    )
+    .bind(started_at)
+    .fetch_one(app_pool)
+    .await
+    .map(|active| active != 0)
+    .unwrap_or(false)
+}
+
+async fn tick(
+    app_pool: &SqlitePool,
+    started_at: &str,
+    schedule: &mut Schedule,
+) -> Result<(), BrainRecallError> {
     let now = Utc::now();
     schedule.note_activity(latest_chat_activity(app_pool).await, now);
+    schedule.note_running(any_run_active(app_pool, started_at).await, now);
     let pool = brain_recall::shared_recall_pool().await?;
     if !auto_sync_enabled(&pool).await? {
         return Ok(());
@@ -141,17 +185,16 @@ async fn tick(app_pool: &SqlitePool, schedule: &mut Schedule) -> Result<(), Brai
     if !schedule.due(last_synced_at, now) {
         return Ok(());
     }
-    schedule.dirty = false;
     match sync(&pool, Some(app_pool)).await {
         Ok(result) => {
-            schedule.retry_after = None;
+            schedule.succeeded();
             tracing::debug!(
                 "Brain Recall background sync added {} messages",
                 result.messages_added
             );
         }
         Err(err) => {
-            schedule.retry_after = Some(Utc::now() + Duration::minutes(RETRY_MINUTES));
+            schedule.failed(Utc::now());
             tracing::warn!("Brain Recall background sync failed: {err}");
         }
     }
@@ -160,6 +203,8 @@ async fn tick(app_pool: &SqlitePool, schedule: &mut Schedule) -> Result<(), Brai
 
 /// Start the background loop. Call once, at server start.
 pub fn spawn(app_pool: SqlitePool) {
+    // In the format SQLite's datetime('now', 'subsec') writes.
+    let started_at = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
     tokio::spawn(async move {
         // Messages already there at start are not new activity.
         let mut schedule = Schedule {
@@ -171,7 +216,7 @@ pub fn spawn(app_pool: SqlitePool) {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            if let Err(err) = tick(&app_pool, &mut schedule).await {
+            if let Err(err) = tick(&app_pool, &started_at, &mut schedule).await {
                 tracing::warn!("Brain Recall background check failed: {err}");
             }
         }
@@ -187,6 +232,35 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc)
             + Duration::minutes(minutes)
+    }
+
+    #[tokio::test]
+    async fn a_run_left_running_by_a_crash_is_not_busy() {
+        let app = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE chat_session_agents (state TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&app)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_session_agents VALUES ('running', '2026-12-18 01:00:00.000')",
+        )
+        .execute(&app)
+        .await
+        .unwrap();
+        assert!(!any_run_active(&app, "2026-12-18 02:00:00.000").await);
+        sqlx::query(
+            "INSERT INTO chat_session_agents VALUES ('running', '2026-12-18 02:30:00.000')",
+        )
+        .execute(&app)
+        .await
+        .unwrap();
+        assert!(any_run_active(&app, "2026-12-18 02:00:00.000").await);
     }
 
     #[test]
@@ -220,5 +294,35 @@ mod tests {
         schedule.retry_after = Some(at(8 * 60));
         assert!(!schedule.due(Some(at(0)), at(7 * 60 + 30)));
         assert!(schedule.due(Some(at(0)), at(8 * 60)));
+    }
+
+    #[test]
+    fn a_failed_sync_retries_after_30_minutes_even_after_a_recent_success() {
+        let mut schedule = Schedule::default();
+        schedule.note_activity(Some("a".into()), at(10));
+        assert!(schedule.due(Some(at(0)), at(15)));
+        schedule.failed(at(15));
+        assert!(!schedule.due(Some(at(0)), at(30)));
+        assert!(schedule.due(Some(at(0)), at(45)));
+        schedule.succeeded();
+        assert!(!schedule.due(Some(at(45)), at(60)));
+    }
+
+    #[test]
+    fn a_silent_run_keeps_the_sync_waiting_until_five_minutes_after_it_ends() {
+        let mut schedule = Schedule::default();
+        schedule.note_activity(Some("a".into()), at(0));
+        // The run compiles for 20 minutes without writing a message.
+        for minute in 1..=20 {
+            schedule.note_running(true, at(minute));
+            assert!(!schedule.due(Some(at(0)), at(minute)));
+        }
+        schedule.note_running(false, at(21));
+        assert!(!schedule.due(Some(at(0)), at(24)));
+        assert!(schedule.due(Some(at(0)), at(25)));
+        // A run also holds back the six-hour sync.
+        let mut busy = Schedule::default();
+        busy.note_running(true, at(7 * 60));
+        assert!(!busy.due(Some(at(0)), at(7 * 60)));
     }
 }
