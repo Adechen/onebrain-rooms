@@ -1759,6 +1759,13 @@ export const brainApi = {
     handleApiResponse<BrainRecallIngestResponse>(
       await makeRequest(`/api/chat/brain/recall/ingest`, { method: "POST" }),
     ),
+  recallSetAutoSync: async (enabled: boolean): Promise<void> =>
+    handleApiResponse<void>(
+      await makeRequest(`/api/chat/brain/recall/auto-sync`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      }),
+    ),
   recallSearch: async (params: {
     q: string;
     limit?: number;

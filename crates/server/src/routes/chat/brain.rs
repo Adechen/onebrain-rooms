@@ -19,6 +19,7 @@ use services::services::{
         BrainRecallPromoteRequest, BrainRecallPromoteResponse, BrainRecallSearchResponse,
         BrainRecallStats, SearchQueryOptions,
     },
+    brain_recall_sync,
 };
 use ts_rs::TS;
 use utils::response::ApiResponse;
@@ -158,10 +159,25 @@ pub async fn ingest_brain_recall(
     State(deployment): State<DeploymentImpl>,
 ) -> Result<ResponseJson<ApiResponse<BrainRecallIngestResponse>>, ApiError> {
     let pool = brain_recall::shared_recall_pool().await.map_err(bad)?;
-    let result = brain_recall::ingest_all(&pool, Some(&deployment.db().pool))
+    let result = brain_recall_sync::sync(&pool, Some(&deployment.db().pool))
         .await
         .map_err(bad)?;
     Ok(ResponseJson(ApiResponse::success(result)))
+}
+
+#[derive(Debug, Deserialize, TS)]
+pub struct BrainRecallAutoSyncRequest {
+    pub enabled: bool,
+}
+
+pub async fn set_brain_recall_auto_sync(
+    Json(request): Json<BrainRecallAutoSyncRequest>,
+) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    let pool = brain_recall::shared_recall_pool().await.map_err(bad)?;
+    brain_recall_sync::set_auto_sync(&pool, request.enabled)
+        .await
+        .map_err(bad)?;
+    Ok(ResponseJson(ApiResponse::success(())))
 }
 
 pub async fn search_brain_recall(

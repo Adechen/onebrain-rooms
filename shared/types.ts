@@ -931,9 +931,27 @@ export type BrainRecallHit = { id: number, agent: string, session: string, cwd: 
 
 export type BrainRecallSearchResponse = { query: string, notice: string, query_ms: number, total_tokens: number, hits: Array<BrainRecallHit>, };
 
-export type BrainRecallStats = { db_path: string, db_size_bytes: number, total_sessions: number, total_messages: number, total_files: number, total_redactions: number, forgotten_count: number, agents: Array<string>, domains: Array<string>, };
+export type BrainRecallStats = { db_path: string, db_size_bytes: number, total_sessions: number, total_messages: number, total_files: number, total_redactions: number, forgotten_count: number, agents: Array<string>, domains: Array<string>,
+/**
+ * Whether the index refreshes itself in the background.
+ */
+auto_sync: boolean,
+/**
+ * An ingest (manual or background) is running now.
+ */
+syncing: boolean,
+/**
+ * RFC 3339 time of the last ingest that finished.
+ */
+last_synced_at: string | null,
+/**
+ * Why the last ingest failed, until one succeeds.
+ */
+last_sync_error: string | null, };
 
 export type BrainRecallIngestResponse = { files_scanned: number, files_updated: number, messages_added: number, redactions: number, duration_ms: number, };
+
+export type BrainRecallAutoSyncRequest = { enabled: boolean, };
 
 export type BrainRecallForgetRequest = { session_id: string, };
 

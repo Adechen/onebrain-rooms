@@ -19,6 +19,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { formatSyncedAt } from '@/lib/formatSyncedAt';
 import { brainApi } from '@/lib/api';
 import { notifyChatInputPrefill } from '@/lib/chatInputPrefill';
 import { useWorkspace } from '@/context/WorkspaceContext';
@@ -94,6 +95,15 @@ export function BrainPage() {
     void reload();
     void loadRecallStats();
   }, [reload, loadRecallStats]);
+  // A background sync shows as "syncing" until it finishes.
+  const recallSyncing = recallStats?.syncing ?? false;
+  useEffect(() => {
+    if (!recallSyncing) return;
+    const timer = window.setInterval(() => {
+      void brainApi.recallStats().then(setRecallStats).catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [recallSyncing]);
 
   const runRecallSearch = useCallback(
     async (qOverride?: string) => {
@@ -391,6 +401,21 @@ export function BrainPage() {
               <div className="ui-panel"><strong>{recallStats.total_redactions}</strong><span>{zh ? (locale === 'zh-TW' ? '已攔截金鑰脫敏次數' : '已拦截密钥脱敏次数') : 'secrets redacted before store'}</span></div>
               <div className="ui-panel"><strong>{(recallStats.db_size_bytes / (1024 * 1024)).toFixed(1)} MB</strong><span>{zh ? (locale === 'zh-TW' ? '證據庫大小（0 LLM 成本）' : '证据库大小（0 LLM 成本）') : 'evidence index size (0 LLM cost)'}</span></div>
             </div>
+          )}
+          {recallStats && (recallStats.syncing || recallStats.last_synced_at || recallStats.last_sync_error) && (
+            <p className="ui-recall-sync-status" role={recallStats.last_sync_error ? 'alert' : undefined}>
+              {recallStats.syncing
+                ? (zh ? '索引同步中…' : 'Syncing the index…')
+                : recallStats.last_sync_error
+                  ? (zh ? (locale === 'zh-TW' ? `上次同步失敗：${recallStats.last_sync_error}` : `上次同步失败：${recallStats.last_sync_error}`) : `Last sync failed: ${recallStats.last_sync_error}`)
+                  : (zh ? `上次同步：${formatSyncedAt(recallStats.last_synced_at, locale)}` : `Last synced ${formatSyncedAt(recallStats.last_synced_at, locale)}`)}
+              {recallStats.auto_sync && !recallStats.syncing && !recallStats.last_sync_error && (zh ? (locale === 'zh-TW' ? ' · 背景自動更新已開啟' : ' · 后台自动更新已开启') : ' · auto-sync on')}
+              {recallStats.last_sync_error && !recallStats.syncing && (
+                <button type="button" disabled={ingestingRecall} onClick={() => void runRecallIngest()}>
+                  {zh ? (locale === 'zh-TW' ? '重試' : '重试') : 'Retry'}
+                </button>
+              )}
+            </p>
           )}
 
           <form

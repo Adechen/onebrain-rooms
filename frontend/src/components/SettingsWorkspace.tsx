@@ -2,6 +2,7 @@ import { LanAccessSettings } from "./LanAccessSettings";
 import { ApprovalRulesSettings } from "./ApprovalRulesSettings";
 import { ProjectDenyRulesSettings } from "./ProjectDenyRulesSettings";
 import { ContextEconomySettings } from "./ContextEconomySettings";
+import { RecallAutoSyncSettings } from "./RecallAutoSyncSettings";
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -916,6 +917,7 @@ export const SettingsWorkspace: React.FC = () => {
             </section>
 
             <ContextEconomySettings />
+            <RecallAutoSyncSettings />
             <LanAccessSettings />
             <ApprovalRulesSettings />
             <ProjectDenyRulesSettings />

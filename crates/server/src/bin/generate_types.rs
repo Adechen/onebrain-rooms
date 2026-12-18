@@ -355,6 +355,7 @@ fn generate_types_content() -> String {
         services::services::brain_recall::BrainRecallSearchResponse::decl(),
         services::services::brain_recall::BrainRecallStats::decl(),
         services::services::brain_recall::BrainRecallIngestResponse::decl(),
+        server::routes::chat::brain::BrainRecallAutoSyncRequest::decl(),
         services::services::brain_recall::BrainRecallForgetRequest::decl(),
         services::services::brain_recall::BrainRecallForgetResponse::decl(),
         services::services::brain_recall::BrainRecallPromoteRequest::decl(),

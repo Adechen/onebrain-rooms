@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowUpRight, Database, Loader2, Quote, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import { brainApi } from '@/lib/api';
+import { formatSyncedAt } from '@/lib/formatSyncedAt';
 import { notifyChatInputPrefill } from '@/lib/chatInputPrefill';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import type { BrainRecallHit, BrainRecallSearchResponse, BrainRecallStats } from '../../../shared/types';
@@ -146,6 +147,11 @@ export function RecallQuickSheet({
             ? (zh
                 ? (locale === 'zh-TW' ? `已收錄 ${stats.total_sessions} 個對話/記憶 · ${stats.total_messages} 條片段 · 已攔截金鑰 ${stats.total_redactions} 處（0 LLM 成本）` : `已收录 ${stats.total_sessions} 个会话/记忆 · ${stats.total_messages} 条片段 · 已拦截密钥 ${stats.total_redactions} 处（0 LLM 成本）`)
                 : `${stats.total_sessions} sessions/files · ${stats.total_messages} chunks · ${stats.total_redactions} secrets redacted`)
+              + (stats.syncing
+                ? (zh ? ' · 同步中…' : ' · syncing…')
+                : stats.last_synced_at
+                  ? (zh ? ` · 上次同步 ${formatSyncedAt(stats.last_synced_at, locale)}` : ` · last synced ${formatSyncedAt(stats.last_synced_at, locale)}`)
+                  : '')
             : (zh ? (locale === 'zh-TW' ? '毫秒級全文檢索過往對話與原生記憶，一鍵引用進目前群聊。' : '毫秒级全文检索过往对话与原生记忆，一键引用进当前群聊。') : 'Sub-millisecond search over past sessions and native memories.')}
         </p>
 

@@ -343,6 +343,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
                     "/brain/recall/ingest",
                     axum::routing::post(brain::ingest_brain_recall),
                 )
+                .route(
+                    "/brain/recall/auto-sync",
+                    axum::routing::put(brain::set_brain_recall_auto_sync),
+                )
                 .route("/brain/recall/search", get(brain::search_brain_recall))
                 .route(
                     "/brain/recall/forget",

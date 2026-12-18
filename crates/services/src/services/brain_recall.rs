@@ -104,6 +104,14 @@ pub struct BrainRecallStats {
     pub forgotten_count: i64,
     pub agents: Vec<String>,
     pub domains: Vec<String>,
+    /// Whether the index refreshes itself in the background.
+    pub auto_sync: bool,
+    /// An ingest (manual or background) is running now.
+    pub syncing: bool,
+    /// RFC 3339 time of the last ingest that finished.
+    pub last_synced_at: Option<String>,
+    /// Why the last ingest failed, until one succeeds.
+    pub last_sync_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -226,6 +234,7 @@ async fn ensure_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "CREATE INDEX IF NOT EXISTS messages_session ON messages(session, id)",
         "CREATE INDEX IF NOT EXISTS messages_path ON messages(path)",
         "CREATE TABLE IF NOT EXISTS forgotten (session TEXT PRIMARY KEY, at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
             text, content='messages', content_rowid='id', tokenize='trigram'
         )",
@@ -1567,7 +1576,45 @@ pub async fn get_stats(
         forgotten_count,
         agents,
         domains,
+        auto_sync: super::brain_recall_sync::auto_sync_enabled(pool).await?,
+        syncing: super::brain_recall_sync::is_syncing(),
+        last_synced_at: meta_get(pool, META_LAST_SYNCED_AT).await?,
+        last_sync_error: meta_get(pool, META_LAST_SYNC_ERROR).await?,
     })
+}
+
+pub(crate) const META_AUTO_SYNC: &str = "auto_sync";
+pub(crate) const META_LAST_SYNCED_AT: &str = "last_synced_at";
+pub(crate) const META_LAST_SYNC_ERROR: &str = "last_sync_error";
+
+pub(crate) async fn meta_get(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT value FROM meta WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+}
+
+pub(crate) async fn meta_set(
+    pool: &SqlitePool,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    match value {
+        Some(value) => {
+            sqlx::query("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)")
+                .bind(key)
+                .bind(value)
+                .execute(pool)
+                .await?
+        }
+        None => {
+            sqlx::query("DELETE FROM meta WHERE key = ?")
+                .bind(key)
+                .execute(pool)
+                .await?
+        }
+    };
+    Ok(())
 }
 
 pub async fn forget_session(
