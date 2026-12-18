@@ -170,8 +170,11 @@ export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnc
     // open) and is only as tall as what the keyboard leaves visible.
     const inFrame = portalTarget === appScale.portalRoot;
     const frameTop = inFrame ? keyboardViewportTop() : 0;
+    // The root's clientHeight is already in frame units (unscaled).
     const viewportHeight =
-      ((inFrame && portalTarget instanceof HTMLElement && portalTarget.clientHeight) || window.innerHeight) / scale;
+      inFrame && portalTarget instanceof HTMLElement && portalTarget.clientHeight
+        ? portalTarget.clientHeight
+        : window.innerHeight / scale;
     const left = Math.min(Math.max(8, anchor.x / scale), Math.max(8, viewportWidth - MENU_WIDTH - 8));
     const top = Math.min(Math.max(8, (anchor.y - frameTop) / scale), Math.max(8, viewportHeight - MENU_HEIGHT - 8));
     const session = anchor.session;
