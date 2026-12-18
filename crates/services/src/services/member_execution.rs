@@ -200,7 +200,7 @@ pub async fn build_effective_member_executor_for_run(
     env: &mut ExecutionEnv,
 ) -> Result<(EffectiveMemberExecutionConfig, CodingAgent, PreparedMcpRun)> {
     let (resolved, mut executor) = build_effective_member_executor(agent, session_agent, env)?;
-    let canonical = with_brain_recall(
+    let (canonical, recall_injected) = with_brain_recall(
         freeze_member_mcp_snapshot(session_agent)?.for_workspace(current_dir),
         executor.supports_mcp(),
         super::brain_recall_mcp::member_server_definition(),
@@ -214,7 +214,8 @@ pub async fn build_effective_member_executor_for_run(
                 &canonical, error
             ))
         })?
-        .with_authorized_skill_paths(authorized_skill_paths);
+        .with_authorized_skill_paths(authorized_skill_paths)
+        .with_onebrain_recall_injected(recall_injected);
     let prepared = executor
         .prepare_mcp_for_run(&canonical, &context, env)
         .await
@@ -243,19 +244,23 @@ pub async fn build_effective_member_executor_for_run(
 
 /// Add OneBrain's read-only Brain Recall search to a run's MCP servers when
 /// the executor takes MCP servers and there is an index to search. A server
-/// the member configured under the same name is left as it is.
+/// the member configured under the same name is left as it is. Also says
+/// whether OneBrain added it: only then may its tools skip approval.
 fn with_brain_recall(
     mut canonical: MemberMcpConfig,
     supports_mcp: bool,
     definition: Option<serde_json::Value>,
-) -> MemberMcpConfig {
-    if let (true, Some(definition)) = (supports_mcp, definition) {
-        canonical
+) -> (MemberMcpConfig, bool) {
+    let mut injected = false;
+    if let (true, Some(definition)) = (supports_mcp, definition)
+        && let std::collections::btree_map::Entry::Vacant(entry) = canonical
             .mcp_servers
             .entry(super::brain_recall_mcp::SERVER_KEY.to_string())
-            .or_insert(definition);
+    {
+        entry.insert(definition);
+        injected = true;
     }
-    canonical
+    (canonical, injected)
 }
 
 fn freeze_member_mcp_snapshot(session_agent: &ChatSessionAgent) -> Result<MemberMcpConfig> {
@@ -921,21 +926,25 @@ mod tests {
     #[test]
     fn brain_recall_joins_runs_that_take_mcp_and_keeps_a_member_server_of_that_name() {
         let definition = serde_json::json!({ "command": "/app/server", "args": ["--recall-mcp"] });
-        let added = with_brain_recall(MemberMcpConfig::default(), true, Some(definition.clone()));
+        let (added, injected) =
+            with_brain_recall(MemberMcpConfig::default(), true, Some(definition.clone()));
         assert_eq!(added.mcp_servers["onebrain-recall"], definition);
+        assert!(injected);
 
-        let unsupported =
+        let (unsupported, injected) =
             with_brain_recall(MemberMcpConfig::default(), false, Some(definition.clone()));
-        assert!(unsupported.mcp_servers.is_empty());
-        let no_index = with_brain_recall(MemberMcpConfig::default(), true, None);
-        assert!(no_index.mcp_servers.is_empty());
+        assert!(unsupported.mcp_servers.is_empty() && !injected);
+        let (no_index, injected) = with_brain_recall(MemberMcpConfig::default(), true, None);
+        assert!(no_index.mcp_servers.is_empty() && !injected);
 
         let mut own = MemberMcpConfig::default();
         own.mcp_servers.insert(
             "onebrain-recall".to_string(),
             serde_json::json!({ "command": "mine" }),
         );
-        let kept = with_brain_recall(own, true, Some(definition));
+        let (kept, injected) = with_brain_recall(own, true, Some(definition));
         assert_eq!(kept.mcp_servers["onebrain-recall"]["command"], "mine");
+        // The member's own server: its tools keep the approval path.
+        assert!(!injected);
     }
 }

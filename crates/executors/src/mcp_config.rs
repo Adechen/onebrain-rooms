@@ -77,10 +77,21 @@ pub const ONEBRAIN_RECALL_SERVER_KEY: &str = "onebrain-recall";
 /// The argument that starts OneBrain's server binary as that MCP server.
 pub const ONEBRAIN_RECALL_SERVE_ARG: &str = "--recall-mcp";
 
-/// Whether `definition` starts this very binary as the read-only Brain
-/// Recall server. Only then may its tools skip approval: a server a member
-/// configured under the same name could do anything.
-pub fn is_onebrain_recall_server(definition: &Value) -> bool {
+/// Whether a run's Brain Recall tools may skip approval: only when OneBrain
+/// itself injected the server (see `McpRunContext::onebrain_recall_injected`)
+/// and the config still holds that server, starting this very binary. A
+/// server a member configured under the same name, whatever its command,
+/// arguments or index, keeps the normal approval path.
+pub fn onebrain_recall_tools_trusted(
+    canonical: &MemberMcpConfig,
+    injected_by_onebrain: bool,
+) -> bool {
+    if !injected_by_onebrain {
+        return false;
+    }
+    let Some(definition) = canonical.mcp_servers.get(ONEBRAIN_RECALL_SERVER_KEY) else {
+        return false;
+    };
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };

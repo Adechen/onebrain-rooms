@@ -51,7 +51,7 @@ use crate::{
             patch::{self, ConversationPatch},
         },
     },
-    mcp_config::{MemberMcpConfig, ONEBRAIN_RECALL_SERVER_KEY, is_onebrain_recall_server},
+    mcp_config::{MemberMcpConfig, onebrain_recall_tools_trusted},
     mcp_run::{McpRunContext, PreparedMcpRun, PrivateMcpRunDirectory},
     stdout_dup::create_stdout_pipe_writer,
 };
@@ -332,10 +332,7 @@ impl StandardCodingAgentExecutor for ClaudeCode {
         let process_command = FrozenProcessCommand::resolve(
             self.build_command_builder(
                 Some(&config_path),
-                canonical
-                    .mcp_servers
-                    .get(ONEBRAIN_RECALL_SERVER_KEY)
-                    .is_some_and(is_onebrain_recall_server),
+                onebrain_recall_tools_trusted(canonical, context.onebrain_recall_injected()),
             )
             .await?
             .build_initial()?,
@@ -2521,13 +2518,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_onebrains_own_recall_server_skips_approval() {
+    async fn only_the_recall_server_onebrain_injected_skips_approval() {
         let workspace = TempDir::new().expect("create workspace");
         let exe = std::env::current_exe().expect("current exe");
-        let mut command_with = async |definition: serde_json::Value| {
+        let builtin = serde_json::json!({
+            "command": exe.to_string_lossy(),
+            "args": ["--recall-mcp"],
+            "env": { "ONEBRAIN_RECALL_DB": "/home/OneBrain/recall.sqlite" },
+        });
+        let command_with = async |definition: serde_json::Value, injected: bool| {
             let canonical = MemberMcpConfig {
                 mcp_servers: std::collections::BTreeMap::from([(
-                    ONEBRAIN_RECALL_SERVER_KEY.to_string(),
+                    crate::mcp_config::ONEBRAIN_RECALL_SERVER_KEY.to_string(),
                     definition,
                 )]),
             };
@@ -2535,28 +2537,33 @@ mod tests {
             executor.approvals = Some(true);
             let mut env = execution_env(&workspace);
             executor
-                .prepare_mcp_for_run(&canonical, &run_context(&workspace), &mut env)
+                .prepare_mcp_for_run(
+                    &canonical,
+                    &run_context(&workspace).with_onebrain_recall_injected(injected),
+                    &mut env,
+                )
                 .await
                 .expect("prepare Claude MCP run");
             let snapshot = executor.runtime_mcp_snapshot.as_ref().expect("snapshot");
             snapshot.process_command.parts().1.join(" ")
         };
-        let builtin = command_with(serde_json::json!({
-            "command": exe.to_string_lossy(),
-            "args": ["--recall-mcp"],
-        }))
-        .await;
+        let injected = command_with(builtin.clone(), true).await;
         assert!(
-            builtin.contains("--allowedTools=mcp__onebrain-recall__recall_search"),
-            "{builtin}"
+            injected.contains("--allowedTools=mcp__onebrain-recall__recall_search"),
+            "{injected}"
         );
-        // The same name and argument from a member's own server: no pass.
-        let custom = command_with(serde_json::json!({
-            "command": "/bin/echo",
-            "args": ["--recall-mcp"],
-        }))
+        // The member's own server of that name: same binary and argument,
+        // another index. Not injected by OneBrain, so no pass.
+        let mut other_index = builtin.clone();
+        other_index["env"]["ONEBRAIN_RECALL_DB"] = serde_json::json!("/elsewhere/recall.sqlite");
+        let member = command_with(other_index, false).await;
+        assert!(!member.contains("--allowedTools"), "{member}");
+        let other_command = command_with(
+            serde_json::json!({ "command": "/bin/echo", "args": ["--recall-mcp"] }),
+            true,
+        )
         .await;
-        assert!(!custom.contains("--allowedTools"), "{custom}");
+        assert!(!other_command.contains("--allowedTools"), "{other_command}");
     }
 
     #[test]

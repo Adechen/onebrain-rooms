@@ -22,6 +22,7 @@ pub struct McpRunContext {
     session_agent_id: Uuid,
     run_id: Uuid,
     authorized_skill_paths: Vec<PathBuf>,
+    onebrain_recall_injected: bool,
 }
 
 impl McpRunContext {
@@ -41,7 +42,19 @@ impl McpRunContext {
             session_agent_id,
             run_id,
             authorized_skill_paths: Vec::new(),
+            onebrain_recall_injected: false,
         })
+    }
+
+    /// OneBrain itself added its read-only Brain Recall server to this run's
+    /// MCP config (it was not the member's own server of that name).
+    pub fn with_onebrain_recall_injected(mut self, injected: bool) -> Self {
+        self.onebrain_recall_injected = injected;
+        self
+    }
+
+    pub fn onebrain_recall_injected(&self) -> bool {
+        self.onebrain_recall_injected
     }
 
     pub fn with_authorized_skill_paths(mut self, paths: Vec<PathBuf>) -> Self {
