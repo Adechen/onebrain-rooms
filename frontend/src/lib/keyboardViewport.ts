@@ -35,11 +35,38 @@ export const visibleViewport = (viewport: {
 };
 
 /**
- * Whether the on-screen keyboard is up: the visible area is much shorter
- * than the page (an address bar alone takes far less than 120px).
+ * Whether the on-screen keyboard is up: a text field has focus and the
+ * visible area is much shorter than the tallest it has been at this width
+ * (an address bar alone takes far less than 120px). The page height cannot
+ * be the yardstick: iOS Safari shrinks `innerHeight` with the keyboard too.
  */
-export const isKeyboardOpen = (visibleHeight: number, pageHeight: number) =>
-  pageHeight - visibleHeight > 120;
+export const isKeyboardOpen = (
+  visibleHeight: number,
+  tallestHeight: number,
+  typing: boolean,
+) => typing && tallestHeight - visibleHeight > 120;
+
+/** The tallest visible height per width; rotating starts over. */
+export const createTallestTracker = () => {
+  let width = -1;
+  let tallest = 0;
+  return (visibleWidth: number, visibleHeight: number) => {
+    if (Math.round(visibleWidth) !== width) {
+      width = Math.round(visibleWidth);
+      tallest = 0;
+    }
+    tallest = Math.max(tallest, visibleHeight);
+    return tallest;
+  };
+};
+
+const typingInField = () => {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement &&
+    (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))
+  );
+};
 
 /** `#vv` in the address: show the measurements, to diagnose a phone browser. */
 const showReadout = (viewport: VisualViewport) => {
@@ -53,7 +80,7 @@ const showReadout = (viewport: VisualViewport) => {
   }
   // Follow the visible area down when the browser slides the page for the keyboard.
   readout.style.top = `${4 + Math.max(0, Math.round(viewport.offsetTop))}px`;
-  readout.textContent = `vv${Math.round(viewport.height)} top ${Math.round(viewport.offsetTop)} scale ${viewport.scale.toFixed(2)}\ninner ${window.innerHeight} client ${document.documentElement.clientHeight} scrollY ${Math.round(window.scrollY)}`;
+  readout.textContent = `vv ${Math.round(viewport.height)} top ${Math.round(viewport.offsetTop)} scale ${viewport.scale.toFixed(2)}\ninner ${window.innerHeight} client ${document.documentElement.clientHeight} scrollY ${Math.round(window.scrollY)}`;
 };
 
 export const installKeyboardViewport = () => {
@@ -63,6 +90,7 @@ export const installKeyboardViewport = () => {
   if (!viewport || !touch || '__TAURI__' in window) return;
 
   root().dataset.keyboardViewport = 'on';
+  const tallest = createTallestTracker();
   let frame = 0;
   const update = () => {
     window.cancelAnimationFrame(frame);
@@ -75,7 +103,8 @@ export const installKeyboardViewport = () => {
       root().style.setProperty('--ot-vv-top', top);
       frameTop = topPx;
       // Typing: the chat header shrinks to its title so the composer fits.
-      if (isKeyboardOpen(viewport.height, window.innerHeight)) {
+      const tallestHeight = tallest(viewport.width, viewport.height);
+      if (isKeyboardOpen(viewport.height, tallestHeight, typingInField())) {
         root().dataset.keyboardOpen = 'on';
       } else {
         delete root().dataset.keyboardOpen;
@@ -87,13 +116,10 @@ export const installKeyboardViewport = () => {
   viewport.addEventListener('resize', update);
   viewport.addEventListener('scroll', update);
   // When the keyboard closes, iOS can leave the page scrolled; put it back.
+  window.addEventListener('focusin', update);
   window.addEventListener('focusout', () => {
     window.setTimeout(() => {
-      const active = document.activeElement;
-      const typing =
-        active instanceof HTMLElement &&
-        (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
-      if (!typing && (window.scrollY !== 0 || window.scrollX !== 0)) {
+      if (!typingInField() && (window.scrollY !== 0 || window.scrollX !== 0)) {
         window.scrollTo(0, 0);
       }
       update();

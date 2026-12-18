@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isKeyboardOpen, isPinchZoomed, keyboardViewportTop, visibleViewport } from './keyboardViewport';
+import { createTallestTracker, isKeyboardOpen, isPinchZoomed, keyboardViewportTop, visibleViewport } from './keyboardViewport';
 
 // Keyboard closed: the whole screen, not moved.
 assert.deepEqual(visibleViewport({ height: 844, offsetTop: 0 }), {
@@ -32,8 +32,20 @@ assert.equal(isPinchZoomed({}), false);
 assert.equal(keyboardViewportTop(), 0);
 
 // The keyboard, not an address bar showing or hiding, compacts the header.
-assert.equal(isKeyboardOpen(430, 760), true);
-assert.equal(isKeyboardOpen(700, 760), false);
-assert.equal(isKeyboardOpen(760, 760), false);
+assert.equal(isKeyboardOpen(430, 760, true), true);
+assert.equal(isKeyboardOpen(700, 760, true), false);
+assert.equal(isKeyboardOpen(760, 760, true), false);
+// Nothing to type in: not the keyboard, whatever the height.
+assert.equal(isKeyboardOpen(430, 760, false), false);
+
+// The yardstick is the tallest height seen at this width, so it holds when
+// the page itself shrinks with the keyboard (iOS Safari's innerHeight).
+const tallest = createTallestTracker();
+assert.equal(tallest(390, 760), 760);
+assert.equal(tallest(390, 430), 760);
+assert.equal(tallest(390, 700), 760);
+// Rotated: start over at the new width.
+assert.equal(tallest(844, 300), 300);
+assert.equal(tallest(844, 350), 350);
 
 console.log('keyboardViewport tests passed');
