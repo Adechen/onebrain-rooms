@@ -25,6 +25,7 @@ use sqlx::{
     },
 };
 use ts_rs::TS;
+use uuid::Uuid;
 
 use super::{
     brain::{self, BrainError},
@@ -1080,42 +1081,88 @@ pub async fn ingest_from_roots(
     })
 }
 
+/// Index OneBrain's own chat messages after a stable `(created_at, id)`
+/// cursor kept in the `files` state. A row offset (the old cursor) skipped new
+/// messages once older ones were deleted; state without a cursor is reindexed
+/// from the start, which also replaces rows saved with an empty session id.
 async fn ingest_onebrain_chat_messages(
     recall_pool: &SqlitePool,
     app_pool: &SqlitePool,
     forgotten: &HashSet<String>,
 ) -> Result<(usize, usize), BrainRecallError> {
     let cursor_key = "onebrain://chat_messages";
-    let (offset, _, _) = load_file_state(recall_pool, cursor_key).await?.unwrap_or((
+    let (_, _, state) = load_file_state(recall_pool, cursor_key).await?.unwrap_or((
         0,
         0,
         Value::Object(Default::default()),
     ));
+    let cursor = state
+        .get("after_created_at")
+        .and_then(Value::as_str)
+        .zip(
+            state
+                .get("after_id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok()),
+        );
+    let mut seq = state.get("seq").and_then(Value::as_i64).unwrap_or(0);
+    let reindex = cursor.is_none();
+    if reindex {
+        seq = 0;
+    }
 
-    let rows_res = sqlx::query(
-        "SELECT id, session_id, sender_type, content, created_at
-         FROM chat_messages
-         ORDER BY created_at ASC, id ASC
-         LIMIT -1 OFFSET ?",
-    )
-    .bind(offset)
-    .fetch_all(app_pool)
-    .await;
+    let rows_res = match cursor {
+        Some((created_at, id)) => {
+            sqlx::query(
+                "SELECT id, session_id, sender_type, content, created_at
+                 FROM chat_messages
+                 WHERE created_at > ?1 OR (created_at = ?1 AND id > ?2)
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .bind(created_at)
+            .bind(id)
+            .fetch_all(app_pool)
+            .await
+        }
+        None => {
+            sqlx::query(
+                "SELECT id, session_id, sender_type, content, created_at
+                 FROM chat_messages
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .fetch_all(app_pool)
+            .await
+        }
+    };
 
     let Ok(rows) = rows_res else {
         return Ok((0, 0));
     };
-    if rows.is_empty() {
+    if rows.is_empty() && !reindex {
         return Ok((0, 0));
     }
 
     let mut tx = recall_pool.begin().await?;
+    if reindex {
+        sqlx::query("DELETE FROM messages WHERE agent = 'onebrain'")
+            .execute(&mut *tx)
+            .await?;
+    }
     let mut added = 0usize;
     let mut redactions = 0usize;
-    let row_count = rows.len() as i64;
+    let mut last: Option<(String, Uuid)> = None;
 
-    for (idx, row) in rows.iter().enumerate() {
-        let session_id: String = row.try_get("session_id").unwrap_or_default();
+    for row in &rows {
+        let ts: String = row.try_get("created_at").unwrap_or_default();
+        let Ok(id) = row.try_get::<Uuid, _>("id") else {
+            continue;
+        };
+        last = Some((ts.clone(), id));
+        seq += 1;
+        let Ok(session_uuid) = row.try_get::<Uuid, _>("session_id") else {
+            continue;
+        };
+        let session_id = session_uuid.to_string();
         if forgotten.contains(&session_id) {
             continue;
         }
@@ -1130,7 +1177,6 @@ async fn ingest_onebrain_chat_messages(
         if cleaned.is_empty() {
             continue;
         }
-        let ts: String = row.try_get("created_at").unwrap_or_default();
         let (redacted, report) = brain_redact::redact(&cleaned);
         redactions += report.total;
         let path_val = format!("onebrain://session/{session_id}");
@@ -1147,7 +1193,7 @@ async fn ingest_onebrain_chat_messages(
             .bind(&ts)
             .bind(role)
             .bind(&path_val)
-            .bind(offset + idx as i64 + 1)
+            .bind(seq)
             .bind(&chunk)
             .bind(if c_idx == 0 { report.total as i64 } else { 0 })
             .bind(&session_id)
@@ -1158,14 +1204,30 @@ async fn ingest_onebrain_chat_messages(
         }
     }
 
-    let next_offset = offset + row_count;
+    let mut next_state = serde_json::json!({ "seq": seq });
+    match (last, cursor) {
+        (Some((created_at, id)), _) => {
+            next_state["after_created_at"] = Value::from(created_at);
+            next_state["after_id"] = Value::from(id.to_string());
+        }
+        (None, Some((created_at, id))) => {
+            next_state["after_created_at"] = Value::from(created_at);
+            next_state["after_id"] = Value::from(id.to_string());
+        }
+        // Nothing to index yet: an empty cursor that matches every row.
+        (None, None) => {
+            next_state["after_created_at"] = Value::from("");
+            next_state["after_id"] = Value::from(Uuid::nil().to_string());
+        }
+    }
     sqlx::query(
-        "INSERT INTO files(path, agent, offset, size, state) VALUES (?, 'onebrain', ?, ?, '{}')
-         ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, size=excluded.size",
+        "INSERT INTO files(path, agent, offset, size, state) VALUES (?, 'onebrain', ?, ?, ?)
+         ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, size=excluded.size, state=excluded.state",
     )
     .bind(cursor_key)
-    .bind(next_offset)
-    .bind(next_offset)
+    .bind(seq)
+    .bind(seq)
+    .bind(next_state.to_string())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1865,6 +1927,116 @@ mod tests {
         let (offset, size, saved) = load_file_state(&pool, "/log.jsonl").await.unwrap().unwrap();
         assert_eq!((offset, size), (42, 50));
         assert_eq!(saved["line_no"], 7);
+    }
+
+    async fn chat_app_pool() -> SqlitePool {
+        let app = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE chat_messages (id BLOB PRIMARY KEY, session_id BLOB NOT NULL,
+             sender_type TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)",
+        )
+        .execute(&app)
+        .await
+        .unwrap();
+        app
+    }
+
+    async fn add_chat(app: &SqlitePool, id: Uuid, session: Uuid, text: &str, at: &str) {
+        sqlx::query(
+            "INSERT INTO chat_messages(id, session_id, sender_type, content, created_at)
+             VALUES (?, ?, 'user', ?, ?)",
+        )
+        .bind(id)
+        .bind(session)
+        .bind(text)
+        .bind(at)
+        .execute(app)
+        .await
+        .unwrap();
+    }
+
+    async fn onebrain_rows(pool: &SqlitePool) -> Vec<(String, String)> {
+        sqlx::query_as("SELECT session, text FROM messages WHERE agent = 'onebrain' ORDER BY line")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn chat_messages_after_a_deleted_one_are_still_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let app = chat_app_pool().await;
+        let session = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        add_chat(&app, a, session, "alpha note", "2026-12-18 01:00:00.000").await;
+        add_chat(&app, Uuid::new_v4(), session, "bravo note", "2026-12-18 02:00:00.000").await;
+        let none = HashSet::new();
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none).await.unwrap();
+        assert_eq!(added, 2);
+
+        sqlx::query("DELETE FROM chat_messages WHERE id = ?")
+            .bind(a)
+            .execute(&app)
+            .await
+            .unwrap();
+        add_chat(&app, Uuid::new_v4(), session, "charlie note", "2026-12-18 03:00:00.000").await;
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none).await.unwrap();
+        assert_eq!(added, 1);
+        // Nothing new: a third pass adds nothing.
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &none).await.unwrap();
+        assert_eq!(added, 0);
+
+        let rows = onebrain_rows(&pool).await;
+        let texts: Vec<&str> = rows.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(texts, vec!["alpha note", "bravo note", "charlie note"]);
+        assert!(rows.iter().all(|(s, _)| *s == session.to_string()));
+    }
+
+    #[tokio::test]
+    async fn an_offset_cursor_is_replaced_by_a_full_reindex() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let app = chat_app_pool().await;
+        let session = Uuid::new_v4();
+        add_chat(&app, Uuid::new_v4(), session, "alpha note", "2026-12-18 01:00:00.000").await;
+        add_chat(&app, Uuid::new_v4(), session, "bravo note", "2026-12-18 02:00:00.000").await;
+        // What the old offset cursor left behind: rows with no session id.
+        sqlx::query(
+            "INSERT INTO messages(agent, session, cwd, domain, ts, role, path, line, text, redactions)
+             VALUES ('onebrain', '', '', 'onebrain', '', 'user', 'onebrain://session/', 1, 'alpha note', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO files(path, agent, offset, size, state)
+             VALUES ('onebrain://chat_messages', 'onebrain', 1, 1, '{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (added, _) = ingest_onebrain_chat_messages(&pool, &app, &HashSet::new())
+            .await
+            .unwrap();
+        assert_eq!(added, 2);
+        let rows = onebrain_rows(&pool).await;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|(s, _)| *s == session.to_string()));
+        let (_, _, state) = load_file_state(&pool, "onebrain://chat_messages")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state["after_created_at"], "2026-12-18 02:00:00.000");
     }
 
     #[tokio::test]
