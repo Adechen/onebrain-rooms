@@ -2669,7 +2669,7 @@ impl ChatRunner {
                             });
                         }
 
-                        let final_state = match completion_status {
+                        let mut final_state = match completion_status {
                             RunCompletionStatus::Failed if quota_failover_request.is_none() => {
                                 ChatSessionAgentState::Dead
                             }
@@ -2688,6 +2688,9 @@ impl ChatRunner {
                             &current_delivery,
                             Ok(Some(delivery)) if delivery.status == QueuedMessageStatus::Stopping
                         ) {
+                            // A failed run the user already stopped finishes
+                            // as a stop, so the member's next message runs.
+                            final_state = ChatSessionAgentState::Idle;
                             if protocol_retry_request.take().is_some() {
                                 tracing::info!(
                                     session_id = %session_id,
@@ -2799,7 +2802,7 @@ impl ChatRunner {
                             }
                             Ok(Some(delivery)) => {
                                 match delivery_service
-                                    .finalize_failed_run_cas(
+                                    .finalize_failed_run_unless_stopped(
                                         &db.pool,
                                         run_id,
                                         session_agent_id,
@@ -2808,7 +2811,12 @@ impl ChatRunner {
                                     )
                                     .await
                                 {
-                                    Ok(finalization) => (finalization.applied, None),
+                                    Ok((finalization, stopped)) => {
+                                        if stopped {
+                                            final_state = ChatSessionAgentState::Idle;
+                                        }
+                                        (finalization.applied, finalization.next)
+                                    }
                                     Err(err) => {
                                         tracing::warn!(
                                             session_id = %session_id,
