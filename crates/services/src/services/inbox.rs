@@ -82,6 +82,16 @@ impl InboxService {
     /// continue their primary flow when it returns `None`; failures are logged
     /// here as warnings so notification persistence cannot block user work.
     pub async fn upsert_item(&self, pool: &SqlitePool, item: UpsertInboxItem) -> Option<InboxItem> {
+        self.upsert_item_with_push(pool, item, true).await
+    }
+
+    /// [`Self::upsert_item`], pushing it to the user's phone only when `push`.
+    pub async fn upsert_item_with_push(
+        &self,
+        pool: &SqlitePool,
+        item: UpsertInboxItem,
+        push: bool,
+    ) -> Option<InboxItem> {
         let item = match normalize_upsert_item(item) {
             Ok(item) => item,
             Err(message) => {
@@ -93,7 +103,9 @@ impl InboxService {
 
         match InboxItem::upsert(pool, &item, Uuid::new_v4()).await {
             Ok(item) => {
-                super::web_push::push_inbox_item(&item);
+                if push {
+                    super::web_push::push_inbox_item(&item);
+                }
                 Some(item)
             }
             Err(error) => {
@@ -178,7 +190,8 @@ impl InboxService {
     ) -> Option<InboxItem> {
         let project_id = project_id_for_session(pool, message.session_id).await;
         let item = chat_agent_message_item(project_id, message, agent_name)?;
-        self.upsert_item(pool, item).await
+        self.upsert_item_with_push(pool, item, sent_to_user(message))
+            .await
     }
 
     pub async fn notify_chat_agent_failed(
@@ -321,6 +334,18 @@ async fn executor_approval_scope(
             (None, None)
         }
     }
+}
+
+/// Whether an agent sent this message to the user (a protocol `send` to
+/// `you`), the only agent messages worth waking the phone for. Read from the
+/// recorded recipient, not the text, which may only quote `@you`.
+fn sent_to_user(message: &ChatMessage) -> bool {
+    let protocol = &message.meta.0["protocol"];
+    protocol["type"] == "send"
+        && protocol["to"].as_str().is_some_and(|to| {
+            let to = to.trim().trim_start_matches('@');
+            to.eq_ignore_ascii_case("you") || to.eq_ignore_ascii_case("user")
+        })
 }
 
 fn chat_agent_message_item(
@@ -1106,6 +1131,43 @@ mod tests {
         assert!(kinds.contains(&"workflow_final_review"));
         assert!(kinds.contains(&"workflow_execution_failed"));
         assert!(kinds.contains(&"workflow_execution_completed"));
+    }
+
+    #[test]
+    fn only_messages_sent_to_the_user_are_pushed() {
+        let message = |content: &str, meta: serde_json::Value| ChatMessage {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            sender_type: ChatSenderType::Agent,
+            sender_id: None,
+            sender_session_agent_id: None,
+            client_op_key: None,
+            content: content.to_string(),
+            mentions: Json(Vec::new()),
+            meta: Json(meta),
+            created_at: chrono::Utc::now(),
+        };
+        let send_to = |to: &str| serde_json::json!({ "protocol": { "type": "send", "to": to } });
+        assert!(super::sent_to_user(&message("做完了", send_to("you"))));
+        assert!(super::sent_to_user(&message("做完了", send_to("@You"))));
+        assert!(super::sent_to_user(&message("做完了", send_to("user"))));
+        // Quoting the user's handle to another agent is not a message to them.
+        assert!(!super::sent_to_user(&message(
+            "@you 說要改這裡",
+            send_to("codex")
+        )));
+        assert!(!super::sent_to_user(&message(
+            "@young 請看",
+            send_to("young")
+        )));
+        assert!(!super::sent_to_user(&message(
+            "@you",
+            serde_json::json!({})
+        )));
+        assert!(!super::sent_to_user(&message(
+            "@you",
+            serde_json::json!({ "protocol": { "type": "message", "to": "you" } })
+        )));
     }
 
     #[test]

@@ -206,6 +206,36 @@ impl LanController {
         }
     }
 
+    /// The tag of the browser signed in right now, `None` when access is off
+    /// or nobody is paired (or the sign-in expired).
+    pub async fn session_tag(&self) -> Option<String> {
+        let running = self.running.lock().await;
+        let active = running
+            .as_ref()
+            .filter(|active| !active.stop.is_cancelled())?;
+        let creds = active.auth.credentials.lock().await;
+        let valid = creds
+            .session_expires_at
+            .is_some_and(|expires| expires > Utc::now())
+            && creds
+                .session_deadline
+                .is_some_and(|deadline| deadline > Instant::now());
+        creds
+            .session_hash
+            .as_ref()
+            .filter(|_| valid)
+            .map(push_session_tag)
+    }
+
+    /// Let Web Push check, before each send, that a phone's pairing holds.
+    pub fn register_push_session_source(&self) {
+        let controller = self.clone();
+        services::services::web_push::set_lan_session_source(Arc::new(move || {
+            let controller = controller.clone();
+            Box::pin(async move { controller.session_tag().await })
+        }));
+    }
+
     /// Stop access now. Keep the address, port and certificate for the next
     /// enable, but not the sign-in, and do not turn access back on at the
     /// next start. Err when that could not be recorded (access is off anyway).
@@ -341,7 +371,9 @@ impl LanController {
             next
         });
         let aliases = match address.ip() {
-            std::net::IpAddr::V4(ip) if is_tailscale(ip) => tailscale_dns_name().await.into_iter().collect(),
+            std::net::IpAddr::V4(ip) if is_tailscale(ip) => {
+                tailscale_dns_name().await.into_iter().collect()
+            }
             _ => Vec::new(),
         };
         let auth = Arc::new(AuthState {
@@ -538,6 +570,23 @@ fn random_secret() -> String {
 fn hash(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
 }
+/// A LAN sign-in as push subscriptions record it: derived from the stored
+/// session hash, so it changes when the phone is paired again.
+fn push_session_tag(session_hash: &[u8; 32]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"onebrain-web-push-session:");
+    digest.update(session_hash);
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The LAN sign-in a request came in on (see [`push_session_tag`]).
+#[derive(Clone, Debug)]
+pub struct LanSession(pub String);
+
 fn same_hash(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }

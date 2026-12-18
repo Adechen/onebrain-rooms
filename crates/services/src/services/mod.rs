@@ -7,7 +7,6 @@ pub mod brain_import;
 pub mod brain_recall;
 pub mod brain_recall_mcp;
 pub mod brain_recall_sync;
-pub mod web_push;
 pub mod brain_redact;
 pub mod build_stats;
 pub mod chat;
@@ -24,6 +23,7 @@ pub mod filesystem;
 pub mod filesystem_watcher;
 pub mod git_host;
 pub mod github;
+pub mod web_push;
 pub use github::{
     audit as github_audit, auth as github_auth, issue as github_issue,
     operation_approval as github_operation_approval, pr as github_pr,

@@ -7,7 +7,12 @@
 //! (RFC 8292). Both are done here; the key and the subscriptions live in
 //! `web_push.json` next to the app's config, readable only by the user.
 
-use std::path::PathBuf;
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+};
 
 use aes_gcm::{
     Aes128Gcm, KeyInit,
@@ -50,27 +55,65 @@ pub struct PushSubscriptionInput {
     pub keys: PushSubscriptionKeys,
 }
 
+/// A subscription as stored: what the browser gave, and the LAN sign-in it
+/// was made under. A phone's subscription lives only as long as its pairing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct StoredSubscription {
+    #[serde(flatten)]
+    subscription: PushSubscriptionInput,
+    /// `None`: made on the Mac itself. `Some`: the tag of the LAN session
+    /// (see [`set_lan_session_source`]) the remote browser was signed in with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lan_session: Option<String>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Store {
     /// The VAPID private key, base64url of the 32-byte scalar.
     vapid_private_key: Option<String>,
-    subscriptions: Vec<PushSubscriptionInput>,
+    subscriptions: Vec<StoredSubscription>,
+}
+
+/// Where the LAN session signed in right now comes from, as a tag: `None`
+/// when LAN access is off or nobody is paired.
+pub type LanSessionSource =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
+static LAN_SESSION: OnceLock<LanSessionSource> = OnceLock::new();
+
+/// Set once by the server, which knows the LAN pairing.
+pub fn set_lan_session_source(source: LanSessionSource) {
+    let _ = LAN_SESSION.set(source);
+}
+
+async fn current_lan_session() -> Option<String> {
+    match LAN_SESSION.get() {
+        Some(source) => source().await,
+        None => None,
+    }
 }
 
 fn store_path() -> PathBuf {
     if cfg!(test) {
-        return std::env::temp_dir().join(format!("onebrain-test-web-push-{}.json", std::process::id()));
+        return std::env::temp_dir().join(format!(
+            "onebrain-test-web-push-{}.json",
+            std::process::id()
+        ));
     }
     utils::assets::asset_dir().join("web_push.json")
 }
 
 static STORE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn read_store() -> Store {
-    std::fs::read(store_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// The store, or a fresh one when there is none yet. A store that cannot be
+/// read is an error, so it is never overwritten (and its key never replaced).
+fn read_store() -> Result<Store, WebPushError> {
+    match std::fs::read(store_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| WebPushError::Storage(format!("web_push.json is unreadable: {e}"))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(err) => Err(WebPushError::Storage(err.to_string())),
+    }
 }
 
 fn write_store(store: &Store) -> Result<(), WebPushError> {
@@ -78,15 +121,32 @@ fn write_store(store: &Store) -> Result<(), WebPushError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| WebPushError::Storage(e.to_string()))?;
     }
-    let bytes = serde_json::to_vec_pretty(store).map_err(|e| WebPushError::Storage(e.to_string()))?;
+    let bytes =
+        serde_json::to_vec_pretty(store).map_err(|e| WebPushError::Storage(e.to_string()))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| WebPushError::Storage(e.to_string()))?;
+    let storage = |e: std::io::Error| WebPushError::Storage(e.to_string());
+    // Readable only by the user from the moment it exists: it holds the
+    // VAPID private key.
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp).map_err(storage)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(storage)?;
     }
-    std::fs::rename(&tmp, &path).map_err(|e| WebPushError::Storage(e.to_string()))
+    use std::io::Write;
+    file.write_all(&bytes).map_err(storage)?;
+    file.sync_all().map_err(storage)?;
+    drop(file);
+    std::fs::rename(&tmp, &path).map_err(storage)
 }
 
 /// This server's VAPID key, made on first use.
@@ -111,7 +171,7 @@ fn public_key_b64(key: &SecretKey) -> String {
 /// The VAPID public key the browser subscribes with (`applicationServerKey`).
 pub async fn public_key() -> Result<String, WebPushError> {
     let _guard = STORE_LOCK.lock().await;
-    let mut store = read_store();
+    let mut store = read_store()?;
     let (key, created) = vapid_key(&mut store)?;
     if created {
         write_store(&store)?;
@@ -119,10 +179,48 @@ pub async fn public_key() -> Result<String, WebPushError> {
     Ok(public_key_b64(&key))
 }
 
-fn validate(sub: &PushSubscriptionInput) -> Result<(), WebPushError> {
-    if !sub.endpoint.starts_with("https://") || sub.endpoint.len() > 2048 {
-        return Err(WebPushError::InvalidSubscription("endpoint must be an https URL"));
+/// The browsers' push services. Only these are posted to, so a subscription
+/// cannot point this server at an address of its choosing.
+const PUSH_SERVICE_SUFFIXES: &[&str] = &[
+    // Safari and every browser on iOS.
+    "push.apple.com",
+    // Chrome, Edge on Android, and other Chromium browsers.
+    "fcm.googleapis.com",
+    // Firefox.
+    "push.services.mozilla.com",
+    // Edge on Windows.
+    "notify.windows.com",
+];
+
+fn push_service_endpoint(endpoint: &str) -> Result<reqwest::Url, WebPushError> {
+    let invalid = WebPushError::InvalidSubscription("endpoint is not a known push service");
+    if endpoint.len() > 2048 {
+        return Err(WebPushError::InvalidSubscription("endpoint is too long"));
     }
+    let url = reqwest::Url::parse(endpoint).map_err(|_| invalid)?;
+    let known = || WebPushError::InvalidSubscription("endpoint is not a known push service");
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| port != 443)
+    {
+        return Err(known());
+    }
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return Err(known());
+    };
+    let host = host.to_ascii_lowercase();
+    if !PUSH_SERVICE_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+    {
+        return Err(known());
+    }
+    Ok(url)
+}
+
+fn validate(sub: &PushSubscriptionInput) -> Result<(), WebPushError> {
+    push_service_endpoint(&sub.endpoint)?;
     let p256dh = B64
         .decode(sub.keys.p256dh.trim_end_matches('='))
         .map_err(|_| WebPushError::InvalidSubscription("p256dh is not base64url"))?;
@@ -137,28 +235,60 @@ fn validate(sub: &PushSubscriptionInput) -> Result<(), WebPushError> {
     Ok(())
 }
 
-pub async fn subscribe(sub: PushSubscriptionInput) -> Result<(), WebPushError> {
+/// Subscribe a browser. `lan_session` is the tag of the LAN session the
+/// request came in on, `None` when it came from the Mac itself.
+pub async fn subscribe(
+    sub: PushSubscriptionInput,
+    lan_session: Option<String>,
+) -> Result<(), WebPushError> {
     validate(&sub)?;
     let _guard = STORE_LOCK.lock().await;
-    let mut store = read_store();
-    store.subscriptions.retain(|known| known.endpoint != sub.endpoint);
-    store.subscriptions.push(sub);
+    let mut store = read_store()?;
+    store
+        .subscriptions
+        .retain(|known| known.subscription.endpoint != sub.endpoint);
+    store.subscriptions.push(StoredSubscription {
+        subscription: sub,
+        lan_session,
+    });
     write_store(&store)
 }
 
 pub async fn unsubscribe(endpoint: &str) -> Result<(), WebPushError> {
     let _guard = STORE_LOCK.lock().await;
-    let mut store = read_store();
-    store.subscriptions.retain(|known| known.endpoint != endpoint);
+    let mut store = read_store()?;
+    store
+        .subscriptions
+        .retain(|known| known.subscription.endpoint != endpoint);
     write_store(&store)
 }
 
-pub async fn is_subscribed(endpoint: &str) -> bool {
+pub async fn is_subscribed(endpoint: &str) -> Result<bool, WebPushError> {
+    let lan_session = current_lan_session().await;
     let _guard = STORE_LOCK.lock().await;
-    read_store()
-        .subscriptions
-        .iter()
-        .any(|known| known.endpoint == endpoint)
+    Ok(read_store()?.subscriptions.iter().any(|known| {
+        known.subscription.endpoint == endpoint
+            && still_paired(known, lan_session.as_deref()) == Pairing::Valid
+    }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pairing {
+    Valid,
+    /// LAN access is off: nothing goes to phones, but they come back when
+    /// the Mac restarts with the same pairing.
+    Paused,
+    /// The phone's pairing was reset or replaced: the subscription is gone.
+    Revoked,
+}
+
+fn still_paired(sub: &StoredSubscription, current: Option<&str>) -> Pairing {
+    match (&sub.lan_session, current) {
+        (None, _) => Pairing::Valid,
+        (Some(_), None) => Pairing::Paused,
+        (Some(tag), Some(current)) if tag == current => Pairing::Valid,
+        (Some(_), Some(_)) => Pairing::Revoked,
+    }
 }
 
 /// RFC 8291: the payload encrypted for one subscription, as one `aes128gcm`
@@ -253,9 +383,11 @@ async fn send_one(
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
     let body = encrypt(payload, &ua_public, &auth, &as_secret, &salt)?;
+    let url = push_service_endpoint(&sub.endpoint)?;
+    let authorization = vapid_header(key, &sub.endpoint)?;
     let response = client
-        .post(&sub.endpoint)
-        .header("Authorization", vapid_header(key, &sub.endpoint)?)
+        .post(url)
+        .header("Authorization", authorization)
         .header("Content-Encoding", "aes128gcm")
         .header("Content-Type", "application/octet-stream")
         .header("TTL", "86400")
@@ -263,30 +395,67 @@ async fn send_one(
         .body(body)
         .send()
         .await
-        .map_err(|e| WebPushError::Send(e.to_string()))?;
+        // The endpoint is a capability for the subscription: keep it out of logs.
+        .map_err(|e| WebPushError::Send(e.without_url().to_string()))?;
     Ok(response.status())
 }
 
 /// Send `message` to every subscription. A subscription the push service
 /// says is gone (404/410) is dropped. Returns how many accepted it.
+/// Which subscriptions to send to now, and which to forget because their
+/// phone's pairing is gone. Checked right before every send.
+fn deliverable(
+    subscriptions: &[StoredSubscription],
+    current_lan_session: Option<&str>,
+) -> (Vec<PushSubscriptionInput>, Vec<String>) {
+    let mut send = Vec::new();
+    let mut revoked = Vec::new();
+    for sub in subscriptions {
+        match still_paired(sub, current_lan_session) {
+            Pairing::Valid => send.push(sub.subscription.clone()),
+            Pairing::Paused => {}
+            Pairing::Revoked => revoked.push(sub.subscription.endpoint.clone()),
+        }
+    }
+    (send, revoked)
+}
+
+fn forget(store: &mut Store, endpoints: &[String]) {
+    store
+        .subscriptions
+        .retain(|known| !endpoints.contains(&known.subscription.endpoint));
+}
+
+/// Send `message` to every subscription whose pairing still holds. One the
+/// push service says is gone (404/410), or whose phone was unpaired, is
+/// dropped. Returns how many accepted it.
 pub async fn send_to_all(message: &PushMessage) -> Result<usize, WebPushError> {
+    let lan_session = current_lan_session().await;
     let (key, subscriptions) = {
         let _guard = STORE_LOCK.lock().await;
-        let mut store = read_store();
+        let mut store = read_store()?;
         if store.subscriptions.is_empty() {
             return Ok(0);
         }
+        let (send, revoked) = deliverable(&store.subscriptions, lan_session.as_deref());
         let (key, created) = vapid_key(&mut store)?;
-        if created {
+        if !revoked.is_empty() {
+            forget(&mut store, &revoked);
+        }
+        if created || !revoked.is_empty() {
             write_store(&store)?;
         }
-        (key, store.subscriptions.clone())
+        (key, send)
     };
+    if subscriptions.is_empty() {
+        return Ok(0);
+    }
     let payload = serde_json::to_vec(message).map_err(|e| WebPushError::Send(e.to_string()))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| WebPushError::Send(e.to_string()))?;
+        .map_err(|e| WebPushError::Send(e.without_url().to_string()))?;
     let mut delivered = 0;
     let mut gone = Vec::new();
     for sub in &subscriptions {
@@ -301,31 +470,22 @@ pub async fn send_to_all(message: &PushMessage) -> Result<usize, WebPushError> {
     }
     if !gone.is_empty() {
         let _guard = STORE_LOCK.lock().await;
-        let mut store = read_store();
-        store.subscriptions.retain(|known| !gone.contains(&known.endpoint));
+        let mut store = read_store()?;
+        forget(&mut store, &gone);
         write_store(&store)?;
     }
     Ok(delivered)
 }
 
-/// Whether an inbox item is worth waking the phone for: everything that
-/// needs the user, and agent replies addressed to them (`@you`), but not
-/// the agents' messages to each other.
-pub fn worth_pushing(kind: &str, body: Option<&str>) -> bool {
-    kind != "chat_message" || body.is_some_and(|body| body.contains("@you"))
-}
-
 /// Push an inbox item in the background; never blocks or fails the caller.
+/// The caller decides whether it is worth waking the phone for.
 pub fn push_inbox_item(item: &db::models::inbox_item::InboxItem) {
-    if !worth_pushing(&item.kind, item.body.as_deref()) {
-        return;
-    }
     let message = PushMessage {
         title: item.title.clone(),
         body: item
             .body
             .as_deref()
-            .map(|body| body.trim_start_matches("@you").trim().to_string())
+            .map(|body| body.trim().to_string())
             .unwrap_or_default(),
         session_id: item.session_id.map(|id| id.to_string()),
         tag: item.dedupe_key.clone(),
@@ -386,7 +546,8 @@ mod tests {
         assert_eq!(k, public_key_b64(&key));
         let (signing_input, signature) = token.rsplit_once('.').unwrap();
         let claims: serde_json::Value = serde_json::from_slice(
-            &B64.decode(signing_input.split_once('.').unwrap().1).unwrap(),
+            &B64.decode(signing_input.split_once('.').unwrap().1)
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(claims["aud"], "https://web.push.apple.com");
@@ -396,13 +557,111 @@ mod tests {
             .unwrap();
     }
 
+    fn stored(endpoint: &str, lan_session: Option<&str>) -> StoredSubscription {
+        StoredSubscription {
+            subscription: PushSubscriptionInput {
+                endpoint: endpoint.to_string(),
+                keys: PushSubscriptionKeys {
+                    p256dh: "k".to_string(),
+                    auth: "a".to_string(),
+                },
+            },
+            lan_session: lan_session.map(str::to_string),
+        }
+    }
+
     #[test]
-    fn only_what_needs_the_user_is_pushed() {
-        assert!(worth_pushing("executor_approval", None));
-        assert!(worth_pushing("chat_agent_failed", Some("anything")));
-        assert!(worth_pushing("chat_message", Some("@you 完成了")));
-        assert!(!worth_pushing("chat_message", Some("@codex 請複審")));
-        assert!(!worth_pushing("chat_message", None));
+    fn a_phone_is_pushed_to_only_while_its_pairing_holds() {
+        let subs = [
+            stored("https://web.push.apple.com/mac", None),
+            stored("https://web.push.apple.com/phone", Some("session-a")),
+        ];
+        let endpoints = |send: Vec<PushSubscriptionInput>| {
+            send.into_iter().map(|sub| sub.endpoint).collect::<Vec<_>>()
+        };
+
+        // Paired: both.
+        let (send, revoked) = deliverable(&subs, Some("session-a"));
+        assert_eq!(endpoints(send).len(), 2);
+        assert!(revoked.is_empty());
+
+        // LAN access off: only the Mac's own browser, and the phone is kept
+        // for when the same pairing comes back after a restart.
+        let (send, revoked) = deliverable(&subs, None);
+        assert_eq!(endpoints(send), vec!["https://web.push.apple.com/mac"]);
+        assert!(revoked.is_empty());
+
+        // Pairing reset (or access turned off and on again): a new session,
+        // so the phone is forgotten and nothing goes to it.
+        let (send, revoked) = deliverable(&subs, Some("session-b"));
+        assert_eq!(endpoints(send), vec!["https://web.push.apple.com/mac"]);
+        assert_eq!(revoked, vec!["https://web.push.apple.com/phone"]);
+    }
+
+    #[test]
+    fn older_stores_without_a_session_still_load() {
+        let store: Store = serde_json::from_str(
+            r#"{"vapid_private_key":null,"subscriptions":[{"endpoint":"https://web.push.apple.com/x","keys":{"p256dh":"k","auth":"a"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            store.subscriptions,
+            vec![stored("https://web.push.apple.com/x", None)]
+        );
+        let round = serde_json::to_string(&Store {
+            vapid_private_key: None,
+            subscriptions: vec![stored("https://web.push.apple.com/x", Some("t"))],
+        })
+        .unwrap();
+        assert!(round.contains(r#""lan_session":"t""#));
+    }
+
+    #[test]
+    fn only_the_browsers_push_services_are_accepted_as_endpoints() {
+        for ok in [
+            "https://web.push.apple.com/QGz",
+            "https://api.push.apple.com/x",
+            "https://fcm.googleapis.com/fcm/send/abc",
+            "https://updates.push.services.mozilla.com/wpush/v2/abc",
+            "https://wns2-par02p.notify.windows.com/w/?token=abc",
+            "https://WEB.PUSH.APPLE.COM:443/x",
+        ] {
+            assert!(push_service_endpoint(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://web.push.apple.com/x",
+            "https://push.example/1",
+            "https://evilpush.apple.com/x",
+            "https://web.push.apple.com.evil.example/x",
+            "https://web.push.apple.com:8443/x",
+            "https://user:pw@web.push.apple.com/x",
+            "https://127.0.0.1/x",
+            "https://[::1]/x",
+            "https://localhost/x",
+            "not a url",
+        ] {
+            assert!(push_service_endpoint(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_store_is_an_error_and_is_not_overwritten() {
+        let _guard = STORE_LOCK.blocking_lock();
+        let path = store_path();
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert!(read_store().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_store().unwrap().subscriptions.is_empty());
+
+        write_store(&Store::default()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -416,9 +675,10 @@ mod tests {
             },
         };
         let auth = B64.encode([7u8; 16]);
-        assert!(validate(&sub("https://push.example/1", &good_key, &auth)).is_ok());
-        assert!(validate(&sub("http://push.example/1", &good_key, &auth)).is_err());
-        assert!(validate(&sub("https://push.example/1", "bad", &auth)).is_err());
-        assert!(validate(&sub("https://push.example/1", &good_key, "c2hvcnQ")).is_err());
+        let endpoint = "https://web.push.apple.com/1";
+        assert!(validate(&sub(endpoint, &good_key, &auth)).is_ok());
+        assert!(validate(&sub("http://web.push.apple.com/1", &good_key, &auth)).is_err());
+        assert!(validate(&sub(endpoint, "bad", &auth)).is_err());
+        assert!(validate(&sub(endpoint, &good_key, "c2hvcnQ")).is_err());
     }
 }

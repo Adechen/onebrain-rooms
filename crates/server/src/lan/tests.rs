@@ -1047,7 +1047,96 @@ async fn the_tailscale_https_name_is_accepted_only_with_its_own_origin() {
 #[test]
 fn only_plain_ts_net_names_are_taken_from_tailscale() {
     assert!(valid_ts_net_name("mac.tail1234.ts.net"));
-    for bad in ["mac.example.com", "ts.net", "a b.ts.net", "mac..ts.net", "x.ts.net;script-src *"] {
+    for bad in [
+        "mac.example.com",
+        "ts.net",
+        "a b.ts.net",
+        "mac..ts.net",
+        "x.ts.net;script-src *",
+    ] {
         assert!(!valid_ts_net_name(bad), "{bad}");
     }
+}
+
+async fn sign_in(controller: &LanController, secret: &str) {
+    let running = controller.running.lock().await;
+    let mut creds = running.as_ref().unwrap().auth.credentials.lock().await;
+    creds.session_hash = Some(hash(secret));
+    creds.session_deadline = Some(Instant::now() + SESSION_TTL);
+    creds.session_expires_at = Some(Utc::now() + chrono::Duration::days(1));
+}
+
+/// Push subscriptions made from a phone are tied to this tag: when it is
+/// gone (access off) or different (paired again), the phone gets nothing.
+#[tokio::test]
+async fn the_push_session_tag_ends_with_a_pairing_reset_or_turning_access_off() {
+    let controller = LanController::new(Router::new());
+    assert_eq!(controller.session_tag().await, None);
+    controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    assert_eq!(controller.session_tag().await, None, "nobody paired yet");
+
+    sign_in(&controller, &"b".repeat(64)).await;
+    let first = controller.session_tag().await.expect("paired");
+    assert_eq!(first, push_session_tag(&hash(&"b".repeat(64))));
+
+    // Reset pairing on the Mac: the old phone's tag is gone at once.
+    controller.rotate().await.unwrap();
+    assert_eq!(controller.session_tag().await, None);
+    sign_in(&controller, &"c".repeat(64)).await;
+    let second = controller.session_tag().await.expect("paired again");
+    assert_ne!(first, second);
+
+    // An expired sign-in has no tag either.
+    {
+        let running = controller.running.lock().await;
+        let mut creds = running.as_ref().unwrap().auth.credentials.lock().await;
+        creds.session_expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+    }
+    assert_eq!(controller.session_tag().await, None);
+
+    // Turned off: no tag, so nothing is pushed to phones.
+    sign_in(&controller, &"c".repeat(64)).await;
+    assert!(controller.session_tag().await.is_some());
+    controller.disable().await.unwrap();
+    assert_eq!(controller.session_tag().await, None);
+}
+
+#[tokio::test]
+async fn a_signed_in_request_carries_its_push_session_tag() {
+    let (auth, _, secret) = fixture();
+    let app = Router::new()
+        .fallback(|session: Option<axum::Extension<LanSession>>| async move {
+            session
+                .map(|axum::Extension(LanSession(tag))| tag)
+                .unwrap_or_default()
+        })
+        .layer(middleware::from_fn_with_state(auth.clone(), auth::gate));
+    let response = login(&app, &secret).await;
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let response = app
+        .clone()
+        .oneshot(
+            request(Method::GET, "/api/x", Some(&cookie), None)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let session_hash = auth.credentials.lock().await.session_hash.unwrap();
+    assert_eq!(
+        std::str::from_utf8(&body).unwrap(),
+        push_session_tag(&session_hash)
+    );
 }

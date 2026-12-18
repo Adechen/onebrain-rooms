@@ -1,7 +1,7 @@
 //! Web Push subscriptions for the user's phone or browser.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     response::Json as ResponseJson,
     routing::{get, post},
 };
@@ -10,7 +10,7 @@ use services::services::web_push::{self, PushMessage, PushSubscriptionInput};
 use ts_rs::TS;
 use utils::response::ApiResponse;
 
-use crate::{DeploymentImpl, error::ApiError};
+use crate::{DeploymentImpl, error::ApiError, lan::LanSession, middleware::LanVerifiedRequest};
 
 #[derive(Debug, Serialize, TS)]
 pub struct PushPublicKeyResponse {
@@ -54,16 +54,33 @@ async fn public_key() -> Result<ResponseJson<ApiResponse<PushPublicKeyResponse>>
 }
 
 async fn subscribe(
+    lan: Option<Extension<LanVerifiedRequest>>,
+    session: Option<Extension<LanSession>>,
     Json(request): Json<PushSubscriptionInput>,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
-    web_push::subscribe(request).await.map_err(bad)?;
+    // A phone's subscription is tied to its LAN sign-in, so resetting the
+    // pairing or turning access off stops its notifications.
+    let lan_session = match (lan, session) {
+        (None, _) => None,
+        (Some(_), Some(Extension(LanSession(tag)))) => Some(tag),
+        (Some(_), None) => {
+            return Err(ApiError::Forbidden(
+                "Pair this browser from the desktop app first.".to_string(),
+            ));
+        }
+    };
+    web_push::subscribe(request, lan_session)
+        .await
+        .map_err(bad)?;
     Ok(ResponseJson(ApiResponse::success(())))
 }
 
 async fn unsubscribe(
     Json(request): Json<PushEndpointRequest>,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
-    web_push::unsubscribe(&request.endpoint).await.map_err(bad)?;
+    web_push::unsubscribe(&request.endpoint)
+        .await
+        .map_err(bad)?;
     Ok(ResponseJson(ApiResponse::success(())))
 }
 
@@ -71,7 +88,9 @@ async fn status(
     Json(request): Json<PushEndpointRequest>,
 ) -> Result<ResponseJson<ApiResponse<PushStatusResponse>>, ApiError> {
     Ok(ResponseJson(ApiResponse::success(PushStatusResponse {
-        subscribed: web_push::is_subscribed(&request.endpoint).await,
+        subscribed: web_push::is_subscribed(&request.endpoint)
+            .await
+            .map_err(bad)?,
     })))
 }
 

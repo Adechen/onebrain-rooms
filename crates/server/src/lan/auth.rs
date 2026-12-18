@@ -34,9 +34,9 @@ pub(super) async fn gate(
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(str::to_ascii_lowercase);
-    let Some(host) = host.filter(|host| {
-        *host == auth.authority || auth.aliases.iter().any(|alias| alias == host)
-    }) else {
+    let Some(host) = host
+        .filter(|host| *host == auth.authority || auth.aliases.iter().any(|alias| alias == host))
+    else {
         return error(StatusCode::FORBIDDEN, "Unexpected host.");
     };
     let expected_origin = format!("https://{host}");
@@ -74,8 +74,10 @@ pub(super) async fn gate(
         .filter(|(name, _)| *name == COOKIE)
         .map(|(_, value)| value)
         .collect::<Vec<_>>();
+    let mut session = None;
     let authorized = if cookie.len() == 1 && cookie[0].len() == 64 {
         let creds = auth.credentials.lock().await;
+        session = creds.session_hash.as_ref().map(super::push_session_tag);
         creds
             .session_deadline
             .is_some_and(|deadline| deadline > Instant::now())
@@ -149,6 +151,9 @@ pub(super) async fn gate(
     request
         .extensions_mut()
         .insert(crate::middleware::LanVerifiedRequest);
+    if let Some(session) = session {
+        request.extensions_mut().insert(super::LanSession(session));
+    }
     let mut response = next.run(request).await;
     response
         .headers_mut()

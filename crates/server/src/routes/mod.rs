@@ -54,6 +54,7 @@ pub async fn router_with_saved_lan_access(
         utils::assets::asset_dir().join("lan_access.json"),
     );
     controller.restore().await;
+    controller.register_push_session_source();
     app.merge(crate::lan::control_routes(controller))
         .into_make_service_with_connect_info::<std::net::SocketAddr>()
 }
