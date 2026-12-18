@@ -286,20 +286,6 @@ async fn admit_free_chat(
     } else {
         None
     };
-    if is_free_chat && *sender_type == ChatSenderType::User && force {
-        // "Dispatch anyway" acknowledges the failures that were listed: mark
-        // them read so they do not stop every later send in this chat.
-        // Approvals and requests for input keep their own flow and stay unread.
-        let inbox = services::services::inbox::InboxService::new();
-        let ids: Vec<Uuid> = inbox
-            .pending_for_session(pool, session_id)
-            .await?
-            .iter()
-            .filter(|item| !item.awaits_user_decision())
-            .map(|item| item.id)
-            .collect();
-        inbox.mark_many_read(pool, &ids).await?;
-    }
     if is_free_chat && *sender_type == ChatSenderType::User && !force {
         let key = services::services::chat::normalized_client_message_id(meta)?;
         let replay = match key {
@@ -324,6 +310,42 @@ async fn admit_free_chat(
         }
     }
     Ok(_admission)
+}
+
+/// Whether this send is a user's "dispatch anyway" in free chat.
+fn acknowledges_free_chat(
+    sender_type: &ChatSenderType,
+    meta: Option<&serde_json::Value>,
+    force: bool,
+) -> bool {
+    force
+        && *sender_type == ChatSenderType::User
+        && meta
+            .and_then(|m| m.get("chat_input_mode"))
+            .and_then(serde_json::Value::as_str)
+            == Some("free")
+}
+
+/// After a "dispatch anyway" send is saved, mark the failures it was shown
+/// as read so they do not stop every later send. Approvals and requests for
+/// input keep their own flow and stay unread. Runs only once the message is
+/// saved, so a send that fails leaves the notices as they were.
+async fn mark_free_chat_acknowledged(pool: &sqlx::SqlitePool, session_id: Uuid) {
+    let inbox = services::services::inbox::InboxService::new();
+    let result = async {
+        let ids: Vec<Uuid> = inbox
+            .pending_for_session(pool, session_id)
+            .await?
+            .iter()
+            .filter(|item| !item.awaits_user_decision())
+            .map(|item| item.id)
+            .collect();
+        inbox.mark_many_read(pool, &ids).await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%session_id, %error, "failed to mark acknowledged inbox items read");
+    }
 }
 
 /// Why a manual handoff release (`meta.handoff_release_of`) cannot go
@@ -405,6 +427,8 @@ pub async fn create_message(
         payload.force,
     )
     .await?;
+    let acknowledged =
+        acknowledges_free_chat(&payload.sender_type, payload.meta.as_ref(), payload.force);
     let result = deployment
         .chat_runner()
         .persist_and_dispatch_message(
@@ -416,6 +440,9 @@ pub async fn create_message(
             Uuid::new_v4(),
         )
         .await?;
+    if acknowledged {
+        mark_free_chat_acknowledged(&deployment.db().pool, session.id).await;
+    }
     let message = result.message;
 
     let runtime =
@@ -589,6 +616,7 @@ pub async fn upload_message_attachments(
         force,
     )
     .await;
+    let acknowledged = acknowledges_free_chat(&ChatSenderType::User, Some(&meta), force);
     let _admission = match admission {
         Ok(guard) => guard,
         Err(error) => {
@@ -623,6 +651,9 @@ pub async fn upload_message_attachments(
             return Err(err.into());
         }
     };
+    if acknowledged {
+        mark_free_chat_acknowledged(&deployment.db().pool, session.id).await;
+    }
     let message = result.message;
 
     if !result.created {
@@ -1096,7 +1127,7 @@ mod tests {
     async fn unfinished_free_chat_requires_ack_but_force_and_workflow_keep_dispatching() {
         use db::models::chat_message::ChatSenderType;
 
-        use super::admit_free_chat;
+        use super::{acknowledges_free_chat, admit_free_chat, mark_free_chat_acknowledged};
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::query("CREATE TABLE chat_message_queue (session_id BLOB, status TEXT)")
             .execute(&pool)
@@ -1165,7 +1196,8 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        // A real leftover holds the send once; "dispatch anyway" clears it.
+        // A real leftover holds the send once; "dispatch anyway" clears it,
+        // but only once that send is saved.
         insert("chat_agent_failed").execute(&pool).await.unwrap();
         assert!(matches!(
             admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false).await,
@@ -1176,6 +1208,26 @@ mod tests {
                 .await
                 .unwrap(),
         );
+        assert!(matches!(
+            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false).await,
+            Err(crate::error::ApiError::NeedsAck(_))
+        ));
+        assert!(acknowledges_free_chat(
+            &ChatSenderType::User,
+            Some(&free),
+            true
+        ));
+        assert!(!acknowledges_free_chat(
+            &ChatSenderType::User,
+            Some(&free),
+            false
+        ));
+        assert!(!acknowledges_free_chat(
+            &ChatSenderType::Agent,
+            Some(&free),
+            true
+        ));
+        mark_free_chat_acknowledged(&pool, session).await;
         drop(
             admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false)
                 .await
@@ -1184,11 +1236,7 @@ mod tests {
         // A pending approval holds the send too, but "dispatch anyway" leaves
         // it unread: its own flow settles it.
         insert("executor_approval").execute(&pool).await.unwrap();
-        drop(
-            admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), true)
-                .await
-                .unwrap(),
-        );
+        mark_free_chat_acknowledged(&pool, session).await;
         let unread: (String,) =
             sqlx::query_as("SELECT kind FROM inbox_items WHERE read_at IS NULL AND kind NOT IN ('chat_message', 'workflow_execution_completed')")
                 .fetch_one(&pool)

@@ -786,24 +786,28 @@ export function useDispatchAcknowledgements() {
   const requestDispatchAcknowledgement = useCallback((sessionId: string, pending: import('@/lib/chatQueueApi').NeedsAckDetails, retry: () => Promise<void>, onCancel?: () => void) => {
     const id = Symbol('dispatch');
     let running = false;
+    // Once sent or cancelled, the entry is done: later clicks do nothing.
+    let settled = false;
     const update = (change: (entries: Entry[]) => Entry[]) => setQueues(current => {
       const next = { ...current, [sessionId]: change(current[sessionId] ?? []) };
       if (!next[sessionId].length) delete next[sessionId];
       return next;
     });
     const confirm = async () => {
-      if (running) return;
+      if (running || settled) return;
       running = true;
       update(entries => entries.map(entry => entry.id === id ? { ...entry, busy: true, error: undefined } : entry));
       try {
         await retry();
+        settled = true;
         update(entries => entries.filter(entry => entry.id !== id));
       } catch (error) {
         update(entries => entries.map(entry => entry.id === id ? { ...entry, busy: false, error: error instanceof Error ? error.message : String(error) } : entry));
       } finally { running = false; }
     };
     const cancel = () => {
-      if (running) return;
+      if (running || settled) return;
+      settled = true;
       update(entries => entries.filter(entry => entry.id !== id));
       onCancel?.();
     };
