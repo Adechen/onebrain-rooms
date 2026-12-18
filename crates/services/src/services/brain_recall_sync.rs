@@ -94,6 +94,8 @@ struct Schedule {
     last_activity: Option<DateTime<Utc>>,
     /// Something changed since the last successful sync.
     dirty: bool,
+    /// A run was going at the last check.
+    was_running: bool,
     /// After a failed sync, wait until then before trying again.
     retry_after: Option<DateTime<Utc>>,
 }
@@ -110,10 +112,13 @@ impl Schedule {
     /// A running agent is activity even while it writes nothing, so the
     /// five quiet minutes start when the last run ends.
     fn note_running(&mut self, running: bool, now: DateTime<Utc>) {
-        if running {
+        // The first check that sees no run is when it ended, as far as a
+        // once-a-minute check can tell; the quiet minutes count from there.
+        if running || self.was_running {
             self.last_activity = Some(now);
             self.dirty = true;
         }
+        self.was_running = running;
     }
 
     fn succeeded(&mut self) {
@@ -317,9 +322,11 @@ mod tests {
             schedule.note_running(true, at(minute));
             assert!(!schedule.due(Some(at(0)), at(minute)));
         }
+        // First seen idle at 21: five full minutes from there.
         schedule.note_running(false, at(21));
-        assert!(!schedule.due(Some(at(0)), at(24)));
-        assert!(schedule.due(Some(at(0)), at(25)));
+        assert!(!schedule.due(Some(at(0)), at(25)));
+        schedule.note_running(false, at(26));
+        assert!(schedule.due(Some(at(0)), at(26)));
         // A run also holds back the six-hour sync.
         let mut busy = Schedule::default();
         busy.note_running(true, at(7 * 60));
