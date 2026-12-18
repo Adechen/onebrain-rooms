@@ -2069,7 +2069,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           ? workflowRouteAgentIdRef.current
           : null;
 
-    const persistMessage = async (force = false) => {
+    const persistMessage = async (force = false, acknowledgedIds: string[] = []) => {
       await syncSessionLeadAgent(sid, workflowLeadAgentId);
       return chatMessagesApi.send(sid, {
         sender_type: 'user',
@@ -2077,6 +2077,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         content: text,
         meta,
         force,
+        ...(acknowledgedIds.length ? { acknowledged_ids: acknowledgedIds } : {}),
       });
     };
 
@@ -2093,7 +2094,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
             sid,
             err.pending,
             async () => {
-              const response = await persistMessage(true);
+              const response = await persistMessage(true, err.pending.items.map(item => item.id));
               upsertStreamedMessage(sid, mapBackendChatMessage(response.message));
               applyChatRuntimeSnapshot(response.runtime);
               options.onSettled?.(true);

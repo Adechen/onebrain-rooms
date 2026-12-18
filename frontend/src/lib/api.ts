@@ -1529,6 +1529,7 @@ export const chatMessagesApi = {
     options?: {
       chatInputMode?: "free" | "workflow";
       force?: boolean;
+      acknowledgedIds?: string[];
       opKey?: string;
       content?: string;
       appLanguage?: string;
@@ -1554,6 +1555,7 @@ export const chatMessagesApi = {
     }
     if (options?.chatInputMode) form.append("chat_input_mode", options.chatInputMode);
     if (options?.force) form.append("force", "true");
+    if (options?.acknowledgedIds?.length) form.append("acknowledged_ids", JSON.stringify(options.acknowledgedIds));
     if (options?.opKey) form.append("opKey", options.opKey);
     const r = await makeRequest(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages/upload`,

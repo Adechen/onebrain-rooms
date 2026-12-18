@@ -143,6 +143,10 @@ pub struct CreateChatMessageRequest {
     pub op_key: Option<String>,
     #[serde(default)]
     pub force: bool,
+    /// The notices the "dispatch anyway" card showed; only these are marked
+    /// read once the send is saved.
+    #[serde(default)]
+    pub acknowledged_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -326,18 +330,23 @@ fn acknowledges_free_chat(
             == Some("free")
 }
 
-/// After a "dispatch anyway" send is saved, mark the failures it was shown
-/// as read so they do not stop every later send. Approvals and requests for
-/// input keep their own flow and stay unread. Runs only once the message is
-/// saved, so a send that fails leaves the notices as they were.
-async fn mark_free_chat_acknowledged(pool: &sqlx::SqlitePool, session_id: Uuid) {
+/// After a "dispatch anyway" send is saved, mark the failures its card showed
+/// (`shown`) as read so they do not stop every later send. A notice that
+/// arrived after the card was shown stays unread: the user never saw it.
+/// Approvals and requests for input keep their own flow and stay unread.
+/// Runs only once the message is saved, so a send that fails leaves the
+/// notices as they were.
+async fn mark_free_chat_acknowledged(pool: &sqlx::SqlitePool, session_id: Uuid, shown: &[Uuid]) {
+    if shown.is_empty() {
+        return;
+    }
     let inbox = services::services::inbox::InboxService::new();
     let result = async {
         let ids: Vec<Uuid> = inbox
             .pending_for_session(pool, session_id)
             .await?
             .iter()
-            .filter(|item| !item.awaits_user_decision())
+            .filter(|item| shown.contains(&item.id) && !item.awaits_user_decision())
             .map(|item| item.id)
             .collect();
         inbox.mark_many_read(pool, &ids).await
@@ -441,7 +450,8 @@ pub async fn create_message(
         )
         .await?;
     if acknowledged {
-        mark_free_chat_acknowledged(&deployment.db().pool, session.id).await;
+        mark_free_chat_acknowledged(&deployment.db().pool, session.id, &payload.acknowledged_ids)
+            .await;
     }
     let message = result.message;
 
@@ -474,12 +484,17 @@ pub async fn upload_message_attachments(
     let mut chat_input_mode: Option<&'static str> = None;
     let mut attachments: Vec<ChatAttachmentMeta> = Vec::new();
     let mut force = false;
+    let mut acknowledged_ids: Vec<Uuid> = Vec::new();
     let mut op_key: Option<String> = None;
 
     while let Some(field) = multipart.next_field().await? {
         match field.name() {
             Some("force") => {
                 force = field.text().await? == "true";
+            }
+            Some("acknowledged_ids") => {
+                acknowledged_ids = serde_json::from_str(&field.text().await?)
+                    .map_err(|_| ApiError::BadRequest("Invalid acknowledged_ids".to_string()))?;
             }
             Some("opKey") => {
                 op_key = Some(field.text().await?);
@@ -652,7 +667,7 @@ pub async fn upload_message_attachments(
         }
     };
     if acknowledged {
-        mark_free_chat_acknowledged(&deployment.db().pool, session.id).await;
+        mark_free_chat_acknowledged(&deployment.db().pool, session.id, &acknowledged_ids).await;
     }
     let message = result.message;
 
@@ -1180,12 +1195,13 @@ mod tests {
         );
 
         // Result notices (a reply, a finished workflow) are news, not unfinished work.
-        let insert = |kind: &'static str| {
+        let insert_with = |id: uuid::Uuid, kind: &'static str| {
             sqlx::query("INSERT INTO inbox_items (id, session_id, kind, severity, title, source_type, dedupe_key, created_at, updated_at) VALUES (?1, ?2, ?3, 'info', 'x', 'chat_message', 'k' || hex(?1), datetime('now'), datetime('now'))")
-                .bind(uuid::Uuid::new_v4())
+                .bind(id)
                 .bind(session)
                 .bind(kind)
         };
+        let insert = |kind: &'static str| insert_with(uuid::Uuid::new_v4(), kind);
         insert("chat_message").execute(&pool).await.unwrap();
         insert("workflow_execution_completed")
             .execute(&pool)
@@ -1198,7 +1214,11 @@ mod tests {
         );
         // A real leftover holds the send once; "dispatch anyway" clears it,
         // but only once that send is saved.
-        insert("chat_agent_failed").execute(&pool).await.unwrap();
+        let shown = uuid::Uuid::new_v4();
+        insert_with(shown, "chat_agent_failed")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(matches!(
             admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false).await,
             Err(crate::error::ApiError::NeedsAck(_))
@@ -1227,7 +1247,21 @@ mod tests {
             Some(&free),
             true
         ));
-        mark_free_chat_acknowledged(&pool, session).await;
+        // A failure that arrives after the card was shown stays unread.
+        let later = uuid::Uuid::new_v4();
+        insert_with(later, "chat_agent_failed")
+            .execute(&pool)
+            .await
+            .unwrap();
+        mark_free_chat_acknowledged(&pool, session, &[shown]).await;
+        let unread: Vec<(uuid::Uuid,)> = sqlx::query_as(
+            "SELECT id FROM inbox_items WHERE read_at IS NULL AND kind = 'chat_agent_failed'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unread, vec![(later,)]);
+        mark_free_chat_acknowledged(&pool, session, &[later]).await;
         drop(
             admit_free_chat(&pool, session, &ChatSenderType::User, Some(&free), false)
                 .await
@@ -1235,8 +1269,12 @@ mod tests {
         );
         // A pending approval holds the send too, but "dispatch anyway" leaves
         // it unread: its own flow settles it.
-        insert("executor_approval").execute(&pool).await.unwrap();
-        mark_free_chat_acknowledged(&pool, session).await;
+        let approval = uuid::Uuid::new_v4();
+        insert_with(approval, "executor_approval")
+            .execute(&pool)
+            .await
+            .unwrap();
+        mark_free_chat_acknowledged(&pool, session, &[approval]).await;
         let unread: (String,) =
             sqlx::query_as("SELECT kind FROM inbox_items WHERE read_at IS NULL AND kind NOT IN ('chat_message', 'workflow_execution_completed')")
                 .fetch_one(&pool)

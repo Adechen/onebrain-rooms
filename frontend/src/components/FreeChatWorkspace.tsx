@@ -2095,12 +2095,13 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         }
         const explicitMentions = resolveUserMessageMentions(payload.text, payload.inputMode);
         const opKey = crypto.randomUUID();
-        const upload = (force = false) => chatMessagesApi.uploadAttachment(
+        const upload = (force = false, acknowledgedIds: string[] = []) => chatMessagesApi.uploadAttachment(
           activeSessionId,
           payload.files,
           {
             opKey,
             force,
+            acknowledgedIds,
             chatInputMode: payload.inputMode,
             content: payload.text.trim() ? payload.text : undefined,
             appLanguage: locale,
@@ -2116,7 +2117,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             activeSessionId,
             error.pending,
             async () => {
-              await upload(true);
+              await upload(true, error.pending.items.map(item => item.id));
               await refreshMessages();
             },
             () => showToast(t("chat.dispatchCancelled")),

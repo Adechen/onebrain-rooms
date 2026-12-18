@@ -1059,7 +1059,12 @@ path: string, content?: string | null, use_stage?: ConflictResolutionSide, delet
 
 export type ContinueMergeRequest = { commit_message?: string | null, };
 
-export type CreateChatMessageRequest = { sender_type: ChatSenderType, sender_id: string | null, content: string, meta: JsonValue | null, opKey: string | null, force: boolean, };
+export type CreateChatMessageRequest = { sender_type: ChatSenderType, sender_id: string | null, content: string, meta: JsonValue | null, opKey: string | null, force: boolean,
+/**
+ * The notices the "dispatch anyway" card showed; only these are marked
+ * read once the send is saved.
+ */
+acknowledged_ids: Array<string>, };
 
 export type CreateChatMessageResponse = { message: ChatMessage, deliveries: Array<QueuedMessage>, revision: bigint, deduplicated: boolean, runtime: ChatSessionRuntimeSnapshot, };
 

@@ -992,6 +992,8 @@ export interface BackendChatMessage {
 export interface CreateChatMessageRequest {
   opKey?: string;
   force?: boolean;
+  /** The notices the "dispatch anyway" card showed. */
+  acknowledged_ids?: string[];
   sender_type: ChatSenderType;
   sender_id: string | null;
   content: string;
