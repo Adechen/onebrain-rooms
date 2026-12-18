@@ -1,3 +1,4 @@
+import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -3114,9 +3115,12 @@ function ToolbarIconMenu({
         viewportWidth - TOOLBAR_MENU_PANEL_WIDTH - 8,
       ),
     );
+    // On phones the portal root moves down with the app frame (keyboard open).
+    const frameTop =
+      portalTarget === appScale.portalRoot ? keyboardViewportTop() : 0;
     setPanelStyle({
       left,
-      top: toOverlayValue(rect.bottom) + 4,
+      top: toOverlayValue(rect.bottom - frameTop) + 4,
       width: TOOLBAR_MENU_PANEL_WIDTH,
     });
   };

@@ -1,3 +1,4 @@
+import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
@@ -101,6 +102,8 @@ export function DropdownSelect(props: DropdownSelectProps) {
       ? appScale.scale
       : 1;
   const toOverlayValue = (value: number) => value / overlayScale;
+  const overlayTop = () =>
+    portalTarget === appScale.portalRoot ? keyboardViewportTop() : 0;
 
   const updatePanelPosition = () => {
     const rect = rootRef.current?.getBoundingClientRect();
@@ -116,7 +119,7 @@ export function DropdownSelect(props: DropdownSelectProps) {
     );
     setPanelStyle({
       left,
-      top: toOverlayValue(rect.bottom) + 4,
+      top: toOverlayValue(rect.bottom - overlayTop()) + 4,
       width: panelWidth,
     });
   };

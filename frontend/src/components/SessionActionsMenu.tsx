@@ -1,3 +1,4 @@
+import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, Eraser, LoaderCircle, Pencil, Pin, Trash2, X } from 'lucide-react';
@@ -165,9 +166,14 @@ export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnc
 
   const menu = anchor && (() => {
     const viewportWidth = window.innerWidth / scale;
-    const viewportHeight = window.innerHeight / scale;
+    // On phones the portal root moves down with the app frame (keyboard
+    // open) and is only as tall as what the keyboard leaves visible.
+    const inFrame = portalTarget === appScale.portalRoot;
+    const frameTop = inFrame ? keyboardViewportTop() : 0;
+    const viewportHeight =
+      ((inFrame && portalTarget instanceof HTMLElement && portalTarget.clientHeight) || window.innerHeight) / scale;
     const left = Math.min(Math.max(8, anchor.x / scale), Math.max(8, viewportWidth - MENU_WIDTH - 8));
-    const top = Math.min(Math.max(8, anchor.y / scale), Math.max(8, viewportHeight - MENU_HEIGHT - 8));
+    const top = Math.min(Math.max(8, (anchor.y - frameTop) / scale), Math.max(8, viewportHeight - MENU_HEIGHT - 8));
     const session = anchor.session;
     return (
       <div

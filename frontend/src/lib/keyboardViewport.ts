@@ -12,14 +12,27 @@
 
 const root = () => document.documentElement;
 
+/** How far down the app frame sits right now (`--ot-vv-top`), in px. */
+let frameTop = 0;
+
+/**
+ * Overlays placed in the app's portal root at `getBoundingClientRect()`
+ * coordinates must subtract this: the root moves with the frame, while the
+ * rectangles are measured from the top of the page.
+ */
+export const keyboardViewportTop = () => frameTop;
+
+/** Pinch-zoomed in: the visible area is a magnified part of the page. */
+export const isPinchZoomed = (viewport: { scale?: number }) => (viewport.scale ?? 1) > 1.01;
+
 /** The visible area, as CSS: its height, and how far the browser slid the page. */
 export const visibleViewport = (viewport: {
   height: number;
   offsetTop: number;
-}) => ({
-  height: `${Math.round(viewport.height)}px`,
-  top: `${Math.max(0, Math.round(viewport.offsetTop))}px`,
-});
+}) => {
+  const top = Math.max(0, Math.round(viewport.offsetTop));
+  return { height: `${Math.round(viewport.height)}px`, top: `${top}px`, topPx: top };
+};
 
 export const installKeyboardViewport = () => {
   const viewport = window.visualViewport;
@@ -32,9 +45,13 @@ export const installKeyboardViewport = () => {
   const update = () => {
     window.cancelAnimationFrame(frame);
     frame = window.requestAnimationFrame(() => {
-      const { height, top } = visibleViewport(viewport);
+      // While pinch-zoomed, keep the frame as it was, so the page can be
+      // panned around instead of squeezed into the magnified area.
+      if (isPinchZoomed(viewport)) return;
+      const { height, top, topPx } = visibleViewport(viewport);
       root().style.setProperty('--ot-vv-height', height);
       root().style.setProperty('--ot-vv-top', top);
+      frameTop = topPx;
     });
   };
   update();

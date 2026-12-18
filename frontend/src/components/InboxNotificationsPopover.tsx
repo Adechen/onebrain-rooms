@@ -1,3 +1,4 @@
+import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import React, {
   useCallback,
   useEffect,
@@ -397,9 +398,14 @@ export function InboxNotificationsPopover({
     const rect = trigger.getBoundingClientRect();
     setPosition({
       left: toOverlayValue(rect.left),
-      top: toOverlayValue(rect.bottom + 6),
+      // On phones the portal root moves down with the app frame (keyboard open).
+      top: toOverlayValue(
+        rect.bottom +
+          6 -
+          (portalTarget === appScale.portalRoot ? keyboardViewportTop() : 0),
+      ),
     });
-  }, [toOverlayValue]);
+  }, [appScale.portalRoot, portalTarget, toOverlayValue]);
 
   const toggleOpen = useCallback(() => {
     updatePosition();

@@ -1,3 +1,4 @@
+import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import React, {
   useCallback,
   useEffect,
@@ -550,6 +551,11 @@ export function ProjectSidebar({
     (value: number) => value / overlayScale,
     [overlayScale],
   );
+  // On phones the portal root moves down with the app frame (keyboard open).
+  const overlayFrameTop = useCallback(
+    () => (portalTarget === appScale.portalRoot ? keyboardViewportTop() : 0),
+    [appScale.portalRoot, portalTarget],
+  );
   const displayedProjects = useMemo(
     () =>
       projects.length > 0
@@ -1059,10 +1065,10 @@ export function ProjectSidebar({
 
     setProjectSwitcherPosition({
       left,
-      top: toOverlayValue(rect.bottom) + 4,
+      top: toOverlayValue(rect.bottom - overlayFrameTop()) + 4,
       width: menuWidth,
     });
-  }, [toOverlayValue]);
+  }, [overlayFrameTop, toOverlayValue]);
 
   const toggleProjectSwitcher = () => {
     setProjectSwitcherOpen((open) => {
@@ -1096,7 +1102,7 @@ export function ProjectSidebar({
     setProjectActionMenu({
       projectId: project.id,
       left: toOverlayValue(rect.right) + 6,
-      top: toOverlayValue(rect.top),
+      top: toOverlayValue(rect.top - overlayFrameTop()),
     });
   };
 
