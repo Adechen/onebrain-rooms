@@ -4747,9 +4747,6 @@ pub(super) enum DeliveryFinalization {
     RequeueForRetry,
 }
 
-/// A protocol retry reruns the source message itself. A quota failover runs a
-/// new notice message with its own delivery, so the original is completed:
-/// requeued, it would run a second time on the agent that is out of quota.
 /// The mention status a finished run reports. A failed run the user stopped
 /// (it ended idle, not dead) reads as a stop, not a failure.
 pub(super) fn run_mention_status(
@@ -4767,6 +4764,9 @@ pub(super) fn run_mention_status(
     }
 }
 
+/// A protocol retry reruns the source message itself. A quota failover runs a
+/// new notice message with its own delivery, so the original is completed:
+/// requeued, it would run a second time on the agent that is out of quota.
 pub(super) fn delivery_finalization(
     protocol_retry: bool,
     quota_failover: bool,
