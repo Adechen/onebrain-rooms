@@ -783,6 +783,12 @@ pub async fn ingest_from_roots(
     app_pool: Option<&SqlitePool>,
     roots: IngestRoots<'_>,
 ) -> Result<BrainRecallIngestResponse, BrainRecallError> {
+    // One ingest at a time, from reading a file's progress to committing its
+    // rows: two that read the same offset would insert the same lines twice
+    // and the later commit could move the progress back. Search and forget
+    // do not take this lock.
+    static INGEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _ingest = INGEST.lock().await;
     let started = Instant::now();
     let domains = DomainMatcher::from_roots(roots.domains_root);
     let forgotten = load_forgotten(pool).await?;
@@ -828,12 +834,15 @@ pub async fn ingest_from_roots(
             };
             let file_size = meta.len() as i64;
             let prev = load_file_state(pool, &path_key).await?;
+            // A shrunk file is reindexed from the start; its old rows are
+            // replaced in the same transaction as the new ones.
+            let mut reset = false;
             let (mut offset, mut state) = match prev {
                 Some((prev_off, prev_size, prev_state)) if file_size >= prev_size => {
                     (prev_off as u64, prev_state)
                 }
                 Some(_) => {
-                    drop_file_rows(pool, &path_key).await?;
+                    reset = true;
                     (0, Value::Object(Default::default()))
                 }
                 None => (0, Value::Object(Default::default())),
@@ -857,6 +866,7 @@ pub async fn ingest_from_roots(
                     offset: offset as i64,
                     size: file_size,
                     state: &state,
+                    replace: reset,
                 },
             )
             .await?;
@@ -897,14 +907,19 @@ pub async fn ingest_from_roots(
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            drop_file_rows(pool, &path_key).await?;
             let (redacted_text, report) = brain_redact::redact(&text);
             let domain = domains.domain_for(&path_key);
             let ts = meta
                 .modified()
                 .map(|m| DateTime::<Utc>::from(m).to_rfc3339())
                 .unwrap_or_else(|_| Utc::now().to_rfc3339());
+            // The old rows go in the same transaction as the new ones, so a
+            // stop or failure never leaves the file missing from search.
             let mut tx = pool.begin().await?;
+            sqlx::query("DELETE FROM messages WHERE path = ?")
+                .bind(&path_key)
+                .execute(&mut *tx)
+                .await?;
             let mut added_here = 0usize;
             for (idx, (line_no, chunk)) in chunk_markdown_by_lines(&redacted_text, CHUNK_CHARS)
                 .into_iter()
@@ -985,7 +1000,6 @@ pub async fn ingest_from_roots(
             let Some(messages) = val.get("messages").and_then(Value::as_array) else {
                 continue;
             };
-            drop_file_rows(pool, &path_key).await?;
             let session = canonical
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1035,6 +1049,7 @@ pub async fn ingest_from_roots(
                     offset: size,
                     size,
                     state: &empty_state,
+                    replace: true,
                 },
             )
             .await?;
@@ -1164,6 +1179,8 @@ struct FileProgress<'a> {
     offset: i64,
     size: i64,
     state: &'a Value,
+    /// Replace the file's earlier rows (it was reindexed from the start).
+    replace: bool,
 }
 
 /// Insert one file's new messages and its read position in one transaction,
@@ -1179,6 +1196,12 @@ async fn insert_parsed_messages(
     progress: FileProgress<'_>,
 ) -> Result<(usize, usize), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    if progress.replace {
+        sqlx::query("DELETE FROM messages WHERE path = ?")
+            .bind(path_key)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO files(path, agent, offset, size, state) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, size=excluded.size, state=excluded.state",
@@ -1575,18 +1598,6 @@ async fn load_file_state(
     }))
 }
 
-async fn drop_file_rows(pool: &SqlitePool, path: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM messages WHERE path = ?")
-        .bind(path)
-        .execute(pool)
-        .await?;
-    sqlx::query("DELETE FROM files WHERE path = ?")
-        .bind(path)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 fn collect_matching(
     dir: &Path,
     out: &mut Vec<(&'static str, PathBuf)>,
@@ -1746,6 +1757,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_ingests_import_each_line_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let home = tmp.path().join("home");
+        let log_dir = home.join(".claude/projects/p");
+        fs::create_dir_all(&log_dir).unwrap();
+        let lines: String = (0..50)
+            .map(|i| claude_line(&format!("line {i}")) + "\n")
+            .collect();
+        fs::write(log_dir.join("s.jsonl"), lines).unwrap();
+        let roots = || IngestRoots {
+            home: Some(home.as_path()),
+            domains_root: None,
+        };
+        let (a, b) = tokio::join!(
+            ingest_from_roots(&pool, None, roots()),
+            ingest_from_roots(&pool, None, roots())
+        );
+        assert_eq!(a.unwrap().messages_added + b.unwrap().messages_added, 50);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 50);
+    }
+
+    #[tokio::test]
+    async fn a_replacing_batch_swaps_the_old_rows_in_one_transaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let domains = DomainMatcher::from_roots(None);
+        let msg = |text: &str| ParsedMessage {
+            agent: "gemini".to_string(),
+            session: "g".to_string(),
+            cwd: String::new(),
+            ts: String::new(),
+            role: "user".to_string(),
+            line: 1,
+            text: text.to_string(),
+        };
+        let state = Value::Object(Default::default());
+        let progress = |replace| FileProgress {
+            agent: "gemini",
+            offset: 1,
+            size: 1,
+            state: &state,
+            replace,
+        };
+        insert_parsed_messages(&pool, &[msg("old")], "/g.json", &domains, progress(true))
+            .await
+            .unwrap();
+        insert_parsed_messages(&pool, &[msg("new")], "/g.json", &domains, progress(true))
+            .await
+            .unwrap();
+        let texts: Vec<String> = sqlx::query_scalar("SELECT text FROM messages")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(texts, vec!["new".to_string()]);
+    }
+
+    #[tokio::test]
     async fn a_batch_saves_its_progress_with_its_rows_and_skips_forgotten_sessions() {
         let tmp = tempfile::tempdir().unwrap();
         let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
@@ -1774,6 +1851,7 @@ mod tests {
                 offset: 42,
                 size: 50,
                 state: &state,
+                replace: false,
             },
         )
         .await
