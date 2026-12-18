@@ -34,6 +34,26 @@ export const visibleViewport = (viewport: {
   return { height: `${Math.round(viewport.height)}px`, top: `${top}px`, topPx: top };
 };
 
+/**
+ * Whether the on-screen keyboard is up: the visible area is much shorter
+ * than the page (an address bar alone takes far less than 120px).
+ */
+export const isKeyboardOpen = (visibleHeight: number, pageHeight: number) =>
+  pageHeight - visibleHeight > 120;
+
+/** `#vv` in the address: show the measurements, to diagnose a phone browser. */
+const showReadout = (viewport: VisualViewport) => {
+  let readout = document.getElementById('ot-vv-readout');
+  if (!readout) {
+    readout = document.createElement('div');
+    readout.id = 'ot-vv-readout';
+    readout.style.cssText =
+      'position:fixed;left:4px;top:4px;z-index:99999;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.75);color:#0f0;font:11px/1.4 monospace;pointer-events:none;white-space:pre';
+    document.body.appendChild(readout);
+  }
+  readout.textContent = `vv ${Math.round(viewport.height)} top ${Math.round(viewport.offsetTop)} scale ${viewport.scale.toFixed(2)}\ninner ${window.innerHeight} client ${document.documentElement.clientHeight} scrollY ${Math.round(window.scrollY)}`;
+};
+
 export const installKeyboardViewport = () => {
   const viewport = window.visualViewport;
   const touch = window.matchMedia?.('(pointer: coarse)').matches;
@@ -52,6 +72,13 @@ export const installKeyboardViewport = () => {
       root().style.setProperty('--ot-vv-height', height);
       root().style.setProperty('--ot-vv-top', top);
       frameTop = topPx;
+      // Typing: the chat header shrinks to its title so the composer fits.
+      if (isKeyboardOpen(viewport.height, window.innerHeight)) {
+        root().dataset.keyboardOpen = 'on';
+      } else {
+        delete root().dataset.keyboardOpen;
+      }
+      if (window.location.hash === '#vv') showReadout(viewport);
     });
   };
   update();

@@ -223,6 +223,25 @@ html[data-keyboard-viewport="on"] body {
   overscroll-behavior: none;
 }
 
+/* Typing on a phone: room for the composer. The chat header keeps only its
+   title, the composer drops its minimum height, and the remote-access
+   banner steps aside until the keyboard closes. */
+html[data-keyboard-open="on"] .paper-chat-heading .paper-chat-actions,
+html[data-keyboard-open="on"] .paper-chat-heading p,
+html[data-keyboard-open="on"] [data-remote-access-banner] {
+  display: none;
+}
+
+html[data-keyboard-open="on"] body[data-mode="paper"] .paper-chat-heading {
+  min-height: 0;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+html[data-keyboard-open="on"] body[data-mode="paper"] .paper-chat-center > div:last-child > div:last-child {
+  min-height: 0;
+}
+
 html[data-keyboard-viewport="on"] .ot-app-scale-viewport {
   position: fixed;
   top: var(--ot-vv-top, 0px);
