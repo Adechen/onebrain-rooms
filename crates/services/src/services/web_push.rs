@@ -55,16 +55,28 @@ pub struct PushSubscriptionInput {
     pub keys: PushSubscriptionKeys,
 }
 
-/// A subscription as stored: what the browser gave, and the LAN sign-in it
-/// was made under. A phone's subscription lives only as long as its pairing.
+/// Where a subscription was made.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SubscriptionOrigin {
+    /// In a browser on the Mac itself.
+    Mac,
+    /// From a paired device, signed in with this LAN session tag (see
+    /// [`set_lan_session_source`]).
+    Lan { session: String },
+}
+
+/// A subscription as stored: what the browser gave, and where it was made.
+/// A phone's subscription lives only as long as its pairing.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct StoredSubscription {
     #[serde(flatten)]
     subscription: PushSubscriptionInput,
-    /// `None`: made on the Mac itself. `Some`: the tag of the LAN session
-    /// (see [`set_lan_session_source`]) the remote browser was signed in with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    lan_session: Option<String>,
+    /// `None` only in a store written before origins were recorded: such a
+    /// subscription cannot be told apart from a phone's, so it is dropped
+    /// and the browser has to subscribe again (the VAPID key is kept).
+    #[serde(default)]
+    origin: Option<SubscriptionOrigin>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -249,7 +261,10 @@ pub async fn subscribe(
         .retain(|known| known.subscription.endpoint != sub.endpoint);
     store.subscriptions.push(StoredSubscription {
         subscription: sub,
-        lan_session,
+        origin: Some(match lan_session {
+            None => SubscriptionOrigin::Mac,
+            Some(session) => SubscriptionOrigin::Lan { session },
+        }),
     });
     write_store(&store)
 }
@@ -278,16 +293,20 @@ enum Pairing {
     /// LAN access is off: nothing goes to phones, but they come back when
     /// the Mac restarts with the same pairing.
     Paused,
-    /// The phone's pairing was reset or replaced: the subscription is gone.
+    /// The phone's pairing was reset or replaced, or where the subscription
+    /// was made is unknown: it is gone.
     Revoked,
 }
 
 fn still_paired(sub: &StoredSubscription, current: Option<&str>) -> Pairing {
-    match (&sub.lan_session, current) {
-        (None, _) => Pairing::Valid,
-        (Some(_), None) => Pairing::Paused,
-        (Some(tag), Some(current)) if tag == current => Pairing::Valid,
-        (Some(_), Some(_)) => Pairing::Revoked,
+    match (&sub.origin, current) {
+        (None, _) => Pairing::Revoked,
+        (Some(SubscriptionOrigin::Mac), _) => Pairing::Valid,
+        (Some(SubscriptionOrigin::Lan { .. }), None) => Pairing::Paused,
+        (Some(SubscriptionOrigin::Lan { session }), Some(current)) if session == current => {
+            Pairing::Valid
+        }
+        (Some(SubscriptionOrigin::Lan { .. }), Some(_)) => Pairing::Revoked,
     }
 }
 
@@ -400,81 +419,94 @@ async fn send_one(
     Ok(response.status())
 }
 
-/// Send `message` to every subscription. A subscription the push service
-/// says is gone (404/410) is dropped. Returns how many accepted it.
-/// Which subscriptions to send to now, and which to forget because their
-/// phone's pairing is gone. Checked right before every send.
-fn deliverable(
-    subscriptions: &[StoredSubscription],
-    current_lan_session: Option<&str>,
-) -> (Vec<PushSubscriptionInput>, Vec<String>) {
-    let mut send = Vec::new();
-    let mut revoked = Vec::new();
-    for sub in subscriptions {
-        match still_paired(sub, current_lan_session) {
-            Pairing::Valid => send.push(sub.subscription.clone()),
-            Pairing::Paused => {}
-            Pairing::Revoked => revoked.push(sub.subscription.endpoint.clone()),
-        }
-    }
-    (send, revoked)
-}
-
 fn forget(store: &mut Store, endpoints: &[String]) {
     store
         .subscriptions
         .retain(|known| !endpoints.contains(&known.subscription.endpoint));
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BatchOutcome {
+    delivered: usize,
+    /// Endpoints to forget: gone at the push service (404/410), or whose
+    /// phone was unpaired.
+    forget: Vec<String>,
+}
+
+/// Send to each subscription in turn, checking the LAN pairing again right
+/// before each one: a pairing reset while an earlier send waits on the
+/// network stops the rest.
+async fn send_each<S, SF, L, LF>(
+    subscriptions: &[StoredSubscription],
+    mut send: S,
+    lan_session: L,
+) -> BatchOutcome
+where
+    S: FnMut(&PushSubscriptionInput) -> SF,
+    SF: Future<Output = Result<reqwest::StatusCode, WebPushError>>,
+    L: Fn() -> LF,
+    LF: Future<Output = Option<String>>,
+{
+    let mut outcome = BatchOutcome::default();
+    for sub in subscriptions {
+        match still_paired(sub, lan_session().await.as_deref()) {
+            Pairing::Valid => {}
+            Pairing::Paused => continue,
+            Pairing::Revoked => {
+                outcome.forget.push(sub.subscription.endpoint.clone());
+                continue;
+            }
+        }
+        match send(&sub.subscription).await {
+            Ok(status) if status.is_success() => outcome.delivered += 1,
+            Ok(status) if status.as_u16() == 404 || status.as_u16() == 410 => {
+                outcome.forget.push(sub.subscription.endpoint.clone());
+            }
+            Ok(status) => tracing::warn!(%status, "push service refused a notification"),
+            Err(err) => tracing::warn!(error = %err, "could not send a push notification"),
+        }
+    }
+    outcome
+}
+
 /// Send `message` to every subscription whose pairing still holds. One the
 /// push service says is gone (404/410), or whose phone was unpaired, is
 /// dropped. Returns how many accepted it.
 pub async fn send_to_all(message: &PushMessage) -> Result<usize, WebPushError> {
-    let lan_session = current_lan_session().await;
     let (key, subscriptions) = {
         let _guard = STORE_LOCK.lock().await;
         let mut store = read_store()?;
         if store.subscriptions.is_empty() {
             return Ok(0);
         }
-        let (send, revoked) = deliverable(&store.subscriptions, lan_session.as_deref());
         let (key, created) = vapid_key(&mut store)?;
-        if !revoked.is_empty() {
-            forget(&mut store, &revoked);
-        }
-        if created || !revoked.is_empty() {
+        if created {
             write_store(&store)?;
         }
-        (key, send)
+        (key, store.subscriptions.clone())
     };
-    if subscriptions.is_empty() {
-        return Ok(0);
-    }
     let payload = serde_json::to_vec(message).map_err(|e| WebPushError::Send(e.to_string()))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| WebPushError::Send(e.without_url().to_string()))?;
-    let mut delivered = 0;
-    let mut gone = Vec::new();
-    for sub in &subscriptions {
-        match send_one(&client, &key, sub, &payload).await {
-            Ok(status) if status.is_success() => delivered += 1,
-            Ok(status) if status.as_u16() == 404 || status.as_u16() == 410 => {
-                gone.push(sub.endpoint.clone());
-            }
-            Ok(status) => tracing::warn!(%status, "push service refused a notification"),
-            Err(err) => tracing::warn!(error = %err, "could not send a push notification"),
-        }
-    }
-    if !gone.is_empty() {
+    let outcome = send_each(
+        &subscriptions,
+        |sub| {
+            let (client, key, payload, sub) = (&client, &key, &payload, sub.clone());
+            async move { send_one(client, key, &sub, payload).await }
+        },
+        current_lan_session,
+    )
+    .await;
+    if !outcome.forget.is_empty() {
         let _guard = STORE_LOCK.lock().await;
         let mut store = read_store()?;
-        forget(&mut store, &gone);
+        forget(&mut store, &outcome.forget);
         write_store(&store)?;
     }
-    Ok(delivered)
+    Ok(outcome.delivered)
 }
 
 /// Push an inbox item in the background; never blocks or fails the caller.
@@ -557,7 +589,7 @@ mod tests {
             .unwrap();
     }
 
-    fn stored(endpoint: &str, lan_session: Option<&str>) -> StoredSubscription {
+    fn stored(endpoint: &str, origin: Option<SubscriptionOrigin>) -> StoredSubscription {
         StoredSubscription {
             subscription: PushSubscriptionInput {
                 endpoint: endpoint.to_string(),
@@ -566,54 +598,134 @@ mod tests {
                     auth: "a".to_string(),
                 },
             },
-            lan_session: lan_session.map(str::to_string),
+            origin,
         }
     }
 
-    #[test]
-    fn a_phone_is_pushed_to_only_while_its_pairing_holds() {
+    fn lan(session: &str) -> Option<SubscriptionOrigin> {
+        Some(SubscriptionOrigin::Lan {
+            session: session.to_string(),
+        })
+    }
+
+    /// Runs a batch with a fake push service that accepts everything,
+    /// returning what was sent and the outcome. `during_send` runs inside
+    /// each send, as if the user acted while it waited on the network.
+    async fn batch(
+        subs: &[StoredSubscription],
+        session: Option<&str>,
+        during_send: impl Fn(&str, &std::sync::Mutex<Option<String>>),
+    ) -> (Vec<String>, BatchOutcome) {
+        let current = std::sync::Mutex::new(session.map(str::to_string));
+        let sent = std::sync::Mutex::new(Vec::new());
+        let outcome = send_each(
+            subs,
+            |sub| {
+                sent.lock().unwrap().push(sub.endpoint.clone());
+                during_send(&sub.endpoint, &current);
+                async { Ok(reqwest::StatusCode::CREATED) }
+            },
+            || {
+                let session = current.lock().unwrap().clone();
+                async move { session }
+            },
+        )
+        .await;
+        (sent.into_inner().unwrap(), outcome)
+    }
+
+    const MAC: &str = "https://web.push.apple.com/mac";
+    const PHONE: &str = "https://web.push.apple.com/phone";
+    const TABLET: &str = "https://web.push.apple.com/tablet";
+
+    #[tokio::test]
+    async fn a_phone_is_pushed_to_only_while_its_pairing_holds() {
         let subs = [
-            stored("https://web.push.apple.com/mac", None),
-            stored("https://web.push.apple.com/phone", Some("session-a")),
+            stored(MAC, Some(SubscriptionOrigin::Mac)),
+            stored(PHONE, lan("session-a")),
         ];
-        let endpoints = |send: Vec<PushSubscriptionInput>| {
-            send.into_iter().map(|sub| sub.endpoint).collect::<Vec<_>>()
-        };
+        let nothing = |_: &str, _: &std::sync::Mutex<Option<String>>| {};
 
         // Paired: both.
-        let (send, revoked) = deliverable(&subs, Some("session-a"));
-        assert_eq!(endpoints(send).len(), 2);
-        assert!(revoked.is_empty());
+        let (sent, outcome) = batch(&subs, Some("session-a"), nothing).await;
+        assert_eq!(sent, vec![MAC, PHONE]);
+        assert_eq!(outcome.delivered, 2);
+        assert!(outcome.forget.is_empty());
 
         // LAN access off: only the Mac's own browser, and the phone is kept
         // for when the same pairing comes back after a restart.
-        let (send, revoked) = deliverable(&subs, None);
-        assert_eq!(endpoints(send), vec!["https://web.push.apple.com/mac"]);
-        assert!(revoked.is_empty());
+        let (sent, outcome) = batch(&subs, None, nothing).await;
+        assert_eq!(sent, vec![MAC]);
+        assert!(outcome.forget.is_empty());
 
         // Pairing reset (or access turned off and on again): a new session,
         // so the phone is forgotten and nothing goes to it.
-        let (send, revoked) = deliverable(&subs, Some("session-b"));
-        assert_eq!(endpoints(send), vec!["https://web.push.apple.com/mac"]);
-        assert_eq!(revoked, vec!["https://web.push.apple.com/phone"]);
+        let (sent, outcome) = batch(&subs, Some("session-b"), nothing).await;
+        assert_eq!(sent, vec![MAC]);
+        assert_eq!(outcome.forget, vec![PHONE]);
     }
 
-    #[test]
-    fn older_stores_without_a_session_still_load() {
+    #[tokio::test]
+    async fn a_pairing_reset_during_a_batch_stops_the_sends_after_it() {
+        let subs = [
+            stored(PHONE, lan("session-a")),
+            stored(TABLET, lan("session-a")),
+            stored(MAC, Some(SubscriptionOrigin::Mac)),
+        ];
+        // The user resets pairing while the first send waits on the network.
+        let (sent, outcome) = batch(&subs, Some("session-a"), |endpoint, current| {
+            if endpoint == PHONE {
+                *current.lock().unwrap() = Some("session-b".to_string());
+            }
+        })
+        .await;
+        assert_eq!(sent, vec![PHONE, MAC], "the tablet must not be sent to");
+        assert_eq!(outcome.forget, vec![TABLET]);
+
+        // Turning access off mid-batch stops them too, without forgetting.
+        let (sent, outcome) = batch(&subs, Some("session-a"), |endpoint, current| {
+            if endpoint == PHONE {
+                *current.lock().unwrap() = None;
+            }
+        })
+        .await;
+        assert_eq!(sent, vec![PHONE, MAC]);
+        assert!(outcome.forget.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_subscription_from_an_older_store_is_not_trusted() {
+        // Written before origins were recorded: it may be a phone's.
         let store: Store = serde_json::from_str(
-            r#"{"vapid_private_key":null,"subscriptions":[{"endpoint":"https://web.push.apple.com/x","keys":{"p256dh":"k","auth":"a"}}]}"#,
+            r#"{"vapid_private_key":"kept","subscriptions":[{"endpoint":"https://web.push.apple.com/old","keys":{"p256dh":"k","auth":"a"}}]}"#,
         )
         .unwrap();
+        assert_eq!(store.vapid_private_key.as_deref(), Some("kept"));
         assert_eq!(
             store.subscriptions,
-            vec![stored("https://web.push.apple.com/x", None)]
+            vec![stored("https://web.push.apple.com/old", None)]
         );
+        for session in [None, Some("session-a")] {
+            let (sent, outcome) = batch(&store.subscriptions, session, |_, _| {}).await;
+            assert!(sent.is_empty());
+            assert_eq!(outcome.forget, vec!["https://web.push.apple.com/old"]);
+        }
+
         let round = serde_json::to_string(&Store {
             vapid_private_key: None,
-            subscriptions: vec![stored("https://web.push.apple.com/x", Some("t"))],
+            subscriptions: vec![
+                stored(MAC, Some(SubscriptionOrigin::Mac)),
+                stored(PHONE, lan("t")),
+            ],
         })
         .unwrap();
-        assert!(round.contains(r#""lan_session":"t""#));
+        assert!(round.contains(r#""origin":{"kind":"mac"}"#), "{round}");
+        assert!(
+            round.contains(r#""origin":{"kind":"lan","session":"t"}"#),
+            "{round}"
+        );
+        let back: Store = serde_json::from_str(&round).unwrap();
+        assert_eq!(back.subscriptions[1].origin, lan("t"));
     }
 
     #[test]
