@@ -100,9 +100,20 @@ export const sendTestPush = async (): Promise<number> =>
 const navigateToSession = (sessionId: string) =>
   window.dispatchEvent(new CustomEvent('openteams:navigate-session', { detail: sessionId }));
 
+/** The chat a tapped notification started the app with, until App opens it. */
+let pendingSessionId: string | null = null;
+
+/** The chat to open for a notification tap that started the app; once only. */
+export const takePendingPushSession = (): string | null => {
+  const sessionId = pendingSessionId;
+  pendingSessionId = null;
+  return sessionId;
+};
+
 /**
  * Open the chat a tapped notification belongs to: by message when the app is
- * already open, or from `?session=` when the tap started it.
+ * already open, or from `?session=` (via `takePendingPushSession`) when the
+ * tap started it.
  */
 export const installPushNavigation = () => {
   if ('serviceWorker' in navigator) {
@@ -118,8 +129,5 @@ export const installPushNavigation = () => {
   if (!sessionId) return;
   url.searchParams.delete('session');
   window.history.replaceState(window.history.state, '', url.toString());
-  // The chat list loads after start; try again until it has had time to.
-  for (const delay of [1000, 3000]) {
-    window.setTimeout(() => navigateToSession(sessionId), delay);
-  }
+  pendingSessionId = sessionId;
 };

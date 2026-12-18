@@ -7,6 +7,7 @@
 
 :root {
   /* DARK MODE (default) */
+  --danger: #f87171;
   --canvas: #010102;
   --surface-1: #0f1011;
   --surface-2: #141516;
@@ -52,6 +53,7 @@
 
 :is(body[data-mode="light"], body[data-mode="paper"]) {
   /* LIGHT MODE */
+  --danger: #dc2626;
   --canvas: #fbfbfc;
   --surface-1: #ffffff;
   --surface-2: #f5f6f8;

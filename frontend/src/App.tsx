@@ -1,3 +1,4 @@
+import { takePendingPushSession } from "@/lib/webPush";
 import { RemoteAccessBanner } from "@/components/RemoteAccessBanner";
 import { PaperChatSidebar } from "@/components/PaperChatSidebar";
 import { AppTitleBar } from "@/components/AppTitleBar";
@@ -1237,6 +1238,7 @@ function WorkspaceLayout() {
       if (sessionId) {
         replaceActiveTab(createSessionTab(sessionId));
         setActiveSessionId(sessionId);
+        closeMobileSidebar();
       }
     };
     const handleNavigateIssue = (event: Event) => {
@@ -1265,6 +1267,13 @@ function WorkspaceLayout() {
       "openteams:navigate-session",
       handleNavigateSession,
     );
+    // A tapped push notification that started the app: open its chat once.
+    const pushSessionId = takePendingPushSession();
+    if (pushSessionId) {
+      handleNavigateSession(
+        new CustomEvent("openteams:navigate-session", { detail: pushSessionId }),
+      );
+    }
     window.addEventListener(ISSUE_NAVIGATION_EVENT, handleNavigateIssue);
     window.addEventListener(
       TEAM_MEMBER_INVITE_NAVIGATION_EVENT,

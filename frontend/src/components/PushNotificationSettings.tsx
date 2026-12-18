@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { isLocalDesktopOrigin } from '@/lib/lanApi';
 import {
   currentPushSubscribed,
   disablePush,
@@ -47,11 +48,13 @@ export function PushNotificationSettings() {
 
   const hint =
     reason === 'insecure'
-      ? text('推播需要 HTTPS 而且是受信任的憑證。請用 Tailscale 的 HTTPS 網址（https://…ts.net）開啟 OneBrain，再到這裡開啟。', '推送需要 HTTPS 且为受信任的证书。请用 Tailscale 的 HTTPS 地址（https://…ts.net）打开 OneBrain，再到这里开启。', 'Push needs HTTPS with a trusted certificate. Open OneBrain from its Tailscale HTTPS address (https://…ts.net), then turn it on here.')
+      ? text('推播需要 HTTPS 而且是受信任的憑證。請用 Tailscale 的 HTTPS 網址（https://….ts.net）開啟 OneBrain，再到這裡開啟。', '推送需要 HTTPS 且为受信任的证书。请用 Tailscale 的 HTTPS 地址（https://….ts.net）打开 OneBrain，再到这里开启。', 'Push needs HTTPS with a trusted certificate. Open OneBrain from its Tailscale HTTPS address (https://….ts.net), then turn it on here.')
       : reason === 'not-installed'
         ? text('iPhone 只會把推播送給「加入主畫面」的網頁：請在分享選單選「加入主畫面」，再從主畫面的 OneBrain 開啟這個設定。', 'iPhone 只会把推送发给“添加到主屏幕”的网页：请在分享菜单选“添加到主屏幕”，再从主屏幕的 OneBrain 打开这个设置。', 'iPhone only sends push to pages added to the Home Screen: choose “Add to Home Screen” from the Share menu, then open this setting from that icon.')
         : reason === 'unsupported'
-          ? text('這個瀏覽器不支援推播。', '这个浏览器不支持推送。', 'This browser does not support push notifications.')
+          ? isLocalDesktopOrigin()
+            ? text('推播是給手機用的：請在手機瀏覽器用上方的 Tailscale HTTPS 網址開啟 OneBrain，再到這裡開啟推播。', '推送是给手机用的：请在手机浏览器用上方的 Tailscale HTTPS 地址打开 OneBrain，再到这里开启推送。', 'Push is for your phone: open OneBrain there from the Tailscale HTTPS address above, then turn it on in this setting.')
+            : text('這個瀏覽器不支援推播。', '这个浏览器不支持推送。', 'This browser does not support push notifications.')
           : null;
 
   return <section className="space-y-2.5" aria-labelledby="push-settings-title">
@@ -60,7 +63,7 @@ export function PushNotificationSettings() {
       <div className="settings-preference-row flex flex-col gap-3 px-4 py-3.5">
         <div className="min-w-0">
           <p className="settings-row-title">{text('在這台裝置接收通知', '在这台设备接收通知', 'Get notifications on this device')}</p>
-          <p className="settings-row-description mt-1 leading-snug">{text('Agent 要你核准、執行失敗、工作流程需要你回覆，或 agent 回覆你時，即使沒開著頁面也會通知你。Agent 之間的訊息不會通知。', 'Agent 要你批准、运行失败、工作流需要你回复，或 agent 回复你时，即使没开着页面也会通知你。Agent 之间的消息不会通知。', 'Get notified when an agent needs your approval, a run fails, a workflow asks you something, or an agent replies to you, even with the page closed. Messages between agents are not sent.')}</p>
+          <p className="settings-row-description mt-1 leading-snug">{text('Agent 要你核准、執行失敗、工作流程需要你回覆，或 Agent 回覆你時，即使沒開著頁面也會通知你。Agent 之間的訊息不會通知。', 'Agent 要你批准、运行失败、工作流需要你回复，或 Agent 回复你时，即使没开着页面也会通知你。Agent 之间的消息不会通知。', 'Get notified when an agent needs your approval, a run fails, a workflow asks you something, or an agent replies to you, even with the page closed. Messages between agents are not sent.')}</p>
         </div>
         {hint ? <p className="text-xs text-[var(--ink-muted)]">{hint}</p> : <div className="flex flex-wrap gap-2">
           {subscribed
@@ -73,7 +76,7 @@ export function PushNotificationSettings() {
             </>
             : <button type="button" className="ui-btn ui-btn-primary" disabled={busy || subscribed === null} onClick={() => void run(async () => { await enablePush(); setSubscribed(true); })}>{text('開啟推播', '开启推送', 'Turn on')}</button>}
         </div>}
-        {message && <p role={message.error ? 'alert' : 'status'} className={`text-xs ${message.error ? 'text-red-600 dark:text-red-400' : 'text-[var(--ink-muted)]'}`}>{message.text}</p>}
+        {message && <p role={message.error ? 'alert' : 'status'} className={`text-xs ${message.error ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'}`}>{message.text}</p>}
       </div>
     </div>
   </section>;

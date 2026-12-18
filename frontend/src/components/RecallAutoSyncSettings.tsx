@@ -46,7 +46,7 @@ export function RecallAutoSyncSettings() {
           <span className={`absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform ${on ? 'translate-x-5' : 'translate-x-0'}`} />
         </button>
       </div>
-      {error && <p role="alert" className="px-4 pb-3 text-xs text-red-600 dark:text-red-400">{error}</p>}
+      {error && <p role="alert" className="px-4 pb-3 text-xs text-[var(--danger)]">{error}</p>}
     </div>
   </section>;
 }
