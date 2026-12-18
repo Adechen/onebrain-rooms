@@ -4294,3 +4294,15 @@ html[data-tauri-platform="macos"] .macos-titlebar-drag-region {
     transparent 1px
   ) !important;
 }
+
+/* iOS Safari zooms the page into any focused field under 16px and stays
+   zoomed after the keyboard closes. On touch screens, fields use 16px so
+   typing never zooms; pinch zoom still works. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select,
+  [contenteditable="true"] {
+    font-size: 16px !important;
+  }
+}
