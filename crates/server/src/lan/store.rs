@@ -28,6 +28,10 @@ pub(super) struct Saved {
     pub key_der: String,
     pub session_hash: Option<String>,
     pub session_expires_at: Option<DateTime<Utc>>,
+    /// The loopback port `tailscale serve` proxies to. Kept, so the serve
+    /// command the user ran keeps working across restarts.
+    #[serde(default)]
+    pub serve_port: Option<u16>,
 }
 
 impl Saved {

@@ -52,6 +52,8 @@ pub struct LanStatus {
     /// Tailscale app on macOS cannot reach this Mac's own 100.x address, so
     /// the same access also listens on loopback for it.
     pub tailscale_serve_target: Option<String>,
+    /// Why that loopback listener is not running, when it should be.
+    pub tailscale_serve_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -65,6 +67,9 @@ pub struct LanController {
     app: Router,
     running: Arc<Mutex<Option<Running>>>,
     store: Option<store::Store>,
+    /// Tests: the Tailscale name to use instead of asking Tailscale.
+    #[cfg(test)]
+    tailscale_name: Option<String>,
 }
 
 struct Running {
@@ -81,6 +86,8 @@ struct AuthState {
     aliases: Vec<String>,
     /// The loopback address `tailscale serve` proxies to, when listening.
     serve_target: Option<SocketAddr>,
+    /// Why it is not listening although there is a Tailscale name.
+    serve_error: Option<String>,
     stop: CancellationToken,
     credentials: Mutex<Credentials>,
     /// Where the session is saved so it outlives a restart (`None` in tests).
@@ -182,6 +189,8 @@ impl LanController {
             app,
             running: Arc::new(Mutex::new(None)),
             store: None,
+            #[cfg(test)]
+            tailscale_name: None,
         }
     }
 
@@ -210,6 +219,7 @@ impl LanController {
             suggested_bind_address: suggested_address(),
             tailscale_https_url: tailscale_https_url(&active.auth),
             tailscale_serve_target: tailscale_serve_target(&active.auth),
+            tailscale_serve_error: active.auth.serve_error.clone(),
         }
     }
 
@@ -360,6 +370,24 @@ impl LanController {
         let stop = CancellationToken::new();
         let session_left = session
             .map(|(hash, expires)| (hash, (expires - Utc::now()).to_std().unwrap_or_default()));
+        let aliases: Vec<String> = self
+            .tailscale_name(address.ip())
+            .await
+            .into_iter()
+            .collect();
+        // `tailscale serve` reaches the access through loopback (see
+        // `LanStatus::tailscale_serve_target`), on a port kept across
+        // restarts so the command the user ran keeps working. A restore never
+        // moves it: serve would then point at whatever took the old port.
+        let saved_serve_port = same_address.as_ref().and_then(|saved| saved.serve_port);
+        let (serve_listener, serve_error) = if aliases.is_empty() {
+            (None, None)
+        } else {
+            bind_serve_listener(saved_serve_port, address.port(), mode).await
+        };
+        let serve_target = serve_listener
+            .as_ref()
+            .and_then(|listener| listener.local_addr().ok());
         let saved_base = self.store.as_ref().map(|_| {
             let mut next = store::Saved {
                 enabled: true,
@@ -372,41 +400,22 @@ impl LanController {
                 key_der: String::new(),
                 session_hash: None,
                 session_expires_at: None,
+                // A port that could not be had this time is still the one
+                // the user's serve command points at.
+                serve_port: serve_target
+                    .map(|target| target.port())
+                    .or(saved_serve_port),
             };
             next.set_cert(&tls.cert_der, &tls.key_der);
             next.set_session(session);
             next
         });
-        let aliases = match address.ip() {
-            std::net::IpAddr::V4(ip) if is_tailscale(ip) => {
-                tailscale_dns_name().await.into_iter().collect()
-            }
-            _ => Vec::new(),
-        };
-        // `tailscale serve` reaches the access through loopback (see
-        // `LanStatus::tailscale_serve_target`); the same port number keeps
-        // its command the same across restarts.
-        let serve_listener = if aliases.is_empty() {
-            None
-        } else {
-            match tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, address.port())).await {
-                Ok(listener) => Some(listener),
-                Err(_) => tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                    .await
-                    .inspect_err(|err| {
-                        tracing::warn!(%err, "Could not listen on loopback for tailscale serve");
-                    })
-                    .ok(),
-            }
-        };
-        let serve_target = serve_listener
-            .as_ref()
-            .and_then(|listener| listener.local_addr().ok());
         let auth = Arc::new(AuthState {
             saved_base: saved_base.clone(),
             authority: address.to_string(),
             aliases,
             serve_target,
+            serve_error,
             stop: stop.clone(),
             credentials: Mutex::new(Credentials {
                 pairing_hash: secret.as_deref().map(hash),
@@ -433,7 +442,13 @@ impl LanController {
             .clone()
             .layer(middleware::from_fn_with_state(auth.clone(), auth::gate));
         if let Some(serve_listener) = serve_listener {
-            transport::spawn(serve_listener, tls.config.clone(), app.clone(), auth.clone());
+            // Only `tailscale serve` should come in here, with the Mac's
+            // Tailscale name as the host.
+            let serve_app = app.clone().layer(middleware::from_fn_with_state(
+                auth.clone(),
+                auth::alias_host_only,
+            ));
+            transport::spawn(serve_listener, tls.config.clone(), serve_app, auth.clone());
         }
         transport::spawn(listener, tls.config, app, auth.clone());
         let status = LanStatus {
@@ -444,6 +459,7 @@ impl LanController {
             suggested_bind_address: suggested_address(),
             tailscale_https_url: tailscale_https_url(&auth),
             tailscale_serve_target: tailscale_serve_target(&auth),
+            tailscale_serve_error: auth.serve_error.clone(),
         };
         *running = Some(Running {
             address,
@@ -486,7 +502,8 @@ impl LanController {
                 session_expires_at: None,
                 suggested_bind_address: suggested_address(),
                 tailscale_https_url: tailscale_https_url(&active.auth),
-            tailscale_serve_target: tailscale_serve_target(&active.auth),
+                tailscale_serve_target: tailscale_serve_target(&active.auth),
+                tailscale_serve_error: active.auth.serve_error.clone(),
             },
             pairing_secret: secret,
         })
@@ -502,6 +519,7 @@ fn disabled_status() -> LanStatus {
         suggested_bind_address: suggested_address(),
         tailscale_https_url: None,
         tailscale_serve_target: None,
+        tailscale_serve_error: None,
     }
 }
 
@@ -523,6 +541,53 @@ fn valid_ts_net_name(name: &str) -> bool {
                 && label.len() <= 63
                 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         })
+}
+
+/// Listen on loopback for `tailscale serve`: on the saved port, or, the
+/// first time, on the access's own port number when free (any port if not).
+/// When the user turns access on, a saved port someone else took is replaced
+/// (the settings page shows the new command); a restore at start keeps it
+/// and reports the error instead.
+async fn bind_serve_listener(
+    saved: Option<u16>,
+    access_port: u16,
+    mode: StartMode,
+) -> (Option<tokio::net::TcpListener>, Option<String>) {
+    let bind = |port: u16| tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    let first = saved.unwrap_or(access_port);
+    match bind(first).await {
+        Ok(listener) => (Some(listener), None),
+        Err(err) if saved.is_some() && mode == StartMode::Restore => {
+            tracing::warn!(%err, port = first, "The tailscale serve port is taken");
+            (
+                None,
+                Some(format!(
+                    "Port {first} on this Mac, which tailscale serve forwards to, is used by another program. Run `tailscale serve reset`, then turn remote access off and on again and run the new command."
+                )),
+            )
+        }
+        Err(_) => match bind(0).await {
+            Ok(listener) => (Some(listener), None),
+            Err(err) => (
+                None,
+                Some(format!("Could not listen for tailscale serve: {err}")),
+            ),
+        },
+    }
+}
+
+impl LanController {
+    /// This Mac's Tailscale name, when access is bound to its Tailscale address.
+    async fn tailscale_name(&self, ip: std::net::IpAddr) -> Option<String> {
+        #[cfg(test)]
+        if self.tailscale_name.is_some() {
+            return self.tailscale_name.clone();
+        }
+        match ip {
+            std::net::IpAddr::V4(ip) if is_tailscale(ip) => tailscale_dns_name().await,
+            _ => None,
+        }
+    }
 }
 
 /// This Mac's MagicDNS name, from `tailscale status --json` (`Self.DNSName`),

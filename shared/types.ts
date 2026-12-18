@@ -18,7 +18,11 @@ tailscale_https_url: string | null,
  * Tailscale app on macOS cannot reach this Mac's own 100.x address, so
  * the same access also listens on loopback for it.
  */
-tailscale_serve_target: string | null, };
+tailscale_serve_target: string | null,
+/**
+ * Why that loopback listener is not running, when it should be.
+ */
+tailscale_serve_error: string | null, };
 
 export type LanPairing = { status: LanStatus, pairing_secret: string, };
 

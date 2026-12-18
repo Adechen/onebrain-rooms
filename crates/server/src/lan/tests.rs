@@ -15,6 +15,7 @@ fn fixture() -> (Arc<AuthState>, Router, String) {
         authority: "192.168.1.2:4433".into(),
         aliases: vec!["mac.tail1234.ts.net".into()],
         serve_target: None,
+        serve_error: None,
         stop: CancellationToken::new(),
         credentials: Mutex::new(Credentials {
             pairing_hash: Some(hash(&secret)),
@@ -746,6 +747,7 @@ fn an_expired_saved_session_is_not_restored() {
         key_der: String::new(),
         session_hash: None,
         session_expires_at: None,
+        serve_port: None,
     };
     saved.set_session(Some((hash("x"), Utc::now() - chrono::Duration::seconds(1))));
     assert!(saved.session().is_none());
@@ -1140,4 +1142,142 @@ async fn a_signed_in_request_carries_its_push_session_tag() {
         std::str::from_utf8(&body).unwrap(),
         push_session_tag(&session_hash)
     );
+}
+
+const TS_NAME: &str = "mac.tail1234.ts.net";
+
+fn with_tailscale_name(controller: LanController) -> LanController {
+    LanController {
+        tailscale_name: Some(TS_NAME.into()),
+        ..controller
+    }
+}
+
+/// `tailscale serve` on macOS cannot reach the Mac's own 100.x address, so
+/// access also listens on loopback for it: the same pairing, and only for
+/// the Tailscale name.
+#[tokio::test]
+async fn the_loopback_entry_for_tailscale_serve_shares_the_pairing_and_takes_only_its_name() {
+    let app = Router::new().route("/api/health", get(|| async { "ok" }));
+    let controller = with_tailscale_name(LanController::new(app));
+    let pairing = controller.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    let url = pairing.status.url.clone().unwrap();
+    let target = pairing
+        .status
+        .tailscale_serve_target
+        .clone()
+        .expect("serve target");
+    assert!(target.starts_with("127.0.0.1:"), "{target}");
+    assert_ne!(format!("https://{target}"), url);
+    assert_eq!(
+        pairing.status.tailscale_https_url.as_deref(),
+        Some("https://mac.tail1234.ts.net")
+    );
+    assert!(pairing.status.tailscale_serve_error.is_none());
+
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    // A fresh connection each time: revoking closes the open ones.
+    let via_serve = |cookie: Option<&str>, host: &str| {
+        let mut request = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap()
+            .get(format!("https://{target}/api/health"))
+            .header(header::HOST, host);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        request.send()
+    };
+
+    // Not paired: refused.
+    assert_eq!(
+        via_serve(None, TS_NAME).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Paired on the 100.x address: the same sign-in works through serve...
+    let login = client
+        .post(format!("{url}/lan/login"))
+        .header(header::ORIGIN, &url)
+        .body(format!("secret={}", pairing.pairing_secret))
+        .send()
+        .await
+        .unwrap();
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        via_serve(Some(&cookie), TS_NAME).await.unwrap().status(),
+        StatusCode::OK
+    );
+    // ...but only for the Tailscale name, not the 100.x address or loopback.
+    let authority = url.trim_start_matches("https://").to_string();
+    for host in [authority.as_str(), target.as_str(), "localhost"] {
+        assert_eq!(
+            via_serve(Some(&cookie), host).await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+            "{host}"
+        );
+    }
+
+    // Reset pairing: signed out here too.
+    controller.rotate().await.unwrap();
+    assert_eq!(
+        via_serve(Some(&cookie), TS_NAME).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Turned off: the loopback entry closes with it.
+    controller.disable().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(via_serve(None, TS_NAME).await.is_err());
+}
+
+#[tokio::test]
+async fn the_serve_port_is_kept_and_a_restore_never_moves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lan_access.json");
+    let first = with_tailscale_name(LanController::with_store(Router::new(), path.clone()));
+    let pairing = first.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    let target = pairing.status.tailscale_serve_target.unwrap();
+
+    // The app quits with access on, and comes back on the same port.
+    first.running.lock().await.take().unwrap().stop.cancel();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = with_tailscale_name(LanController::with_store(Router::new(), path.clone()));
+    second.restore_with(true).await;
+    assert_eq!(
+        second.status().await.tailscale_serve_target.as_deref(),
+        Some(target.as_str())
+    );
+
+    // Another program takes that port while the app is closed: the restore
+    // reports it instead of moving to a port serve does not point at.
+    second.running.lock().await.take().unwrap().stop.cancel();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let squatter = std::net::TcpListener::bind(&target).unwrap();
+    let third = with_tailscale_name(LanController::with_store(Router::new(), path.clone()));
+    third.restore_with(true).await;
+    let status = third.status().await;
+    assert!(status.enabled);
+    assert_eq!(status.tailscale_serve_target, None);
+    let port = target.rsplit(':').next().unwrap();
+    assert!(status.tailscale_serve_error.unwrap().contains(port));
+
+    // Turning access on again by hand picks a new port, shown with its command.
+    third.disable().await.unwrap();
+    let again = third.enable(Ipv4Addr::LOCALHOST, true).await.unwrap();
+    let moved = again.status.tailscale_serve_target.unwrap();
+    assert_ne!(moved, target);
+    assert!(again.status.tailscale_serve_error.is_none());
+    drop(squatter);
 }

@@ -164,6 +164,24 @@ pub(super) async fn gate(
     response
 }
 
+/// The loopback listener `tailscale serve` forwards to: only requests for
+/// the Mac's Tailscale name, before the usual checks in [`gate`].
+pub(super) async fn alias_host_only(
+    State(auth): State<Arc<AuthState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_ascii_lowercase);
+    if !host.is_some_and(|host| auth.aliases.contains(&host)) {
+        return error(StatusCode::FORBIDDEN, "Unexpected host.");
+    }
+    next.run(request).await
+}
+
 fn blocked(path: &str) -> bool {
     let path = path.trim_end_matches('/');
     path == "/api/lan"
