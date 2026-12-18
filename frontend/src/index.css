@@ -215,6 +215,21 @@ html[data-tauri-platform="macos"] .macos-titlebar-drag-region {
   background: var(--canvas);
 }
 
+/* Phones (see lib/keyboardViewport.ts): the frame covers only what the
+   keyboard leaves visible, moved along when the browser slides the page,
+   so the header and composer stay put and only the messages scroll. */
+html[data-keyboard-viewport="on"],
+html[data-keyboard-viewport="on"] body {
+  overscroll-behavior: none;
+}
+
+html[data-keyboard-viewport="on"] .ot-app-scale-viewport {
+  position: fixed;
+  top: var(--ot-vv-top, 0px);
+  left: 0;
+  height: var(--ot-vv-height, 100dvh);
+}
+
 .ot-app-scale-frame {
   position: relative;
   width: var(--ot-app-frame-width, 100vw);
