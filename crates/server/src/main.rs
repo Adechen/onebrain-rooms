@@ -52,6 +52,15 @@ fn should_auto_migrate_projects() -> bool {
 
 #[tokio::main]
 async fn main() -> Result<(), OpenTeamsError> {
+    // Started by an agent as its Brain Recall MCP server: stdout belongs to
+    // the protocol, so nothing else (logs, browser, server) may run.
+    if std::env::args().any(|arg| arg == services::services::brain_recall_mcp::SERVE_ARG) {
+        if let Err(err) = services::services::brain_recall_mcp::serve_stdio().await {
+            eprintln!("onebrain-recall: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // Install rustls crypto provider before any TLS operations
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()

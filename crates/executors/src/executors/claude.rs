@@ -198,6 +198,10 @@ impl ClaudeCode {
                 "--mcp-config".to_string(),
                 path.to_string_lossy().into_owned(),
                 "--strict-mcp-config".to_string(),
+                // OneBrain's Brain Recall server only searches; asking the
+                // user before every lookup would make it unusable.
+                "--allowedTools=mcp__onebrain-recall__recall_search,mcp__onebrain-recall__recall_stats"
+                    .to_string(),
             ]);
         }
 

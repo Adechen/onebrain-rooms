@@ -5,6 +5,7 @@ pub mod approvals;
 pub mod brain;
 pub mod brain_import;
 pub mod brain_recall;
+pub mod brain_recall_mcp;
 pub mod brain_recall_sync;
 pub mod brain_redact;
 pub mod build_stats;
