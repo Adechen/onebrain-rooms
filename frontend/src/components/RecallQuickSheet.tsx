@@ -46,6 +46,16 @@ export function RecallQuickSheet({
     });
   }, [showToast]);
 
+  // A background sync shows as "syncing" until it finishes.
+  const syncing = stats?.syncing ?? false;
+  useEffect(() => {
+    if (!syncing) return;
+    const timer = window.setInterval(() => {
+      void brainApi.recallStats().then(setStats).catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [syncing]);
+
   useEffect(() => {
     loadStats();
   }, [loadStats]);
@@ -182,7 +192,7 @@ export function RecallQuickSheet({
             {searching ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
             {zh ? (locale === 'zh-TW' ? '檢索' : '检索') : 'Search'}
           </button>
-          <button type="button" className="ui-btn" disabled={ingesting} onClick={() => void runIngest()}>
+          <button type="button" className="ui-btn" disabled={ingesting || syncing} onClick={() => void runIngest()}>
             {ingesting ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             {zh ? '同步' : 'Sync'}
           </button>
@@ -218,7 +228,7 @@ export function RecallQuickSheet({
               <strong>{zh ? (locale === 'zh-TW' ? '證據庫尚未建立索引' : '证据库尚未建立索引') : 'Evidence index is empty'}</strong>
               <p>{zh ? (locale === 'zh-TW' ? '點選右側按鈕即可 5 秒內掃描本機 Claude Code / Codex / Gemini 與群聊歷史（自動脫敏）。' : '点击右侧按钮即可 5 秒内扫描本机 Claude Code / Codex / Gemini 与群聊历史（自动脱敏）。') : 'Index local CLI sessions and chats in seconds with automatic secret redaction.'}</p>
             </div>
-            <button type="button" className="ui-btn ui-btn-primary" disabled={ingesting} onClick={() => void runIngest()}>
+            <button type="button" className="ui-btn ui-btn-primary" disabled={ingesting || syncing} onClick={() => void runIngest()}>
               {ingesting ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
               {zh ? '立即建索引' : 'Index now'}
             </button>

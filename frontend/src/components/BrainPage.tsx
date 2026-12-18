@@ -411,7 +411,7 @@ export function BrainPage() {
                   : (zh ? `上次同步：${formatSyncedAt(recallStats.last_synced_at, locale)}` : `Last synced ${formatSyncedAt(recallStats.last_synced_at, locale)}`)}
               {recallStats.auto_sync && !recallStats.syncing && !recallStats.last_sync_error && (zh ? (locale === 'zh-TW' ? ' · 背景自動更新已開啟' : ' · 后台自动更新已开启') : ' · auto-sync on')}
               {recallStats.last_sync_error && !recallStats.syncing && (
-                <button type="button" disabled={ingestingRecall} onClick={() => void runRecallIngest()}>
+                <button type="button" disabled={ingestingRecall || recallSyncing} onClick={() => void runRecallIngest()}>
                   {zh ? (locale === 'zh-TW' ? '重試' : '重试') : 'Retry'}
                 </button>
               )}
@@ -466,7 +466,7 @@ export function BrainPage() {
             <button
               type="button"
               className="ui-btn"
-              disabled={ingestingRecall}
+              disabled={ingestingRecall || recallSyncing}
               onClick={() => void runRecallIngest()}
             >
               {ingestingRecall ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
@@ -502,7 +502,7 @@ export function BrainPage() {
               <button
                 type="button"
                 className="ui-btn ui-btn-primary"
-                disabled={ingestingRecall}
+                disabled={ingestingRecall || recallSyncing}
                 onClick={() => void runRecallIngest()}
               >
                 {ingestingRecall ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}

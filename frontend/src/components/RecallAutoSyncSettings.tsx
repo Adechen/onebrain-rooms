@@ -13,9 +13,13 @@ export function RecallAutoSyncSettings() {
     let alive = true;
     brainApi.recallStats()
       .then((stats) => { if (alive) setEnabled(stats.auto_sync); })
-      .catch(() => { if (alive) setEnabled(null); });
+      .catch(() => {
+        if (!alive) return;
+        setEnabled(null);
+        setError(zh ? (tw ? '無法讀取目前設定，請稍後重新開啟此頁。' : '无法读取当前设置，请稍后重新打开此页。') : 'Could not load the current setting. Reopen this page to retry.');
+      });
     return () => { alive = false; };
-  }, []);
+  }, [zh, tw]);
   const toggle = async () => {
     if (enabled === null || saving) return;
     setSaving(true);
@@ -36,13 +40,13 @@ export function RecallAutoSyncSettings() {
       <div className="settings-preference-row flex items-center justify-between gap-4 px-4 py-3.5">
         <div className="min-w-0">
           <p id="recall-sync-label" className="settings-row-title">{zh ? (tw ? '背景自動更新 Brain Recall 索引' : '后台自动更新 Brain Recall 索引') : 'Keep the Brain Recall index up to date'}</p>
-          <p id="recall-sync-description" className="settings-row-description mt-1 leading-snug">{zh ? (tw ? '開啟 OneBrain 5 分鐘後檢查一次；對話停止 5 分鐘後補進新內容；最多每 6 小時一次。只讀本機檔案，0 LLM 成本。' : '打开 OneBrain 5 分钟后检查一次；对话停止 5 分钟后补进新内容；最多每 6 小时一次。只读本机文件，0 LLM 成本。') : 'Checks 5 minutes after OneBrain opens, adds new messages after 5 quiet minutes, and refreshes at least every 6 hours. Reads local files only, 0 LLM cost.'}</p>
+          <p id="recall-sync-description" className="settings-row-description mt-1 leading-snug">{zh ? (tw ? '開啟 OneBrain 5 分鐘後檢查一次；對話停止 5 分鐘後補進新內容；至少每 6 小時更新一次。只讀本機檔案，0 LLM 成本。' : '打开 OneBrain 5 分钟后检查一次；对话停止 5 分钟后补进新内容；至少每 6 小时更新一次。只读本机文件，0 LLM 成本。') : 'Checks 5 minutes after OneBrain opens, adds new messages after 5 quiet minutes, and refreshes at least every 6 hours. Reads local files only, 0 LLM cost.'}</p>
         </div>
-        <button type="button" role="switch" aria-checked={on} aria-labelledby="recall-sync-label" aria-describedby="recall-sync-description" disabled={enabled === null || saving} onClick={() => void toggle()} className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? 'bg-[var(--primary)]' : 'bg-[var(--surface-4)]'}`}>
-          <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${on ? 'left-6' : 'left-1'}`} />
+        <button type="button" role="switch" aria-checked={on} aria-labelledby="recall-sync-label" aria-describedby="recall-sync-description" disabled={enabled === null || saving} onClick={() => void toggle()} className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${on ? 'border-[var(--primary)] bg-[var(--primary)]' : 'border-[var(--hairline-strong)] bg-[var(--surface-3)]'}`}>
+          <span className={`absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform ${on ? 'translate-x-5' : 'translate-x-0'}`} />
         </button>
       </div>
-      {error && <p role="alert" className="px-4 pb-3 text-xs text-red-600">{error}</p>}
+      {error && <p role="alert" className="px-4 pb-3 text-xs text-red-600 dark:text-red-400">{error}</p>}
     </div>
   </section>;
 }
