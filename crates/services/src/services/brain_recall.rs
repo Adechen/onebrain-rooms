@@ -170,6 +170,16 @@ pub fn recall_db_path() -> PathBuf {
         .join("recall.sqlite")
 }
 
+/// The app's one pool on the recall store. Search, forget and ingest share it,
+/// so they queue on SQLite's busy timeout instead of each opening their own
+/// connections and failing with SQLITE_BUSY while another writes.
+pub async fn shared_recall_pool() -> Result<SqlitePool, BrainRecallError> {
+    static POOL: tokio::sync::OnceCell<SqlitePool> = tokio::sync::OnceCell::const_new();
+    POOL.get_or_try_init(|| async { open_recall_pool(&recall_db_path()).await })
+        .await
+        .cloned()
+}
+
 pub async fn open_recall_pool(db_path: &Path) -> Result<SqlitePool, BrainRecallError> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
@@ -178,7 +188,10 @@ pub async fn open_recall_pool(db_path: &Path) -> Result<SqlitePool, BrainRecallE
     let options = SqliteConnectOptions::from_str(&uri)?
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal);
+        .synchronous(SqliteSynchronous::Normal)
+        // A background ingest holds the write lock in short batches; a search
+        // or forget waits for it instead of failing with SQLITE_BUSY.
+        .busy_timeout(std::time::Duration::from_secs(15));
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(options)
@@ -386,24 +399,43 @@ fn format_tool_line(name: &str, args: &Value) -> String {
     }
 }
 
+/// Complete lines after `offset`, numbered from `start_line` (the number of
+/// lines before `offset`). When `start_line` is unknown (state written before
+/// it was kept) the lines before `offset` are counted once; otherwise the file
+/// is entered with a seek, so a large growing log is not reread each time.
+/// Every physical newline counts, so line numbers match the file. A trailing
+/// partial line is left for the next pass. Returns the lines, the new offset
+/// and the line count up to it.
+/// Numbered complete lines, the offset after them and the line count there.
+type CompleteLines = (Vec<(i64, String)>, u64, i64);
+
 fn read_complete_lines_from_offset(
     path: &Path,
     offset: u64,
-) -> Result<(Vec<(i64, String)>, u64), std::io::Error> {
+    start_line: Option<i64>,
+) -> Result<CompleteLines, std::io::Error> {
+    use std::io::{Seek, SeekFrom};
     let mut fh = fs::File::open(path)?;
     let mut line_no = 0i64;
-    if offset > 0 {
-        let mut remaining = offset;
-        let mut buf = vec![0u8; (1 << 20).min(remaining as usize).max(4096)];
-        while remaining > 0 {
-            let to_read = buf.len().min(remaining as usize);
-            let n = fh.read(&mut buf[..to_read])?;
-            if n == 0 {
-                break;
-            }
-            line_no += buf[..n].iter().filter(|&&b| b == b'\n').count() as i64;
-            remaining -= n as u64;
+    match start_line {
+        Some(known) if offset > 0 => {
+            fh.seek(SeekFrom::Start(offset))?;
+            line_no = known;
         }
+        _ if offset > 0 => {
+            let mut remaining = offset;
+            let mut buf = vec![0u8; (1 << 20).min(remaining as usize).max(4096)];
+            while remaining > 0 {
+                let to_read = buf.len().min(remaining as usize);
+                let n = fh.read(&mut buf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                line_no += buf[..n].iter().filter(|&&b| b == b'\n').count() as i64;
+                remaining -= n as u64;
+            }
+        }
+        _ => {}
     }
     let mut rest = Vec::new();
     fh.read_to_end(&mut rest)?;
@@ -417,14 +449,28 @@ fn read_complete_lines_from_offset(
         line_no += 1;
         out.push((line_no, String::from_utf8_lossy(chunk).into_owned()));
     }
-    Ok((out, offset + consumed as u64))
+    Ok((out, offset + consumed as u64, line_no))
+}
+
+/// The line count saved with a JSONL file's offset, if this state has one.
+fn saved_line_no(state: &Value, offset: u64) -> Option<i64> {
+    if offset == 0 {
+        return Some(0);
+    }
+    state.get("line_no").and_then(Value::as_i64)
 }
 
 pub fn parse_claude_jsonl(
     path: &Path,
     offset: u64,
+    state: &mut Value,
 ) -> Result<(Vec<ParsedMessage>, u64), std::io::Error> {
-    let (lines, end) = read_complete_lines_from_offset(path, offset)?;
+    if !state.is_object() {
+        *state = Value::Object(Default::default());
+    }
+    let (lines, end, end_line) =
+        read_complete_lines_from_offset(path, offset, saved_line_no(state, offset))?;
+    state["line_no"] = Value::from(end_line);
     let mut out = Vec::new();
     let mut session = path
         .file_stem()
@@ -503,11 +549,13 @@ pub fn parse_codex_jsonl(
     offset: u64,
     state: &mut Value,
 ) -> Result<(Vec<ParsedMessage>, u64), std::io::Error> {
-    let (lines, end) = read_complete_lines_from_offset(path, offset)?;
-    let mut out = Vec::new();
     if !state.is_object() {
         *state = Value::Object(Default::default());
     }
+    let (lines, end, end_line) =
+        read_complete_lines_from_offset(path, offset, saved_line_no(state, offset))?;
+    state["line_no"] = Value::from(end_line);
+    let mut out = Vec::new();
 
     for (line_no, raw) in lines {
         let Ok(rec) = serde_json::from_str::<Value>(raw.trim()) else {
@@ -794,14 +842,24 @@ pub async fn ingest_from_roots(
                 continue;
             }
             let (parsed, new_offset) = if agent == "claude" {
-                parse_claude_jsonl(&canonical, offset)?
+                parse_claude_jsonl(&canonical, offset, &mut state)?
             } else {
                 parse_codex_jsonl(&canonical, offset, &mut state)?
             };
             offset = new_offset;
-            let (added, red) =
-                insert_parsed_messages(pool, &parsed, &path_key, &domains, &forgotten).await?;
-            save_file_state(pool, &path_key, agent, offset as i64, file_size, &state).await?;
+            let (added, red) = insert_parsed_messages(
+                pool,
+                &parsed,
+                &path_key,
+                &domains,
+                FileProgress {
+                    agent,
+                    offset: offset as i64,
+                    size: file_size,
+                    state: &state,
+                },
+            )
+            .await?;
             if added > 0 {
                 files_updated += 1;
                 messages_added += added;
@@ -852,9 +910,10 @@ pub async fn ingest_from_roots(
                 .into_iter()
                 .enumerate()
             {
-                sqlx::query(
+                let inserted = sqlx::query(
                     "INSERT INTO messages(agent, session, cwd, domain, ts, role, path, line, text, redactions)
-                     VALUES (?, ?, ?, ?, ?, 'memory', ?, ?, ?, ?)",
+                     SELECT ?, ?, ?, ?, ?, 'memory', ?, ?, ?, ?
+                     WHERE NOT EXISTS (SELECT 1 FROM forgotten WHERE session = ?)",
                 )
                 .bind(&label)
                 .bind(&session_id)
@@ -865,9 +924,11 @@ pub async fn ingest_from_roots(
                 .bind(line_no)
                 .bind(&chunk)
                 .bind(if idx == 0 { report.total as i64 } else { 0 })
+                .bind(&session_id)
                 .execute(&mut *tx)
-                .await?;
-                added_here += 1;
+                .await?
+                .rows_affected();
+                added_here += inserted as usize;
             }
             sqlx::query(
                 "INSERT INTO files(path, agent, offset, size, state) VALUES (?, ?, ?, ?, '{}')
@@ -963,15 +1024,18 @@ pub async fn ingest_from_roots(
                     });
                 }
             }
-            let (added, red) =
-                insert_parsed_messages(pool, &parsed, &path_key, &domains, &forgotten).await?;
-            save_file_state(
+            let empty_state = Value::Object(Default::default());
+            let (added, red) = insert_parsed_messages(
                 pool,
+                &parsed,
                 &path_key,
-                "gemini",
-                size,
-                size,
-                &Value::Object(Default::default()),
+                &domains,
+                FileProgress {
+                    agent: "gemini",
+                    offset: size,
+                    size,
+                    state: &empty_state,
+                },
             )
             .await?;
             if added > 0 {
@@ -1059,9 +1123,10 @@ async fn ingest_onebrain_chat_messages(
             .into_iter()
             .enumerate()
         {
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT INTO messages(agent, session, cwd, domain, ts, role, path, line, text, redactions)
-                 VALUES ('onebrain', ?, '', 'onebrain', ?, ?, ?, ?, ?, ?)",
+                 SELECT 'onebrain', ?, '', 'onebrain', ?, ?, ?, ?, ?, ?
+                 WHERE NOT EXISTS (SELECT 1 FROM forgotten WHERE session = ?)",
             )
             .bind(&session_id)
             .bind(&ts)
@@ -1070,9 +1135,11 @@ async fn ingest_onebrain_chat_messages(
             .bind(offset + idx as i64 + 1)
             .bind(&chunk)
             .bind(if c_idx == 0 { report.total as i64 } else { 0 })
+            .bind(&session_id)
             .execute(&mut *tx)
-            .await?;
-            added += 1;
+            .await?
+            .rows_affected();
+            added += inserted as usize;
         }
     }
 
@@ -1091,32 +1158,51 @@ async fn ingest_onebrain_chat_messages(
     Ok((added, redactions))
 }
 
+/// Where a source file's ingest has got to, saved with the rows it produced.
+struct FileProgress<'a> {
+    agent: &'a str,
+    offset: i64,
+    size: i64,
+    state: &'a Value,
+}
+
+/// Insert one file's new messages and its read position in one transaction,
+/// so a stop between the two never re-imports the same lines. The progress
+/// row is written first: it takes SQLite's write lock, so the `forgotten`
+/// check on each insert sees a forget that committed before this batch, and a
+/// later forget runs after it and deletes what it added.
 async fn insert_parsed_messages(
     pool: &SqlitePool,
     parsed: &[ParsedMessage],
     path_key: &str,
     domains: &DomainMatcher,
-    forgotten: &HashSet<String>,
+    progress: FileProgress<'_>,
 ) -> Result<(usize, usize), sqlx::Error> {
-    if parsed.is_empty() {
-        return Ok((0, 0));
-    }
     let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO files(path, agent, offset, size, state) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, size=excluded.size, state=excluded.state",
+    )
+    .bind(path_key)
+    .bind(progress.agent)
+    .bind(progress.offset)
+    .bind(progress.size)
+    .bind(progress.state.to_string())
+    .execute(&mut *tx)
+    .await?;
     let mut added = 0usize;
     let mut redactions = 0usize;
 
     for msg in parsed {
-        if forgotten.contains(&msg.session) {
-            continue;
-        }
         let (redacted, report) = brain_redact::redact(&msg.text);
         redactions += report.total;
         let domain = domains.domain_for(&msg.cwd);
         let chunks = chunk_windows(&redacted, CHUNK_CHARS, CHUNK_OVERLAP);
         for (idx, chunk) in chunks.into_iter().enumerate() {
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT INTO messages(agent, session, cwd, domain, ts, role, path, line, text, redactions)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 WHERE NOT EXISTS (SELECT 1 FROM forgotten WHERE session = ?)",
             )
             .bind(&msg.agent)
             .bind(&msg.session)
@@ -1128,9 +1214,11 @@ async fn insert_parsed_messages(
             .bind(msg.line)
             .bind(&chunk)
             .bind(if idx == 0 { report.total as i64 } else { 0 })
+            .bind(&msg.session)
             .execute(&mut *tx)
-            .await?;
-            added += 1;
+            .await?
+            .rows_affected();
+            added += inserted as usize;
         }
     }
     tx.commit().await?;
@@ -1487,28 +1575,6 @@ async fn load_file_state(
     }))
 }
 
-async fn save_file_state(
-    pool: &SqlitePool,
-    path: &str,
-    agent: &str,
-    offset: i64,
-    size: i64,
-    state: &Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO files(path, agent, offset, size, state) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(path) DO UPDATE SET offset=excluded.offset, size=excluded.size, state=excluded.state",
-    )
-    .bind(path)
-    .bind(agent)
-    .bind(offset)
-    .bind(size)
-    .bind(state.to_string())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 async fn drop_file_rows(pool: &SqlitePool, path: &str) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM messages WHERE path = ?")
         .bind(path)
@@ -1629,6 +1695,99 @@ fn slugify(raw: &str, max_len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn claude_line(text: &str) -> String {
+        serde_json::json!({
+            "type": "user", "sessionId": "s-seek", "cwd": "/tmp", "timestamp": "t",
+            "message": { "content": text }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn growing_log_resumes_by_seek_with_the_same_line_numbers() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("s.jsonl");
+        // Line 2 is blank and line 3 is not JSON: both still count.
+        let first = format!("{}\n\nnot json\r\n", claude_line("one"));
+        fs::write(&path, &first).unwrap();
+        let mut state = Value::Object(Default::default());
+        let (msgs, offset) = parse_claude_jsonl(&path, 0, &mut state).unwrap();
+        assert_eq!(msgs.iter().map(|m| m.line).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(state["line_no"], 3);
+        assert_eq!(offset as usize, first.len());
+
+        // A half-written line is left for the next pass.
+        let mut fh = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write!(
+            fh,
+            "{}\n{}",
+            claude_line("four"),
+            &claude_line("five")[..10]
+        )
+        .unwrap();
+        drop(fh);
+        let (msgs, offset2) = parse_claude_jsonl(&path, offset, &mut state).unwrap();
+        assert_eq!(msgs.iter().map(|m| m.line).collect::<Vec<_>>(), vec![4]);
+        assert_eq!(state["line_no"], 4);
+
+        // Finish line 5; the seek path and a legacy state without `line_no`
+        // number it the same.
+        let mut fh = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(fh, "{}", &claude_line("five")[10..]).unwrap();
+        drop(fh);
+        let mut legacy = Value::Object(Default::default());
+        let (seeked, _) = parse_claude_jsonl(&path, offset2, &mut state).unwrap();
+        let (counted, _) = parse_claude_jsonl(&path, offset2, &mut legacy).unwrap();
+        assert_eq!(seeked.iter().map(|m| m.line).collect::<Vec<_>>(), vec![5]);
+        assert_eq!(counted.iter().map(|m| m.line).collect::<Vec<_>>(), vec![5]);
+        assert_eq!(legacy["line_no"], 5);
+    }
+
+    #[tokio::test]
+    async fn a_batch_saves_its_progress_with_its_rows_and_skips_forgotten_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        let domains = DomainMatcher::from_roots(None);
+        let msg = |session: &str| ParsedMessage {
+            agent: "claude".to_string(),
+            session: session.to_string(),
+            cwd: String::new(),
+            ts: String::new(),
+            role: "user".to_string(),
+            line: 1,
+            text: "hello".to_string(),
+        };
+        // Forgotten while an ingest was already running with the old set.
+        forget_session(&pool, "gone").await.unwrap();
+        let state = serde_json::json!({ "line_no": 7 });
+        let (added, _) = insert_parsed_messages(
+            &pool,
+            &[msg("gone"), msg("kept")],
+            "/log.jsonl",
+            &domains,
+            FileProgress {
+                agent: "claude",
+                offset: 42,
+                size: 50,
+                state: &state,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(added, 1);
+        let sessions: Vec<String> = sqlx::query_scalar("SELECT session FROM messages")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sessions, vec!["kept".to_string()]);
+        let (offset, size, saved) = load_file_state(&pool, "/log.jsonl").await.unwrap().unwrap();
+        assert_eq!((offset, size), (42, 50));
+        assert_eq!(saved["line_no"], 7);
+    }
 
     #[tokio::test]
     async fn ingests_logs_redacts_secrets_enforces_domains_and_promotes() {
