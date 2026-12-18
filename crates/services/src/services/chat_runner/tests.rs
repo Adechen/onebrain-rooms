@@ -7790,3 +7790,27 @@ async fn a_stopped_quota_failover_marks_its_switch_notice_cancelled() {
     runner.withdraw_quota_failover_notice(session_id, notice_id).await;
     assert!(events.try_recv().is_err());
 }
+
+#[test]
+fn a_failed_run_the_user_stopped_reports_a_stop_not_a_failure() {
+    use super::{MentionStatus, runtime::run_mention_status};
+    let dead = ChatSessionAgentState::Dead;
+    let idle = ChatSessionAgentState::Idle;
+    assert!(matches!(
+        run_mention_status(RunCompletionStatus::Failed, false, &dead),
+        MentionStatus::Failed
+    ));
+    // Stopped while failing: no failure left behind.
+    assert!(matches!(
+        run_mention_status(RunCompletionStatus::Failed, false, &idle),
+        MentionStatus::Completed
+    ));
+    assert!(matches!(
+        run_mention_status(RunCompletionStatus::Succeeded, true, &idle),
+        MentionStatus::Failed
+    ));
+    assert!(matches!(
+        run_mention_status(RunCompletionStatus::Stopped, false, &idle),
+        MentionStatus::Completed
+    ));
+}

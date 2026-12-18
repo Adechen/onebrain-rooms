@@ -2637,24 +2637,15 @@ impl ChatRunner {
                             }
                         }
 
-                        if matches!(completion_status, RunCompletionStatus::Failed)
-                            && quota_failover_request.is_none()
-                        {
-                            let failure_detail = visible_error_content
-                                .or_else(|| {
-                                    (!error_content.is_empty()).then_some(error_content.as_str())
-                                })
-                                .unwrap_or("Agent run failed.");
-                            InboxService::new()
-                                .notify_chat_agent_failed(
-                                    &runner.db.pool,
-                                    session_id,
-                                    run_id,
-                                    &agent_name,
-                                    Some(failure_detail),
-                                )
-                                .await;
-                        }
+                        // Posted only once the run is known to have ended dead:
+                        // a failed run the user stopped finishes as a stop and
+                        // leaves no failure to acknowledge.
+                        let failure_detail = visible_error_content
+                            .or_else(|| {
+                                (!error_content.is_empty()).then_some(error_content.as_str())
+                            })
+                            .unwrap_or("Agent run failed.")
+                            .to_string();
 
                         if !(latest_assistant.is_empty() && visible_error_content.is_some()) {
                             let _ = sender.send(ChatStreamEvent::AgentDelta {
@@ -2860,6 +2851,17 @@ impl ChatRunner {
                             );
                             break;
                         }
+                        if final_state == ChatSessionAgentState::Dead {
+                            InboxService::new()
+                                .notify_chat_agent_failed(
+                                    &runner.db.pool,
+                                    session_id,
+                                    run_id,
+                                    &agent_name,
+                                    Some(&failure_detail),
+                                )
+                                .await;
+                        }
                         runner
                             .emit_member_queue_update(session_id, session_agent_id)
                             .await;
@@ -2885,15 +2887,11 @@ impl ChatRunner {
                             && quota_failover_request.is_none()
                         {
                             // Emit MentionAcknowledged completed/failed event
-                            let mention_status = match completion_status {
-                                RunCompletionStatus::Failed => MentionStatus::Failed,
-                                RunCompletionStatus::Succeeded if protocol_processing_failed => {
-                                    MentionStatus::Failed
-                                }
-                                RunCompletionStatus::Succeeded | RunCompletionStatus::Stopped => {
-                                    MentionStatus::Completed
-                                }
-                            };
+                            let mention_status = run_mention_status(
+                                completion_status,
+                                protocol_processing_failed,
+                                &final_state,
+                            );
                             tracing::debug!(
                                 mention_status = ?mention_status,
                                 "mention status: "
@@ -4752,6 +4750,23 @@ pub(super) enum DeliveryFinalization {
 /// A protocol retry reruns the source message itself. A quota failover runs a
 /// new notice message with its own delivery, so the original is completed:
 /// requeued, it would run a second time on the agent that is out of quota.
+/// The mention status a finished run reports. A failed run the user stopped
+/// (it ended idle, not dead) reads as a stop, not a failure.
+pub(super) fn run_mention_status(
+    completion_status: RunCompletionStatus,
+    protocol_processing_failed: bool,
+    final_state: &ChatSessionAgentState,
+) -> MentionStatus {
+    match completion_status {
+        RunCompletionStatus::Failed if *final_state == ChatSessionAgentState::Dead => {
+            MentionStatus::Failed
+        }
+        RunCompletionStatus::Failed => MentionStatus::Completed,
+        RunCompletionStatus::Succeeded if protocol_processing_failed => MentionStatus::Failed,
+        RunCompletionStatus::Succeeded | RunCompletionStatus::Stopped => MentionStatus::Completed,
+    }
+}
+
 pub(super) fn delivery_finalization(
     protocol_retry: bool,
     quota_failover: bool,
