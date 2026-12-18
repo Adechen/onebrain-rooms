@@ -419,10 +419,12 @@ async fn send_one(
     Ok(response.status())
 }
 
-fn forget(store: &mut Store, endpoints: &[String]) {
+/// Remove exactly these subscriptions: one the browser made again (same
+/// endpoint, new keys or pairing) while a batch was sending is kept.
+fn forget(store: &mut Store, subscriptions: &[StoredSubscription]) {
     store
         .subscriptions
-        .retain(|known| !endpoints.contains(&known.subscription.endpoint));
+        .retain(|known| !subscriptions.contains(known));
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -430,7 +432,7 @@ struct BatchOutcome {
     delivered: usize,
     /// Endpoints to forget: gone at the push service (404/410), or whose
     /// phone was unpaired.
-    forget: Vec<String>,
+    forget: Vec<StoredSubscription>,
 }
 
 /// Send to each subscription in turn, checking the LAN pairing again right
@@ -453,14 +455,14 @@ where
             Pairing::Valid => {}
             Pairing::Paused => continue,
             Pairing::Revoked => {
-                outcome.forget.push(sub.subscription.endpoint.clone());
+                outcome.forget.push(sub.clone());
                 continue;
             }
         }
         match send(&sub.subscription).await {
             Ok(status) if status.is_success() => outcome.delivered += 1,
             Ok(status) if status.as_u16() == 404 || status.as_u16() == 410 => {
-                outcome.forget.push(sub.subscription.endpoint.clone());
+                outcome.forget.push(sub.clone());
             }
             Ok(status) => tracing::warn!(%status, "push service refused a notification"),
             Err(err) => tracing::warn!(error = %err, "could not send a push notification"),
@@ -634,6 +636,26 @@ mod tests {
         (sent.into_inner().unwrap(), outcome)
     }
 
+    fn endpoints(subs: &[StoredSubscription]) -> Vec<&str> {
+        subs.iter()
+            .map(|sub| sub.subscription.endpoint.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn forgetting_keeps_a_subscription_made_again_meanwhile() {
+        let old = stored(PHONE, lan("session-a"));
+        let renewed = stored(PHONE, lan("session-b"));
+        let mut store = Store {
+            vapid_private_key: None,
+            subscriptions: vec![renewed.clone(), stored(MAC, Some(SubscriptionOrigin::Mac))],
+        };
+        forget(&mut store, &[old]);
+        assert_eq!(endpoints(&store.subscriptions), vec![PHONE, MAC]);
+        forget(&mut store, &[renewed]);
+        assert_eq!(endpoints(&store.subscriptions), vec![MAC]);
+    }
+
     const MAC: &str = "https://web.push.apple.com/mac";
     const PHONE: &str = "https://web.push.apple.com/phone";
     const TABLET: &str = "https://web.push.apple.com/tablet";
@@ -662,7 +684,7 @@ mod tests {
         // so the phone is forgotten and nothing goes to it.
         let (sent, outcome) = batch(&subs, Some("session-b"), nothing).await;
         assert_eq!(sent, vec![MAC]);
-        assert_eq!(outcome.forget, vec![PHONE]);
+        assert_eq!(endpoints(&outcome.forget), vec![PHONE]);
     }
 
     #[tokio::test]
@@ -680,7 +702,7 @@ mod tests {
         })
         .await;
         assert_eq!(sent, vec![PHONE, MAC], "the tablet must not be sent to");
-        assert_eq!(outcome.forget, vec![TABLET]);
+        assert_eq!(endpoints(&outcome.forget), vec![TABLET]);
 
         // Turning access off mid-batch stops them too, without forgetting.
         let (sent, outcome) = batch(&subs, Some("session-a"), |endpoint, current| {
@@ -708,7 +730,10 @@ mod tests {
         for session in [None, Some("session-a")] {
             let (sent, outcome) = batch(&store.subscriptions, session, |_, _| {}).await;
             assert!(sent.is_empty());
-            assert_eq!(outcome.forget, vec!["https://web.push.apple.com/old"]);
+            assert_eq!(
+                endpoints(&outcome.forget),
+                vec!["https://web.push.apple.com/old"]
+            );
         }
 
         let round = serde_json::to_string(&Store {
