@@ -769,14 +769,15 @@ impl ChatRunner {
     /// Whether a user message posted during a run could invalidate a handoff
     /// between `sender_handle` and `target_handle`.
     ///
-    /// A user message routed exclusively to verified unrelated session members
-    /// (e.g. chatting with `@claude` while `antigravity` finishes work for
-    /// `codex`) does not hold the handoff. Messages directed to either
-    /// participant, to everyone, containing any unknown/unrecognized `@mention`,
-    /// or without resolved targets still hold the handoff.
+    /// Only a message that reaches the handoff's target can make waking it
+    /// stale. A user message routed only to the sender (a side question while
+    /// it works) or to other verified members does not hold the handoff: the
+    /// sender reads it on its next turn and can call the target off itself.
+    /// Messages directed to the target, to everyone, containing any
+    /// unknown/unrecognized `@mention`, or without resolved targets still hold
+    /// the handoff.
     fn user_message_affects_handoff(
         message: &ChatMessage,
-        sender_norm: &str,
         target_norm: &str,
         known_members_norm: &std::collections::HashSet<String>,
     ) -> bool {
@@ -825,7 +826,6 @@ impl ChatRunner {
             super::routing::is_everyone_handle(handle) || {
                 let norm = Self::normalize_handoff_handle(handle);
                 norm.is_empty()
-                    || (!sender_norm.is_empty() && norm == sender_norm)
                     || (!target_norm.is_empty() && norm == target_norm)
                     || !known_members_norm.contains(&norm)
             }
@@ -877,7 +877,6 @@ impl ChatRunner {
             .filter(|message| {
                 Self::user_message_affects_handoff(
                     message,
-                    &sender_norm,
                     &target_norm,
                     &known_members_norm,
                 )

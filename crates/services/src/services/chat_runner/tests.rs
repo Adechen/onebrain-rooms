@@ -6993,7 +6993,8 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
         "a message mixing a known unrelated member and an unknown @mention must hold"
     );
 
-    // Addressing the sender holds the handoff.
+    // Addressing only the sender does not hold: it answers on its next turn
+    // and can call the target off itself.
     let mut to_sender = test_message("@antigravity wait, pause omp", json!({
         "mention_statuses": { "antigravity": "queued" }
     }));
@@ -7010,7 +7011,8 @@ fn handoffs_ignore_user_messages_routed_solely_to_unrelated_members() {
             "codex",
             &members,
         ),
-        1
+        0,
+        "a side question to the sender alone must not hold its handoff"
     );
 
     // Addressing the handoff target holds the handoff.
