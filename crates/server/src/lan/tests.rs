@@ -14,6 +14,7 @@ fn fixture() -> (Arc<AuthState>, Router, String) {
     let auth = Arc::new(AuthState {
         authority: "192.168.1.2:4433".into(),
         aliases: vec!["mac.tail1234.ts.net".into()],
+        serve_target: None,
         stop: CancellationToken::new(),
         credentials: Mutex::new(Credentials {
             pairing_hash: Some(hash(&secret)),

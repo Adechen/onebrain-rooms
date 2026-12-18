@@ -68,7 +68,9 @@ export function LanAccessSettings() {
         <p className="settings-row-description">{zh ? (locale === 'zh-TW' ? '首次連線需在裝置上確認本機自簽名證書，並核對下方指紋。遠端控制的檔案和命令都在這台電腦上執行。' : '首次连接需在设备上确认本机自签名证书，并核对下方指纹。远程控制的文件和命令都在这台电脑上执行。') : 'On first connection, confirm this computer’s self-signed certificate and compare the fingerprint below. Remote files and commands run on this computer.'}</p>
         <p className="text-xs break-all select-text text-[var(--ink-tertiary)]">SHA-256: {status.certificate_sha256}</p>
         {status.tailscale_https_url && status.url && (() => {
-          const serveCommand = `tailscale serve --bg https+insecure://${status.url.replace(/^https:\/\//, '')}`;
+          // The Tailscale app on macOS cannot reach the Mac's own 100.x address,
+          // so serve proxies to the loopback listener the access opens for it.
+          const serveCommand = `tailscale serve --bg https+insecure://${status.tailscale_serve_target ?? status.url.replace(/^https:\/\//, '')}`;
           return <div className="rounded-md bg-[var(--surface-2)] p-3 space-y-2">
             <p className="text-xs">{zh ? (locale === 'zh-TW' ? '想在手機收到推播：在這台 Mac 的終端機執行下面的指令一次（只開放給你自己的 Tailscale 裝置，執行 tailscale serve reset 可關閉），然後在手機改用這個 HTTPS 網址開啟並配對。' : '想在手机收到推送：在这台 Mac 的终端执行下面的命令一次（只开放给你自己的 Tailscale 设备，执行 tailscale serve reset 可关闭），然后在手机改用这个 HTTPS 地址打开并配对。') : 'For push notifications on your phone: run this once in Terminal on this Mac (reachable only from your own Tailscale devices; tailscale serve reset turns it off), then open and pair from this HTTPS address on the phone.'}</p>
             <div className="flex flex-wrap items-center gap-2"><code className="break-all select-text text-xs">{serveCommand}</code><button type="button" onClick={() => void copy(serveCommand)} className="text-xs text-[var(--primary)]">{zh ? (locale === 'zh-TW' ? '複製指令' : '复制命令') : 'Copy command'}</button></div>

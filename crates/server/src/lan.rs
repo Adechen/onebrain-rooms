@@ -48,6 +48,10 @@ pub struct LanStatus {
     /// besides the address above when `tailscale serve` proxies to it. A
     /// trusted certificate there is what phone push notifications need.
     pub tailscale_https_url: Option<String>,
+    /// What `tailscale serve` should proxy to (`127.0.0.1:<port>`): the
+    /// Tailscale app on macOS cannot reach this Mac's own 100.x address, so
+    /// the same access also listens on loopback for it.
+    pub tailscale_serve_target: Option<String>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -75,6 +79,8 @@ struct AuthState {
     /// Other names this access answers to: the Mac's own Tailscale HTTPS
     /// name, reached through `tailscale serve` on port 443.
     aliases: Vec<String>,
+    /// The loopback address `tailscale serve` proxies to, when listening.
+    serve_target: Option<SocketAddr>,
     stop: CancellationToken,
     credentials: Mutex<Credentials>,
     /// Where the session is saved so it outlives a restart (`None` in tests).
@@ -203,6 +209,7 @@ impl LanController {
             session_expires_at: creds.session_expires_at.map(|date| date.to_rfc3339()),
             suggested_bind_address: suggested_address(),
             tailscale_https_url: tailscale_https_url(&active.auth),
+            tailscale_serve_target: tailscale_serve_target(&active.auth),
         }
     }
 
@@ -376,10 +383,30 @@ impl LanController {
             }
             _ => Vec::new(),
         };
+        // `tailscale serve` reaches the access through loopback (see
+        // `LanStatus::tailscale_serve_target`); the same port number keeps
+        // its command the same across restarts.
+        let serve_listener = if aliases.is_empty() {
+            None
+        } else {
+            match tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, address.port())).await {
+                Ok(listener) => Some(listener),
+                Err(_) => tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    .await
+                    .inspect_err(|err| {
+                        tracing::warn!(%err, "Could not listen on loopback for tailscale serve");
+                    })
+                    .ok(),
+            }
+        };
+        let serve_target = serve_listener
+            .as_ref()
+            .and_then(|listener| listener.local_addr().ok());
         let auth = Arc::new(AuthState {
             saved_base: saved_base.clone(),
             authority: address.to_string(),
             aliases,
+            serve_target,
             stop: stop.clone(),
             credentials: Mutex::new(Credentials {
                 pairing_hash: secret.as_deref().map(hash),
@@ -405,6 +432,9 @@ impl LanController {
             .app
             .clone()
             .layer(middleware::from_fn_with_state(auth.clone(), auth::gate));
+        if let Some(serve_listener) = serve_listener {
+            transport::spawn(serve_listener, tls.config.clone(), app.clone(), auth.clone());
+        }
         transport::spawn(listener, tls.config, app, auth.clone());
         let status = LanStatus {
             enabled: true,
@@ -413,6 +443,7 @@ impl LanController {
             session_expires_at: session.map(|(_, expires)| expires.to_rfc3339()),
             suggested_bind_address: suggested_address(),
             tailscale_https_url: tailscale_https_url(&auth),
+            tailscale_serve_target: tailscale_serve_target(&auth),
         };
         *running = Some(Running {
             address,
@@ -455,6 +486,7 @@ impl LanController {
                 session_expires_at: None,
                 suggested_bind_address: suggested_address(),
                 tailscale_https_url: tailscale_https_url(&active.auth),
+            tailscale_serve_target: tailscale_serve_target(&active.auth),
             },
             pairing_secret: secret,
         })
@@ -469,7 +501,12 @@ fn disabled_status() -> LanStatus {
         session_expires_at: None,
         suggested_bind_address: suggested_address(),
         tailscale_https_url: None,
+        tailscale_serve_target: None,
     }
+}
+
+fn tailscale_serve_target(auth: &AuthState) -> Option<String> {
+    auth.serve_target.map(|target| target.to_string())
 }
 
 fn tailscale_https_url(auth: &AuthState) -> Option<String> {

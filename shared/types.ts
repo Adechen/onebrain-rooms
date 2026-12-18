@@ -12,7 +12,13 @@ export type LanStatus = { enabled: boolean, url: string | null, certificate_sha2
  * besides the address above when `tailscale serve` proxies to it. A
  * trusted certificate there is what phone push notifications need.
  */
-tailscale_https_url: string | null, };
+tailscale_https_url: string | null,
+/**
+ * What `tailscale serve` should proxy to (`127.0.0.1:<port>`): the
+ * Tailscale app on macOS cannot reach this Mac's own 100.x address, so
+ * the same access also listens on loopback for it.
+ */
+tailscale_serve_target: string | null, };
 
 export type LanPairing = { status: LanStatus, pairing_secret: string, };
 
