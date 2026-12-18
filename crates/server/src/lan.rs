@@ -44,6 +44,10 @@ pub struct LanStatus {
     pub certificate_sha256: Option<String>,
     pub session_expires_at: Option<String>,
     pub suggested_bind_address: Option<String>,
+    /// This Mac's Tailscale HTTPS name (`https://<name>.ts.net`), accepted
+    /// besides the address above when `tailscale serve` proxies to it. A
+    /// trusted certificate there is what phone push notifications need.
+    pub tailscale_https_url: Option<String>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -68,6 +72,9 @@ struct Running {
 
 struct AuthState {
     authority: String,
+    /// Other names this access answers to: the Mac's own Tailscale HTTPS
+    /// name, reached through `tailscale serve` on port 443.
+    aliases: Vec<String>,
     stop: CancellationToken,
     credentials: Mutex<Credentials>,
     /// Where the session is saved so it outlives a restart (`None` in tests).
@@ -195,6 +202,7 @@ impl LanController {
             certificate_sha256: Some(active.fingerprint.clone()),
             session_expires_at: creds.session_expires_at.map(|date| date.to_rfc3339()),
             suggested_bind_address: suggested_address(),
+            tailscale_https_url: tailscale_https_url(&active.auth),
         }
     }
 
@@ -332,9 +340,14 @@ impl LanController {
             next.set_session(session);
             next
         });
+        let aliases = match address.ip() {
+            std::net::IpAddr::V4(ip) if is_tailscale(ip) => tailscale_dns_name().await.into_iter().collect(),
+            _ => Vec::new(),
+        };
         let auth = Arc::new(AuthState {
             saved_base: saved_base.clone(),
             authority: address.to_string(),
+            aliases,
             stop: stop.clone(),
             credentials: Mutex::new(Credentials {
                 pairing_hash: secret.as_deref().map(hash),
@@ -367,6 +380,7 @@ impl LanController {
             certificate_sha256: Some(tls.fingerprint.clone()),
             session_expires_at: session.map(|(_, expires)| expires.to_rfc3339()),
             suggested_bind_address: suggested_address(),
+            tailscale_https_url: tailscale_https_url(&auth),
         };
         *running = Some(Running {
             address,
@@ -408,6 +422,7 @@ impl LanController {
                 certificate_sha256: Some(active.fingerprint.clone()),
                 session_expires_at: None,
                 suggested_bind_address: suggested_address(),
+                tailscale_https_url: tailscale_https_url(&active.auth),
             },
             pairing_secret: secret,
         })
@@ -421,7 +436,56 @@ fn disabled_status() -> LanStatus {
         certificate_sha256: None,
         session_expires_at: None,
         suggested_bind_address: suggested_address(),
+        tailscale_https_url: None,
     }
+}
+
+fn tailscale_https_url(auth: &AuthState) -> Option<String> {
+    auth.aliases.first().map(|name| format!("https://{name}"))
+}
+
+/// Whether `name` is a plain `*.ts.net` host name, safe to compare with a
+/// Host header and to put in an origin.
+fn valid_ts_net_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.ends_with(".ts.net")
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// This Mac's MagicDNS name, from `tailscale status --json` (`Self.DNSName`),
+/// or `None` when Tailscale is not installed, not running, or has no name.
+async fn tailscale_dns_name() -> Option<String> {
+    const CANDIDATES: [&str; 4] = [
+        "tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+    ];
+    for program in CANDIDATES {
+        let run = tokio::process::Command::new(program)
+            .args(["status", "--json"])
+            .kill_on_drop(true)
+            .output();
+        let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), run).await else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let name = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .ok()?
+            .get("Self")?
+            .get("DNSName")?
+            .as_str()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        return valid_ts_net_name(&name).then_some(name);
+    }
+    None
 }
 
 /// Tailscale gives each device an address in 100.64.0.0/10.

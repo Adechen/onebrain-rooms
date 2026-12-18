@@ -13,6 +13,7 @@ fn fixture() -> (Arc<AuthState>, Router, String) {
     let secret = "a".repeat(64);
     let auth = Arc::new(AuthState {
         authority: "192.168.1.2:4433".into(),
+        aliases: vec!["mac.tail1234.ts.net".into()],
         stop: CancellationToken::new(),
         credentials: Mutex::new(Credentials {
             pairing_hash: Some(hash(&secret)),
@@ -1012,4 +1013,41 @@ async fn open_connections_close_when_the_date_passes_while_the_monotonic_clock_l
         .await
         .expect("the timer notices the passed date and closes the connections");
     assert!(auth.credentials.lock().await.session_hash.is_none());
+}
+
+#[tokio::test]
+async fn the_tailscale_https_name_is_accepted_only_with_its_own_origin() {
+    let (_, app, secret) = fixture();
+    let via = |host: &str, origin: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/lan/login")
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .body(Body::from(format!("secret={secret}")))
+            .unwrap()
+    };
+    // Through `tailscale serve`: the name, with its own https origin.
+    let response = app
+        .clone()
+        .oneshot(via("mac.tail1234.ts.net", "https://mac.tail1234.ts.net"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // The name with the address's origin, or another ts.net name: refused.
+    for (host, origin) in [
+        ("mac.tail1234.ts.net", "https://192.168.1.2:4433"),
+        ("other.tail1234.ts.net", "https://other.tail1234.ts.net"),
+    ] {
+        let response = app.clone().oneshot(via(host, origin)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host} {origin}");
+    }
+}
+
+#[test]
+fn only_plain_ts_net_names_are_taken_from_tailscale() {
+    assert!(valid_ts_net_name("mac.tail1234.ts.net"));
+    for bad in ["mac.example.com", "ts.net", "a b.ts.net", "mac..ts.net", "x.ts.net;script-src *"] {
+        assert!(!valid_ts_net_name(bad), "{bad}");
+    }
 }

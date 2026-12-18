@@ -1,0 +1,12 @@
+{
+  "name": "OneBrain",
+  "short_name": "OneBrain",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1a1c1e",
+  "theme_color": "#1a1c1e",
+  "icons": [
+    { "src": "/logos/onebrain-logo.png", "sizes": "128x128", "type": "image/png" }
+  ]
+}

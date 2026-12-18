@@ -26,15 +26,20 @@ pub(super) async fn gate(
             "LAN access has expired or been revoked.",
         );
     }
-    let host_ok = request
+    // The address access was turned on for, or the Mac's own Tailscale
+    // HTTPS name when `tailscale serve` proxies to it. Requests must come
+    // from the same one they were sent to.
+    let host = request
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        == Some(auth.authority.as_str());
-    if !host_ok {
+        .map(str::to_ascii_lowercase);
+    let Some(host) = host.filter(|host| {
+        *host == auth.authority || auth.aliases.iter().any(|alias| alias == host)
+    }) else {
         return error(StatusCode::FORBIDDEN, "Unexpected host.");
-    }
-    let expected_origin = format!("https://{}", auth.authority);
+    };
+    let expected_origin = format!("https://{host}");
     let origin = request
         .headers()
         .get(header::ORIGIN)

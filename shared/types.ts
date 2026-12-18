@@ -6,7 +6,13 @@
 
 export type LanEnableRequest = { bind_address: string, };
 
-export type LanStatus = { enabled: boolean, url: string | null, certificate_sha256: string | null, session_expires_at: string | null, suggested_bind_address: string | null, };
+export type LanStatus = { enabled: boolean, url: string | null, certificate_sha256: string | null, session_expires_at: string | null, suggested_bind_address: string | null,
+/**
+ * This Mac's Tailscale HTTPS name (`https://<name>.ts.net`), accepted
+ * besides the address above when `tailscale serve` proxies to it. A
+ * trusted certificate there is what phone push notifications need.
+ */
+tailscale_https_url: string | null, };
 
 export type LanPairing = { status: LanStatus, pairing_secret: string, };
 
@@ -952,6 +958,18 @@ last_sync_error: string | null, };
 export type BrainRecallIngestResponse = { files_scanned: number, files_updated: number, messages_added: number, redactions: number, duration_ms: number, };
 
 export type BrainRecallAutoSyncRequest = { enabled: boolean, };
+
+export type PushSubscriptionKeys = { p256dh: string, auth: string, };
+
+export type PushSubscriptionInput = { endpoint: string, keys: PushSubscriptionKeys, };
+
+export type PushPublicKeyResponse = { public_key: string, };
+
+export type PushEndpointRequest = { endpoint: string, };
+
+export type PushStatusResponse = { subscribed: boolean, };
+
+export type PushTestResponse = { delivered: number, };
 
 export type BrainRecallForgetRequest = { session_id: string, };
 

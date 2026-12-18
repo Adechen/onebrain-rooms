@@ -3,6 +3,7 @@ import { ApprovalRulesSettings } from "./ApprovalRulesSettings";
 import { ProjectDenyRulesSettings } from "./ProjectDenyRulesSettings";
 import { ContextEconomySettings } from "./ContextEconomySettings";
 import { RecallAutoSyncSettings } from "./RecallAutoSyncSettings";
+import { PushNotificationSettings } from "./PushNotificationSettings";
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import {
@@ -919,6 +920,7 @@ export const SettingsWorkspace: React.FC = () => {
             <ContextEconomySettings />
             <RecallAutoSyncSettings />
             <LanAccessSettings />
+            <PushNotificationSettings />
             <ApprovalRulesSettings />
             <ProjectDenyRulesSettings />
 

@@ -1,6 +1,7 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from '@/App';
+import { installPushNavigation } from '@/lib/webPush';
 import './index.css';
 import './styles/ui-theme.css';
 import './styles/ui-chat.css';
@@ -12,6 +13,8 @@ const isMacOsTauri =
 if (isMacOsTauri) {
   document.documentElement.dataset.tauriPlatform = 'macos';
 }
+
+installPushNavigation();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

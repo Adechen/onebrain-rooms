@@ -24,6 +24,7 @@ pub mod project_builds;
 pub mod project_github;
 pub mod project_source_control;
 pub mod projects;
+pub mod push;
 pub mod scratch;
 pub mod tags;
 mod untrusted_file;
@@ -82,6 +83,7 @@ pub(crate) fn application(deployment: DeploymentImpl) -> Router {
         .merge(version::router())
         .merge(build_stats::router())
         .merge(inbox::router())
+        .merge(push::router())
         .merge(admin::router())
         .nest("/images", images::routes())
         .layer(ValidateRequestHeaderLayer::custom(

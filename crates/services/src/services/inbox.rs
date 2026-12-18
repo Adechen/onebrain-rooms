@@ -92,7 +92,10 @@ impl InboxService {
         let dedupe_key = item.dedupe_key.clone();
 
         match InboxItem::upsert(pool, &item, Uuid::new_v4()).await {
-            Ok(item) => Some(item),
+            Ok(item) => {
+                super::web_push::push_inbox_item(&item);
+                Some(item)
+            }
             Err(error) => {
                 tracing::warn!(
                     dedupe_key = %dedupe_key,
