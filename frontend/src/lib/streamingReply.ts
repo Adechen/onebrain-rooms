@@ -214,5 +214,8 @@ export const liveStructuredReplyText = (text: string): string | null => {
     if (end < 0) break;
     candidateEnd = end;
   }
+  // Only the fence has arrived (a json fence, no `[` yet): a protocol reply
+  // with nothing to show, not plain text to fall back to.
+  if (found === null && FENCE_ONLY.test(text) && text.trim().length > 0) return '';
   return best ?? found;
 };

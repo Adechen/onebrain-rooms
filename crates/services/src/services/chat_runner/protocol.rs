@@ -746,22 +746,6 @@ impl ChatRunner {
         }
     }
 
-    /// User messages posted after `since`, other than the one being answered.
-    /// A run that finished after the user spoke may be acting on stale
-    /// instructions, so its handoffs to other agents should not wake them.
-    pub(super) fn user_messages_since(
-        messages: &[ChatMessage],
-        since: chrono::DateTime<Utc>,
-        source_message_id: Option<Uuid>,
-    ) -> usize {
-        messages
-            .iter()
-            .filter(|message| message.sender_type == ChatSenderType::User)
-            .filter(|message| Some(message.id) != source_message_id)
-            .filter(|message| message.created_at > since)
-            .count()
-    }
-
     fn normalize_handoff_handle(handle: &str) -> String {
         handle.trim().trim_start_matches('@').to_ascii_lowercase()
     }

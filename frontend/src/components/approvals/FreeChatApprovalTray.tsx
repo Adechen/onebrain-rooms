@@ -260,7 +260,9 @@ export const FreeChatApprovalTray: React.FC<FreeChatApprovalTrayProps> = ({
   const { t } = useAppTranslation();
   const { locale, dispatchAcknowledgements } = useWorkspace();
   const acknowledgement = workflowExecutionId ? undefined : dispatchAcknowledgements?.[sessionId];
-  const [showPending, setShowPending] = useState(false);
+  // Which chat's pending list is open: switching chats closes it.
+  const [pendingOpenFor, setPendingOpenFor] = useState<string | null>(null);
+  const showPending = pendingOpenFor === sessionId;
   const {
     requests: allRequests,
     resolvingIds,
@@ -347,9 +349,9 @@ export const FreeChatApprovalTray: React.FC<FreeChatApprovalTrayProps> = ({
           </div>}
           {acknowledgement.error && <p role="alert">{acknowledgement.error}</p>}
           <div className="mt-2 flex gap-2">
-            <button type="button" onClick={() => setShowPending(value => !value)} className="rounded-lg border border-[var(--hairline)] px-3 py-1.5">{(locale === 'zh' || locale === 'zh-TW') ? '看一下' : 'Review'}</button>
+            <button type="button" onClick={() => setPendingOpenFor(showPending ? null : sessionId)} className="rounded-lg border border-[var(--hairline)] px-3 py-1.5">{(locale === 'zh' || locale === 'zh-TW') ? '看一下' : 'Review'}</button>
             <button type="button" disabled={acknowledgement.busy} onClick={() => void acknowledgement.retry()} className="rounded-lg bg-[var(--primary)] px-3 py-1.5 text-[var(--on-primary)] disabled:opacity-50">{(locale === 'zh' || locale === 'zh-TW') ? '仍然派' : 'Dispatch anyway'}</button>
-            <button type="button" disabled={acknowledgement.busy} onClick={() => { setShowPending(false); acknowledgement.cancel(); }} className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 disabled:opacity-50">{translate('chat.dispatchCancel', 'Cancel')}</button>
+            <button type="button" disabled={acknowledgement.busy} onClick={() => { setPendingOpenFor(null); acknowledgement.cancel(); }} className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 disabled:opacity-50">{translate('chat.dispatchCancel', 'Cancel')}</button>
           </div>
         </div>
       )}

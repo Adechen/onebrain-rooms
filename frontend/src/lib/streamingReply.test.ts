@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { streamingStructuredReplyFromLines, streamingStructuredReplyText } from './streamingReply';
+import {
+  liveStructuredReplyText,
+  streamingStructuredReplyFromLines,
+  streamingStructuredReplyText,
+} from './streamingReply';
 import { parseStructuredAgentReply } from './parseStructuredReply';
 
 const read = streamingStructuredReplyText;
@@ -98,3 +102,11 @@ assert.equal(
   ]),
   'Actual',
 );
+
+// A fence alone, before the `[`, shows nothing rather than null (which
+// would fall back to the raw text), on both the word and the line path.
+assert.equal(liveStructuredReplyText('```json\n'), '');
+assert.equal(liveStructuredReplyText('```'), '');
+assert.equal(streamingStructuredReplyFromLines(['```json']), '');
+assert.equal(liveStructuredReplyText('plain text'), null);
+console.log('streamingReply fence tests passed');
