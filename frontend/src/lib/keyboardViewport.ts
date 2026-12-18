@@ -51,7 +51,9 @@ const showReadout = (viewport: VisualViewport) => {
       'position:fixed;left:4px;top:4px;z-index:99999;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.75);color:#0f0;font:11px/1.4 monospace;pointer-events:none;white-space:pre';
     document.body.appendChild(readout);
   }
-  readout.textContent = `vv ${Math.round(viewport.height)} top ${Math.round(viewport.offsetTop)} scale ${viewport.scale.toFixed(2)}\ninner ${window.innerHeight} client ${document.documentElement.clientHeight} scrollY ${Math.round(window.scrollY)}`;
+  // Follow the visible area down when the browser slides the page for the keyboard.
+  readout.style.top = `${4 + Math.max(0, Math.round(viewport.offsetTop))}px`;
+  readout.textContent = `vv${Math.round(viewport.height)} top ${Math.round(viewport.offsetTop)} scale ${viewport.scale.toFixed(2)}\ninner ${window.innerHeight} client ${document.documentElement.clientHeight} scrollY ${Math.round(window.scrollY)}`;
 };
 
 export const installKeyboardViewport = () => {
