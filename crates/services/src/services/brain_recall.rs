@@ -189,6 +189,30 @@ pub async fn shared_recall_pool() -> Result<SqlitePool, BrainRecallError> {
         .cloned()
 }
 
+/// A connection that can only read an existing index: no file is created,
+/// no schema or journal mode is set. For the agents' MCP search.
+pub async fn open_recall_pool_read_only(db_path: &Path) -> Result<SqlitePool, BrainRecallError> {
+    if !db_path.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "no Brain Recall index at {}; build it from the Brain page first",
+                db_path.display()
+            ),
+        )
+        .into());
+    }
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(std::time::Duration::from_secs(15));
+    Ok(SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await?)
+}
+
 pub async fn open_recall_pool(db_path: &Path) -> Result<SqlitePool, BrainRecallError> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
@@ -1442,7 +1466,7 @@ pub async fn search_recall(
             continue;
         }
         let (before, after) = if opts.include_context {
-            load_context_turns(pool, &session, id).await?
+            load_context_turns(pool, &session, id, opts.include_private).await?
         } else {
             (None, None)
         };
@@ -1491,10 +1515,13 @@ pub async fn search_recall(
     })
 }
 
+/// The turns just before and after a hit in its session. Without
+/// `include_private` they skip private rows, as the search itself does.
 async fn load_context_turns(
     pool: &SqlitePool,
     session: &str,
     id: i64,
+    include_private: bool,
 ) -> Result<
     (
         Option<BrainRecallContextTurn>,
@@ -1502,9 +1529,14 @@ async fn load_context_turns(
     ),
     sqlx::Error,
 > {
-    let prev = sqlx::query(
-        "SELECT role, text, line FROM messages WHERE session = ? AND id < ? ORDER BY id DESC LIMIT 1",
-    )
+    let private = if include_private {
+        ""
+    } else {
+        " AND domain != 'security'"
+    };
+    let prev = sqlx::query(&format!(
+        "SELECT role, text, line FROM messages WHERE session = ? AND id < ?{private} ORDER BY id DESC LIMIT 1"
+    ))
     .bind(session)
     .bind(id)
     .fetch_optional(pool)
@@ -1515,9 +1547,9 @@ async fn load_context_turns(
         line: row.try_get("line").unwrap_or(0),
     });
 
-    let next = sqlx::query(
-        "SELECT role, text, line FROM messages WHERE session = ? AND id > ? ORDER BY id ASC LIMIT 1",
-    )
+    let next = sqlx::query(&format!(
+        "SELECT role, text, line FROM messages WHERE session = ? AND id > ?{private} ORDER BY id ASC LIMIT 1"
+    ))
     .bind(session)
     .bind(id)
     .fetch_optional(pool)
@@ -1969,6 +2001,77 @@ mod tests {
         let (offset, size, saved) = load_file_state(&pool, "/log.jsonl").await.unwrap().unwrap();
         assert_eq!((offset, size), (42, 50));
         assert_eq!(saved["line_no"], 7);
+    }
+
+    #[tokio::test]
+    async fn context_turns_skip_private_rows_unless_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = open_recall_pool(&tmp.path().join("recall.sqlite"))
+            .await
+            .unwrap();
+        for (domain, text) in [
+            ("security", "PRIVATE_BEFORE"),
+            ("general", "older publicnote"),
+            ("security", "PRIVATE_CLOSE"),
+            ("general", "publictest hit"),
+            ("security", "PRIVATE_AFTER"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages(agent, session, cwd, domain, ts, role, path, line, text, redactions)
+                 VALUES ('claude', 's', '', ?, 't', 'user', '/p', 1, ?, 0)",
+            )
+            .bind(domain)
+            .bind(text)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let search = |include_private| {
+            let pool = pool.clone();
+            async move {
+                search_recall(
+                    &pool,
+                    "publictest",
+                    SearchQueryOptions {
+                        limit: 5,
+                        agent: None,
+                        project: None,
+                        since: None,
+                        include_context: true,
+                        include_private,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let public = search(false).await;
+        let hit = &public.hits[0];
+        assert_eq!(hit.before.as_ref().unwrap().text, "older publicnote");
+        assert!(hit.after.is_none());
+        let private = search(true).await;
+        let hit = &private.hits[0];
+        assert_eq!(hit.before.as_ref().unwrap().text, "PRIVATE_CLOSE");
+        assert_eq!(hit.after.as_ref().unwrap().text, "PRIVATE_AFTER");
+    }
+
+    #[tokio::test]
+    async fn the_read_only_pool_neither_creates_nor_writes_an_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing.sqlite");
+        assert!(open_recall_pool_read_only(&missing).await.is_err());
+        assert!(!missing.exists());
+
+        let path = tmp.path().join("recall.sqlite");
+        open_recall_pool(&path).await.unwrap().close().await;
+        let pool = open_recall_pool_read_only(&path).await.unwrap();
+        assert!(get_stats(&pool, &path).await.is_ok());
+        assert!(
+            sqlx::query("INSERT INTO forgotten(session, at) VALUES ('x', 'y')")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
     }
 
     async fn chat_app_pool() -> SqlitePool {

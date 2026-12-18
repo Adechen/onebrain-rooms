@@ -72,6 +72,27 @@ impl std::error::Error for MemberMcpConfigValidationError {}
 /// The member MCP server name OneBrain treats as CodeGraph.
 pub const CODEGRAPH_SERVER_KEY: &str = "codegraph";
 
+/// The member MCP server name of OneBrain's read-only Brain Recall search.
+pub const ONEBRAIN_RECALL_SERVER_KEY: &str = "onebrain-recall";
+/// The argument that starts OneBrain's server binary as that MCP server.
+pub const ONEBRAIN_RECALL_SERVE_ARG: &str = "--recall-mcp";
+
+/// Whether `definition` starts this very binary as the read-only Brain
+/// Recall server. Only then may its tools skip approval: a server a member
+/// configured under the same name could do anything.
+pub fn is_onebrain_recall_server(definition: &Value) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    definition.get("command").and_then(Value::as_str) == Some(&*exe.to_string_lossy())
+        && definition
+            .get("args")
+            .and_then(Value::as_array)
+            .is_some_and(|args| {
+                args.len() == 1 && args[0].as_str() == Some(ONEBRAIN_RECALL_SERVE_ARG)
+            })
+}
+
 impl MemberMcpConfig {
     /// This config without a `codegraph` server when `workspace` and its
     /// parents have no `.codegraph/` index: there it has nothing to answer,

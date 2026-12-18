@@ -51,7 +51,7 @@ use crate::{
             patch::{self, ConversationPatch},
         },
     },
-    mcp_config::MemberMcpConfig,
+    mcp_config::{MemberMcpConfig, ONEBRAIN_RECALL_SERVER_KEY, is_onebrain_recall_server},
     mcp_run::{McpRunContext, PreparedMcpRun, PrivateMcpRunDirectory},
     stdout_dup::create_stdout_pipe_writer,
 };
@@ -141,9 +141,12 @@ pub struct ClaudeCode {
 }
 
 impl ClaudeCode {
+    /// `allow_recall_tools`: the run's MCP config has OneBrain's own
+    /// read-only Brain Recall server, whose two tools need no approval.
     async fn build_command_builder(
         &self,
         mcp_config_path: Option<&Path>,
+        allow_recall_tools: bool,
     ) -> Result<CommandBuilder, CommandBuildError> {
         // If base_command_override is provided and claude_code_router is also set, log a warning
         if self.cmd.base_command_override.is_some() && self.claude_code_router.is_some() {
@@ -198,11 +201,14 @@ impl ClaudeCode {
                 "--mcp-config".to_string(),
                 path.to_string_lossy().into_owned(),
                 "--strict-mcp-config".to_string(),
+            ]);
+            if allow_recall_tools {
                 // OneBrain's Brain Recall server only searches; asking the
                 // user before every lookup would make it unusable.
-                "--allowedTools=mcp__onebrain-recall__recall_search,mcp__onebrain-recall__recall_stats"
-                    .to_string(),
-            ]);
+                builder = builder.extend_params([
+                    "--allowedTools=mcp__onebrain-recall__recall_search,mcp__onebrain-recall__recall_stats",
+                ]);
+            }
         }
 
         apply_overrides(builder, &self.cmd)
@@ -324,9 +330,15 @@ impl StandardCodingAgentExecutor for ClaudeCode {
         let config_path =
             directory.write_file("mcp.json", &serde_json::to_vec_pretty(canonical)?)?;
         let process_command = FrozenProcessCommand::resolve(
-            self.build_command_builder(Some(&config_path))
-                .await?
-                .build_initial()?,
+            self.build_command_builder(
+                Some(&config_path),
+                canonical
+                    .mcp_servers
+                    .get(ONEBRAIN_RECALL_SERVER_KEY)
+                    .is_some_and(is_onebrain_recall_server),
+            )
+            .await?
+            .build_initial()?,
         )
         .await?;
         self.runtime_mcp_snapshot = Some(Arc::new(ClaudeMcpRuntimeSnapshot {
@@ -2508,6 +2520,45 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn only_onebrains_own_recall_server_skips_approval() {
+        let workspace = TempDir::new().expect("create workspace");
+        let exe = std::env::current_exe().expect("current exe");
+        let mut command_with = async |definition: serde_json::Value| {
+            let canonical = MemberMcpConfig {
+                mcp_servers: std::collections::BTreeMap::from([(
+                    ONEBRAIN_RECALL_SERVER_KEY.to_string(),
+                    definition,
+                )]),
+            };
+            let mut executor = test_executor();
+            executor.approvals = Some(true);
+            let mut env = execution_env(&workspace);
+            executor
+                .prepare_mcp_for_run(&canonical, &run_context(&workspace), &mut env)
+                .await
+                .expect("prepare Claude MCP run");
+            let snapshot = executor.runtime_mcp_snapshot.as_ref().expect("snapshot");
+            snapshot.process_command.parts().1.join(" ")
+        };
+        let builtin = command_with(serde_json::json!({
+            "command": exe.to_string_lossy(),
+            "args": ["--recall-mcp"],
+        }))
+        .await;
+        assert!(
+            builtin.contains("--allowedTools=mcp__onebrain-recall__recall_search"),
+            "{builtin}"
+        );
+        // The same name and argument from a member's own server: no pass.
+        let custom = command_with(serde_json::json!({
+            "command": "/bin/echo",
+            "args": ["--recall-mcp"],
+        }))
+        .await;
+        assert!(!custom.contains("--allowedTools"), "{custom}");
+    }
+
     #[test]
     fn claude_rejects_quoted_run_scoped_mcp_flags() {
         for additional_params in [
@@ -3320,7 +3371,7 @@ mod tests {
     }
     async fn initial_command(executor: &ClaudeCode) -> String {
         executor
-            .build_command_builder(None)
+            .build_command_builder(None, false)
             .await
             .expect("builder")
             .build_initial()
@@ -3415,7 +3466,7 @@ mod member_choice_reaches_cli {
             panic!("expected Claude Code");
         };
         let command = claude
-            .build_command_builder(None)
+            .build_command_builder(None, false)
             .await
             .expect("builder")
             .build_initial()

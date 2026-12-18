@@ -11,10 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::brain_recall::{self, SearchQueryOptions};
 
-/// The member MCP server name OneBrain uses for Brain Recall.
-pub const SERVER_KEY: &str = "onebrain-recall";
-/// The argument that starts the server binary as this MCP server.
-pub const SERVE_ARG: &str = "--recall-mcp";
+pub use executors::mcp_config::{
+    ONEBRAIN_RECALL_SERVE_ARG as SERVE_ARG, ONEBRAIN_RECALL_SERVER_KEY as SERVER_KEY,
+};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -35,6 +34,17 @@ pub fn member_server_definition() -> Option<Value> {
         "args": [SERVE_ARG],
         "env": { "ONEBRAIN_RECALL_DB": db.to_string_lossy() },
     }))
+}
+
+/// The index, opened read-only once per process. An agent's server must not
+/// create or change it, even by accident.
+async fn read_only_pool() -> Result<sqlx::SqlitePool, brain_recall::BrainRecallError> {
+    static POOL: tokio::sync::OnceCell<sqlx::SqlitePool> = tokio::sync::OnceCell::const_new();
+    POOL.get_or_try_init(|| async {
+        brain_recall::open_recall_pool_read_only(&brain_recall::recall_db_path()).await
+    })
+    .await
+    .cloned()
 }
 
 fn tools() -> Value {
@@ -94,7 +104,7 @@ async fn call_search(args: &Value) -> Value {
         .and_then(Value::as_u64)
         .map_or(8, |n| n.clamp(1, 20) as usize);
     let text_arg = |key: &str| args.get(key).and_then(Value::as_str);
-    let pool = match brain_recall::shared_recall_pool().await {
+    let pool = match read_only_pool().await {
         Ok(pool) => pool,
         Err(err) => return text_result(format!("Brain Recall is not available: {err}"), true),
     };
@@ -157,7 +167,7 @@ async fn call_search(args: &Value) -> Value {
 }
 
 async fn call_stats() -> Value {
-    let pool = match brain_recall::shared_recall_pool().await {
+    let pool = match read_only_pool().await {
         Ok(pool) => pool,
         Err(err) => return text_result(format!("Brain Recall is not available: {err}"), true),
     };
