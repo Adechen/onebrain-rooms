@@ -4,6 +4,7 @@ import React, { useRef } from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Config } from '@/types';
+import { CommandPalette } from './CommandPalette';
 import {
   ShortcutProvider,
   useCommandHandler,
@@ -240,6 +241,31 @@ await act(async () => {
 });
 assert.deepEqual(calls, ['plan-mode']);
 assert.equal(planModeEvent!.defaultPrevented, true);
+
+// The palette offers only what can run: its own two commands and those with an
+// enabled handler. One that nothing handles is disabled, not a dead button.
+await act(async () => {
+  root.render(
+    provider(
+      <>
+        <DynamicHarness enabled allowInEditable />
+        <CommandPalette />
+      </>,
+    ),
+  );
+});
+await act(async () => {
+  press(document.body, { key: 'P', code: 'KeyP', metaKey: true, shiftKey: true });
+});
+const paletteDisabled = (commandId: string) =>
+  document.querySelector<HTMLButtonElement>(
+    `[data-command-palette] button[data-command-id="${commandId}"]`,
+  )!.disabled;
+assert.equal(paletteDisabled('issue.create'), true);
+assert.equal(paletteDisabled('issue.open-list'), true);
+assert.equal(paletteDisabled('search.open'), false);
+assert.equal(paletteDisabled('commandPalette.open'), false);
+assert.equal(paletteDisabled('shortcuts.help.open'), false);
 
 await act(async () => root.unmount());
 calls.length = 0;

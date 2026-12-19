@@ -351,13 +351,20 @@ export function ShortcutProvider({
         .map(snapshotHandler)
         .filter((item) => item.commandId === commandId)
         .sort(sortHandlers)[0];
+      // The provider runs these two itself; any other needs a handler.
+      const available =
+        handler?.enabled ||
+        commandId === 'commandPalette.open' ||
+        commandId === 'shortcuts.help.open';
       return {
         commandId,
         title: translate(definition.titleKey),
         sequence,
         label,
         ariaKeyShortcuts: ariaShortcutFor(sequence),
-        disabledReason: handler?.enabled ? undefined : handler?.disabledReason,
+        disabledReason: available
+          ? undefined
+          : (handler?.disabledReason ?? translate('shortcuts.reason.unavailable')),
       };
     },
     [handlerRegistryVersion, mergedBindings, runtime.platform, translate],
