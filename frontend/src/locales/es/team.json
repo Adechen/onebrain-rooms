@@ -77,7 +77,7 @@
   "teamPage.mcp.switchHint": "Todo está desactivado por defecto. Cada servidor que actives añade su lista de herramientas a cada ejecución y usa más tokens. Guarda para aplicarlo desde la próxima ejecución.",
   "teamPage.mcp.advanced": "Avanzado: editar el JSON",
   "teamPage.mcp.needsKey": "Abre los ajustes avanzados y sustituye {placeholder} por tu propia clave de API.",
-  "teamPage.mcp.needsProject": "Este grupo no pertenece a ningún proyecto, así que no se puede configurar el MCP de sus miembros.",
+  "teamPage.mcp.needsProject": "Este grupo aún no está en un proyecto. Cierra y vuelve a abrir la app para configurar el MCP de sus miembros.",
   "teamPage.mcp.title": "Configuración MCP",
   "teamPage.notice.mainAgentChanged": "{name} ahora es el agente principal",
   "teamPage.notice.memberAdded": "{name} se añadió al proyecto",

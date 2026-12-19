@@ -77,7 +77,7 @@
   "teamPage.mcp.switchHint": "預設都不開。每開一個，成員每次執行都會多帶它的工具清單，多用一些 token。按下方「儲存」後，下一次執行起生效。",
   "teamPage.mcp.advanced": "進階：直接編輯 JSON",
   "teamPage.mcp.needsKey": "請展開進階設定，把 {placeholder} 換成你自己的 API Key。",
-  "teamPage.mcp.needsProject": "這個群不屬於任何專案，所以無法設定成員的 MCP。",
+  "teamPage.mcp.needsProject": "這個群還沒歸入專案。結束並重新開啟 App 後，就能設定成員的 MCP。",
   "teamPage.mcp.title": "MCP 設定",
   "teamPage.notice.mainAgentChanged": "{name} 已設為主 Agent",
   "teamPage.notice.memberAdded": "{name} 已新增到專案",

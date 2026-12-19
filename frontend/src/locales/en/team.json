@@ -77,7 +77,7 @@
   "teamPage.mcp.switchHint": "Off by default. Each server you turn on adds its tool list to every run and uses more tokens. Press Save; it applies from the next run.",
   "teamPage.mcp.advanced": "Advanced: edit as JSON",
   "teamPage.mcp.needsKey": "Open the advanced settings and replace {placeholder} with your own API key.",
-  "teamPage.mcp.needsProject": "This group does not belong to a project, so MCP servers cannot be set for its members.",
+  "teamPage.mcp.needsProject": "This group has not joined a project yet. Quit and reopen the app, and you can then set MCP servers for its members.",
   "teamPage.mcp.title": "MCP configuration",
   "teamPage.notice.mainAgentChanged": "{name} is now the main agent.",
   "teamPage.notice.memberAdded": "{name} was added to the project.",

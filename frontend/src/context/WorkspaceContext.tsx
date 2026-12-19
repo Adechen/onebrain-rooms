@@ -3,6 +3,7 @@ import { failedSendOutcome } from "@/lib/failedSend";
 import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
 import { createSameTickRequests } from '@/lib/sameTickRequests';
+import { sessionsToList } from '@/lib/projectSessions';
 import { useDispatchAcknowledgements } from './workspace/useWorkspaceChatRuntime';
 import React, {
   createContext,
@@ -403,8 +404,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     const projectId = selectedProjectIdRef.current;
     setSessionsAsync(beginLoad);
     try {
-      const rows = await chatSessionsApi.list('active', projectId || undefined);
-      const backend = projectId ? rows : rows.filter((session) => !session.project_id);
+      const backend = sessionsToList(await chatSessionsApi.list('active'), projectId);
       if (selectedProjectIdRef.current !== projectId) return;
       const ignoredSessionAgentIds = new Set(
         optimisticallyStoppedSessionAgentIdsRef.current,
@@ -497,8 +497,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     const projectId = selectedProjectIdRef.current;
     setArchivedSessionsAsync(beginLoad);
     try {
-      const rows = await chatSessionsApi.list('archived', projectId || undefined);
-      const backend = projectId ? rows : rows.filter((session) => !session.project_id);
+      const backend = sessionsToList(await chatSessionsApi.list('archived'), projectId);
       if (selectedProjectIdRef.current !== projectId) return;
       setArchivedSessionsAsync(succeed(mapSessions(backend, null)));
     } catch (err) {

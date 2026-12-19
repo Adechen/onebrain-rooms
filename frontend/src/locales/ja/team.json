@@ -77,7 +77,7 @@
   "teamPage.mcp.switchHint": "初期状態ではすべてオフです。オンにするたびに、実行時に渡すツール一覧が増え、トークンを多く使います。「保存」を押すと次回の実行から有効になります。",
   "teamPage.mcp.advanced": "詳細：JSON を直接編集",
   "teamPage.mcp.needsKey": "詳細設定を開き、{placeholder} をご自身の API キーに置き換えてください。",
-  "teamPage.mcp.needsProject": "このグループはプロジェクトに属していないため、メンバーの MCP を設定できません。",
+  "teamPage.mcp.needsProject": "このグループはまだプロジェクトに入っていません。アプリを終了して開き直すと、メンバーの MCP を設定できます。",
   "teamPage.mcp.title": "MCP 設定",
   "teamPage.notice.mainAgentChanged": "{name} をメイン Agent に設定しました",
   "teamPage.notice.memberAdded": "{name} をプロジェクトに追加しました",
