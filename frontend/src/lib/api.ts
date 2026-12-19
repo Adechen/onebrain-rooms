@@ -199,6 +199,9 @@ import type {
   ProjectBuild,
   ProjectBuildSettings,
   UpdateProjectBuildSettings,
+  CommitReviewOverview,
+  MarkCommitReviewRequest,
+  PushReviewedCommitsRequest,
 } from "../../../shared/types";
 import {
   ApiError,
@@ -2449,6 +2452,37 @@ export type CreateProjectSessionRequest = {
 // -----------------------------------------------------------------------------
 // Projects
 // -----------------------------------------------------------------------------
+
+const commitReviewsPath = (sessionId: string) =>
+  `/api/chat/sessions/${encodeURIComponent(sessionId)}/commit-reviews`;
+
+export const commitReviewApi = {
+  get: async (sessionId: string): Promise<CommitReviewOverview> =>
+    handleApiResponse<CommitReviewOverview>(
+      await makeRequest(commitReviewsPath(sessionId), { cache: "no-store" }),
+    ),
+  mark: async (
+    sessionId: string,
+    data: MarkCommitReviewRequest,
+  ): Promise<CommitReviewOverview> =>
+    handleApiResponse<CommitReviewOverview>(
+      await makeRequest(commitReviewsPath(sessionId), {
+        method: "POST",
+        body: jsonBody(data),
+      }),
+    ),
+  /** Mac only; refused unless every commit passed and nothing moved. */
+  push: async (
+    sessionId: string,
+    data: PushReviewedCommitsRequest,
+  ): Promise<CommitReviewOverview> =>
+    handleApiResponse<CommitReviewOverview>(
+      await makeRequest(`${commitReviewsPath(sessionId)}/push`, {
+        method: "POST",
+        body: jsonBody(data),
+      }),
+    ),
+};
 
 export const projectApi = {
   listProjects: async (): Promise<Project[]> => {

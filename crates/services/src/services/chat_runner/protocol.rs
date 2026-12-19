@@ -1503,6 +1503,17 @@ impl ChatRunner {
             InboxService::new()
                 .notify_chat_agent_message(&self.db.pool, &routed_message, Some(agent_name))
                 .await;
+            if let Some(note) = message.review.as_ref().and_then(ReviewNote::parse) {
+                self.record_commit_review(
+                    session.as_ref(),
+                    session_agent_id,
+                    agent_name,
+                    target,
+                    &note,
+                    routed_message.id,
+                )
+                .await;
+            }
 
             send_count += 1;
         }
@@ -1542,6 +1553,44 @@ impl ChatRunner {
             })
         } else {
             Ok(ProtocolProcessResult::Success(send_count))
+        }
+    }
+
+    /// Keep what a message said about commits. It never fails the message.
+    async fn record_commit_review(
+        &self,
+        session: Option<&ChatSession>,
+        session_agent_id: Uuid,
+        agent_name: &str,
+        target: &str,
+        note: &ReviewNote,
+        message_id: Uuid,
+    ) {
+        let Some(session) = session else { return };
+        // The member may work in another checkout than the chat's.
+        let member_workspace = ChatSessionAgent::find_by_id(&self.db.pool, session_agent_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|member| member.workspace_path);
+        let workspaces: Vec<PathBuf> = [session.default_workspace_path.clone(), member_workspace]
+            .into_iter()
+            .flatten()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if let Err(err) = commit_review::record_note(
+            &self.db.pool,
+            session.id,
+            &workspaces,
+            agent_name,
+            target.trim().trim_start_matches('@'),
+            note,
+            message_id,
+        )
+        .await
+        {
+            tracing::warn!(session_id = %session.id, error = %err, "failed to record a commit review");
         }
     }
 

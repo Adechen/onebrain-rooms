@@ -13,7 +13,7 @@ pub(crate) enum AgentProtocolMessageType {
 /// step with the struct by a test; the quote repair uses it to tell a real
 /// next field from a key quoted inside a content string.
 pub(crate) const AGENT_PROTOCOL_MESSAGE_KEYS: &[&str] =
-    &["type", "to", "intent", "plan_check", "content", "design_doc_path"];
+    &["type", "to", "intent", "plan_check", "content", "design_doc_path", "review"];
 
 /// Keys an agent sometimes uses instead of `content`, in the order they are
 /// taken when `content` is missing.
@@ -33,6 +33,9 @@ pub(crate) struct AgentProtocolMessage {
     pub(crate) content: String,
     #[serde(default)]
     pub(crate) design_doc_path: Option<Vec<String>>,
+    /// What a `send` says about commits; read leniently by `ReviewNote`.
+    #[serde(default)]
+    pub(crate) review: Option<serde_json::Value>,
 }
 
 fn deserialize_protocol_content<'de, D>(deserializer: D) -> Result<String, D::Error>

@@ -938,6 +938,9 @@ impl ChatRunner {
             markdown.push_str(
                 "   - Do not send another member a message that only acknowledges, agrees or says thanks; put it in `conclusion` instead.\n",
             );
+            markdown.push_str(
+                "   - `review` is only for messages about reviewing Git commits: `requested` when you ask the receiver to review them, `passed` or `changes_requested` when you give your own verdict. A commit stays at `changes_requested` until you pass it, so when a later commit fixes your findings, list the earlier commits too.\n",
+            );
         }
         markdown.push_str(
             "3. Emit at most one `send` item for each `send.to` value per response, including `\"you\"` and every agent. Never emit multiple `send` items with the same `send.to`; combine their content into one complete Markdown message.\n",
@@ -2120,6 +2123,7 @@ impl ChatRunner {
                         plan_check: None,
                         content: message.content.trim().to_string(),
                         design_doc_path: None,
+                        review: message.review,
                     });
                 }
                 AgentProtocolMessageType::Record
@@ -2140,6 +2144,7 @@ impl ChatRunner {
                         plan_check: None,
                         content,
                         design_doc_path: None,
+                        review: None,
                     });
                 }
                 AgentProtocolMessageType::WorkflowGenerate => {
@@ -2162,6 +2167,7 @@ impl ChatRunner {
                         plan_check: Some(plan_check),
                         content,
                         design_doc_path: message.design_doc_path.clone(),
+                        review: None,
                     });
                 }
             }

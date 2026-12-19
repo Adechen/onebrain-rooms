@@ -1490,6 +1490,49 @@ export type StartProjectBuildRequest = {
  */
 session_id?: string, };
 
+export enum CommitReviewVerdict { requested = "requested", passed = "passed", changes_requested = "changes_requested" }
+
+export enum CommitReviewStatus { unreviewed = "unreviewed", pending = "pending", changes_requested = "changes_requested", passed = "passed" }
+
+export type CommitReviewerState = { reviewer: string, verdict: CommitReviewVerdict, message_id: string | null, at: string, };
+
+export type ReviewedCommit = { sha: string, subject: string, committed_at: string, status: CommitReviewStatus, reviewers: Array<CommitReviewerState>, };
+
+export type CommitReviewOverview = {
+/**
+ * False when the chat has no Git workspace; the rest is then empty.
+ */
+has_repository: boolean, branch: string | null,
+/**
+ * The remote branch a push goes to, such as `origin/main`.
+ */
+upstream: string | null, head_sha: string | null,
+/**
+ * The workspace has changes that no commit holds.
+ */
+dirty: boolean,
+/**
+ * Commits the upstream does not have, newest first. Without an
+ * upstream, the latest commits of the branch.
+ */
+commits: Array<ReviewedCommit>,
+/**
+ * More commits than listed.
+ */
+truncated: boolean,
+/**
+ * There are commits to push and each of them passed.
+ */
+ready_to_push: boolean, };
+
+export type MarkCommitReviewRequest = { commit_sha: string,
+/**
+ * `passed` or `changes_requested`.
+ */
+verdict: CommitReviewVerdict, };
+
+export type PushReviewedCommitsRequest = { expected_head_sha: string, expected_upstream: string, };
+
 export type TeamPresetMemberSummary = { id: string, name: string, description: string, runner_type: string | null, recommended_model: string | null, is_builtin: boolean, enabled: boolean, };
 
 export type TeamPresetSummary = { id: string, name: string, description: string, lead_member_id: string | null, team_protocol: string, is_builtin: boolean, enabled: boolean, tier: ChatTeamTemplateTier, member_count: number, members: Array<TeamPresetMemberSummary>, };

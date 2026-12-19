@@ -4270,6 +4270,99 @@ async fn process_agent_protocol_output_persists_run_model_on_send_message() {
 }
 
 #[tokio::test]
+async fn a_review_in_a_send_is_recorded_and_a_malformed_one_keeps_the_reply() {
+    use db::models::commit_review::{CommitReview, CommitReviewVerdict};
+
+    let db = setup_chat_runner_db().await;
+    sqlx::raw_sql(include_str!(
+        "../../../../db/migrations/20261219100000_add_commit_reviews.sql"
+    ))
+    .execute(&db.pool)
+    .await
+    .expect("create commit_reviews");
+    let runner = ChatRunner::new(db.clone());
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(workspace.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    sqlx::query("UPDATE chat_sessions SET default_workspace_path = ? WHERE id = ?")
+        .bind(workspace.path().to_str().unwrap())
+        .bind(session_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    for review in [
+        json!({"commits": [&sha[..7]], "verdict": "passed"}),
+        json!({"commits": [&sha[..7]], "verdict": "looks fine"}),
+    ] {
+        let output = json!([
+            {"type": "send", "to": "you", "content": "reviewed", "review": review}
+        ])
+        .to_string();
+        let result = runner
+            .process_agent_protocol_output(
+                session_id,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                "codex",
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                0,
+                ResolvedPromptLanguage {
+                    setting: "english",
+                    code: "en",
+                    instruction: "You MUST respond in English.",
+                },
+                &output,
+                None,
+                None,
+                RunCompletionStatus::Succeeded,
+                false,
+                None,
+                None,
+                0,
+                None,
+            )
+            .await
+            .expect("process protocol output");
+        assert!(matches!(result, super::ProtocolProcessResult::Success(1)));
+    }
+
+    let messages = ChatMessage::find_by_session_id(&db.pool, session_id, None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 2);
+    let reviews = CommitReview::list_for_session(&db.pool, session_id)
+        .await
+        .unwrap();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].commit_sha, sha);
+    assert_eq!(reviews[0].reviewer, "codex");
+    assert_eq!(reviews[0].verdict, CommitReviewVerdict::Passed);
+    assert!(
+        messages
+            .iter()
+            .any(|message| Some(message.id) == reviews[0].message_id)
+    );
+}
+
+#[tokio::test]
 async fn process_agent_protocol_output_uses_record_when_no_send_or_conclusion() {
     let db = setup_chat_runner_db().await;
     let runner = ChatRunner::new(db.clone());
@@ -7275,6 +7368,7 @@ fn agent_protocol_message_keys_match_the_struct() {
         plan_check: Some(true),
         content: "x".to_string(),
         design_doc_path: Some(vec!["a.md".to_string()]),
+        review: Some(json!({"commits": ["6f9741d"], "verdict": "passed"})),
     };
     let value = serde_json::to_value(&message).expect("serialize");
     let mut keys: Vec<&str> = value

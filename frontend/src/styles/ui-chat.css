@@ -216,6 +216,12 @@ body[data-mode="paper"] .paper-rail-person[data-status="i"] .agent-character-ima
 .ui-build-status { font-weight: 600; }
 .ui-build-list > li[data-status="succeeded"] .ui-build-status { color: #2f8f4e; }
 .ui-build-list > li[data-status="failed"] .ui-build-status, .ui-build-list > li[data-status="interrupted"] .ui-build-status { color: #c4343a; }
+.ui-review-meta { flex-wrap: wrap; align-items: center; }
+.ui-review-subject { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.ui-review-note { font-size: 12px; color: var(--ink-muted); }
+.ui-review-status { font-weight: 600; }
+.ui-review-status[data-status="passed"] { color: #2f8f4e; }
+.ui-review-status[data-status="changes_requested"] { color: var(--danger); }
 .ui-build-artifacts { margin: 0; padding-left: 16px; font-size: 12px; }
 .ui-build-artifacts small { color: var(--ink-muted); }
 .ui-build-list details summary { cursor: pointer; font-size: 12px; color: var(--ink-muted); }

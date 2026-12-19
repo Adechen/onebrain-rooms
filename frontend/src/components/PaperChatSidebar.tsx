@@ -182,6 +182,7 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
               {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => onNavigate('brain')}>{zh ? (locale === 'zh-TW' ? '共享大腦' : '共享大脑') : 'Shared brain'}</button>}
               {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => openAppPanel('schedules')}>{zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules'}</button>}
               {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => openAppPanel('activity')}>{zh ? (locale === 'zh-TW' ? '活動記錄' : '活动记录') : 'Activity log'}</button>}
+              {activeSessionId && <button type="button" className="paper-manage-members" onClick={() => openAppPanel('reviews')}>{t('review.panel.title')}</button>}
               {activeSessionId && isLocalDesktopOrigin() && <button type="button" className="paper-manage-members" onClick={() => openAppPanel('build')}>{t('build.panel.title')}</button>}
             </>}
           </div>

@@ -199,6 +199,8 @@ fn blocked(path: &str) -> bool {
             && (path.ends_with("/build-settings")
                 || path.ends_with("/builds")
                 || path.contains("/builds/")))
+        // So is a push, which uses the Mac's Git credentials.
+        || (path.starts_with("/api/chat/sessions/") && path.ends_with("/commit-reviews/push"))
         // Terminal conversations on the Mac list other projects' requests.
         || (path.starts_with("/api/chat/sessions/")
             && (path.ends_with("/cli-sessions") || path.ends_with("/resume-cli-session")))

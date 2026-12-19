@@ -1,6 +1,7 @@
 use crate::services::{
     agent_activity_stream::{AgentActivityEntryLine, AgentActivityStreamState},
     chat::{self, ChatServiceError, is_workflow_chat_input_mode},
+    commit_review::{self, ReviewNote},
     config::{self, UiLanguage},
     native_skills::{
         NativeSkillError, auto_allow_builtin_skills, ensure_builtin_skills_installed,
@@ -121,6 +122,15 @@ pub(crate) const PROTOCOL_OUTPUT_SCHEMA_JSON: &str = r#"{
           "intent": {
             "type": "string",
             "enum": ["request", "reply", "notify", "blocker", "confirm"]
+          },
+          "review": {
+            "type": "object",
+            "properties": {
+              "commits": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+              "verdict": { "type": "string", "enum": ["requested", "passed", "changes_requested"] }
+            },
+            "required": ["commits", "verdict"],
+            "additionalProperties": false
           }
         },
         "required": ["type", "to", "content"],

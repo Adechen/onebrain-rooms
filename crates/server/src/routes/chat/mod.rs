@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod brain;
+pub mod commit_reviews;
 pub mod executor_approvals;
 pub mod messages;
 pub mod presets;
@@ -46,6 +47,14 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             axum::routing::post(executor_approvals::resolve),
         )
         .route("/audit", get(runs::get_session_audit_log))
+        .route(
+            "/commit-reviews",
+            get(commit_reviews::get_commit_reviews).post(commit_reviews::mark_commit_review),
+        )
+        .route(
+            "/commit-reviews/push",
+            axum::routing::post(commit_reviews::push_reviewed_commits),
+        )
         .route(
             "/schedules",
             get(schedules::list_schedules).post(schedules::create_schedule),
