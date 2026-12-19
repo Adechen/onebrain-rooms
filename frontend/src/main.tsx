@@ -2,7 +2,6 @@ import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from '@/App';
 import { installKeyboardViewport } from '@/lib/keyboardViewport';
-import { installThemeColor } from '@/lib/themeColor';
 import { installPushNavigation } from '@/lib/webPush';
 import './index.css';
 import './styles/ui-theme.css';
@@ -18,8 +17,6 @@ if (isMacOsTauri) {
 
 installPushNavigation();
 installKeyboardViewport();
-// Browsers only: the Mac app draws its own title bar.
-if (!('__TAURI__' in window)) installThemeColor();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

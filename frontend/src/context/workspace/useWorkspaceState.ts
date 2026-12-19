@@ -142,6 +142,7 @@ import {
   type ChatDeliveryRuntimeState,
 } from './chatDeliveryRuntime';
 import { ChatDeliveryResyncScheduler } from './chatDeliveryResyncScheduler';
+import { setThemeColor } from '@/lib/themeColor';
 
 export const useWorkspaceState = () => {
   const runActivityStore = useRunActivityStore();
@@ -710,7 +711,9 @@ export const useWorkspaceState = () => {
     document.body.setAttribute('data-mode', theme);
     document.body.setAttribute('data-paper-scheme', paperScheme);
     const dark = theme === 'dark' || (theme === 'paper' && paperScheme === 'dark');
-    document.documentElement.style.backgroundColor = theme === 'paper' ? (dark ? '#161514' : '#fbfaf7') : theme === 'light' ? '#fbfbfc' : '#010102';
+    const canvas = theme === 'paper' ? (dark ? '#161514' : '#fbfaf7') : theme === 'light' ? '#fbfbfc' : '#010102';
+    document.documentElement.style.backgroundColor = canvas;
+    setThemeColor(canvas);
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
     try { localStorage.setItem('openteams-theme-preference', themePreference); } catch { /* Storage may be disabled. */ }
   }, [theme, paperScheme, themePreference]);

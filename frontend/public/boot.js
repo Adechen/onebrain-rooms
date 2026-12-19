@@ -19,6 +19,9 @@
   }
   document.body.dataset.mode = 'paper';
   document.body.dataset.paperScheme = dark ? 'dark' : 'light';
-  document.documentElement.style.backgroundColor = dark ? '#161514' : '#fbfaf7';
+  const canvas = dark ? '#161514' : '#fbfaf7';
+  document.documentElement.style.backgroundColor = canvas;
+  // The phone's status bar takes this color.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', canvas);
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
 })();

@@ -1,18 +1,42 @@
 import assert from 'node:assert/strict';
-import { opaqueBackground } from './themeColor';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { setThemeColor } from './themeColor';
 
-type Node = { color: string; parentElement: Node | null };
-const node = (color: string, parentElement: Node | null = null): Node => ({ color, parentElement });
-const of = (element: unknown) => (element as Node).color;
-const pick = (element: Node) => opaqueBackground(element as unknown as Element, of);
+const boot = readFileSync(new URL('../../public/boot.js', import.meta.url), 'utf8');
 
-// The app's top bar: its own color.
-assert.equal(pick(node('rgb(31, 31, 31)')), 'rgb(31, 31, 31)');
-// A transparent button on the bar: the bar's color behind it.
-const bar = node('rgb(31, 31, 31)', node('rgb(1, 1, 2)'));
-assert.equal(pick(node('rgba(0, 0, 0, 0)', node('transparent', bar))), 'rgb(31, 31, 31)');
-// Nothing opaque: no color, so the caller falls back to the theme's canvas.
-assert.equal(pick(node('rgba(0, 0, 0, 0)')), null);
-assert.equal(opaqueBackground(null, of), null);
+/** Runs boot.js for a saved theme; returns the page color and the status bar color. */
+const bootWith = (preference: string | null, systemDark: boolean) => {
+  const meta = { content: '', setAttribute: (_: string, value: string) => { meta.content = value; } };
+  const html = { lang: '', style: { backgroundColor: '', colorScheme: '' } };
+  const document = {
+    documentElement: html,
+    body: { dataset: {} },
+    querySelector: (selector: string) => (selector === 'meta[name="theme-color"]' ? meta : null),
+  };
+  runInNewContext(boot, {
+    document,
+    window: { matchMedia: () => ({ matches: systemDark }) },
+    localStorage: { getItem: (key: string) => (key === 'openteams-theme-preference' ? preference : null) },
+  });
+  return { page: html.style.backgroundColor, bar: meta.content, document, meta };
+};
+
+for (const [preference, systemDark, expected] of [
+  ['dark', false, '#161514'],
+  ['system', true, '#161514'],
+  ['system', false, '#fbfaf7'],
+  [null, true, '#fbfaf7'],
+] as const) {
+  const { page, bar } = bootWith(preference, systemDark);
+  assert.equal(bar, expected);
+  assert.equal(bar, page);
+}
+
+// A theme switch after boot replaces the color.
+const { document, meta } = bootWith('dark', false);
+(globalThis as { document?: unknown }).document = document;
+setThemeColor('#fbfaf7');
+assert.equal(meta.content, '#fbfaf7');
 
 console.log('themeColor tests passed');
