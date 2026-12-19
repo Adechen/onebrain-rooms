@@ -110,7 +110,8 @@ pub struct CommitReviewOverview {
     /// The remote branch a push goes to, such as `origin/main`.
     pub upstream: Option<String>,
     /// The repository that push reaches, such as `github.com/owner/repo`:
-    /// what Git resolves the remote to, without credentials.
+    /// what Git resolves the remote to, without credentials. No two
+    /// repositories share it, so a push is checked against it too.
     pub destination: Option<String>,
     pub push_block: Option<CommitPushBlock>,
     pub head_sha: Option<String>,
@@ -507,55 +508,89 @@ async fn destination(workspace: &Path, remote: &str) -> Result<String, CommitPus
     };
     let (push, fetch) = (urls(true).await, urls(false).await);
     let mut push = push.lines();
-    let destination = push.next().and_then(repository_of);
+    let push_url = push.next().unwrap_or_default();
     if push.next().is_some() {
         return Err(CommitPushBlock::SeveralDestinations);
     }
-    // Git fetches from the first URL only.
-    match destination {
-        Some(to) if fetch.lines().next().and_then(repository_of).as_ref() == Some(&to) => Ok(to),
+    // Git fetches from the first URL only, and reads a relative path from the
+    // top of the working tree.
+    let fetch_url = fetch.lines().next().unwrap_or_default();
+    let top = read(workspace, &["rev-parse", "--show-toplevel"]).await;
+    let top = top.as_deref().map_or(workspace, Path::new);
+    match repository_of(push_url, top) {
+        Some(to) if repository_of(fetch_url, top).as_ref() == Some(&to) => Ok(to),
         _ => Err(CommitPushBlock::OtherDestination),
     }
 }
 
-/// `host/path` of a remote URL, or the path of a local one, so the same
-/// repository over HTTPS and SSH reads the same. Never holds credentials.
-fn repository_of(url: &str) -> Option<String> {
+/// Hosts where `owner/repo` is one repository, over HTTPS or SSH, with or
+/// without `.git`. Elsewhere any of these may lead to another one.
+const FORGES: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+
+/// The repository a remote URL names, as shown to the user: `host/owner/repo`
+/// on a known forge, else the URL; a local one by its real path. Different
+/// repositories never read the same. Holds no password or token. `None` when
+/// it cannot be told, and then nothing is pushed there from here.
+fn repository_of(url: &str, top: &Path) -> Option<String> {
     let url = url.trim();
     // `helper::address` runs a remote helper; what it reaches is unknown.
     if url.is_empty() || url.contains("::") {
         return None;
     }
-    let (host, path) = if let Some((scheme, rest)) = url.split_once("://") {
-        let rest = rest.split(['?', '#']).next().unwrap_or_default();
-        let (host, path) = rest.split_once('/')?;
-        if scheme.eq_ignore_ascii_case("file") {
-            (None, format!("/{path}"))
-        } else {
-            (Some(host), path.to_string())
+    let local = |path: &str| {
+        let path = std::fs::canonicalize(top.join(path)).ok()?;
+        Some(path.to_string_lossy().into_owned())
+    };
+    let (scheme, authority, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        // A query may hold a token, and may choose the repository.
+        if rest.contains(['?', '#']) {
+            return None;
         }
+        let (authority, path) = rest.split_at(rest.find('/')?);
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme == "file" {
+            let here = authority.is_empty() || authority.eq_ignore_ascii_case("localhost");
+            return (here && !path.contains('%')).then(|| local(path)).flatten();
+        }
+        (scheme, authority, path.to_string())
     } else {
         // `user@host:path`, but not a local path or a Windows drive.
         match url.split_once(':') {
-            Some((host, path)) if host.len() > 1 && !host.contains(['/', '\\']) => {
-                (Some(host), path.to_string())
+            Some((authority, path)) if authority.len() > 1 && !authority.contains(['/', '\\']) => {
+                // Without a leading slash it starts at the user's home.
+                let path = if path.starts_with('/') {
+                    path.to_string()
+                } else if path.starts_with('~') {
+                    format!("/{path}")
+                } else {
+                    format!("/~/{path}")
+                };
+                ("ssh".to_string(), authority, path)
             }
-            _ => (None, url.to_string()),
+            _ => return local(url),
         }
     };
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((user, host)) => (user.split(':').next().unwrap_or_default(), host),
+        None => ("", authority),
+    };
+    let host = host.to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
     let path = path.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    Some(match host {
-        Some(host) => {
-            let host = host.rsplit('@').next().unwrap_or_default();
-            format!(
-                "{}/{}",
-                host.to_ascii_lowercase(),
-                path.trim_start_matches('/')
-            )
-        }
-        None => path.to_string(),
-    })
+    if FORGES.contains(&host.as_str()) && matches!(scheme.as_str(), "https" | "ssh") {
+        let path = path.strip_prefix("/~/").unwrap_or(path);
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        return Some(format!("{host}/{}", path.trim_start_matches('/')));
+    }
+    // Over SSH the user decides whose home the path is in; in an HTTPS URL
+    // this place may hold a token.
+    let user = match scheme.as_str() {
+        "ssh" if !user.is_empty() => format!("{user}@"),
+        _ => String::new(),
+    };
+    Some(format!("{scheme}://{user}{host}{path}"))
 }
 
 async fn resolve_commit(workspace: &Path, sha: &str) -> Option<String> {
@@ -738,26 +773,54 @@ mod tests {
     }
 
     #[test]
-    fn a_destination_is_the_repository_without_credentials() {
+    fn a_destination_names_one_repository_and_no_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let top = root.path().canonicalize().unwrap();
+        let of = |url: &str| repository_of(url, &top);
         for url in [
             "https://github.com/o/r.git",
             "https://me:secret@GitHub.com/o/r/",
-            "https://github.com/o/r.git?token=secret",
             "ssh://git@github.com/o/r.git",
             "git@github.com:o/r.git",
         ] {
-            assert_eq!(
-                repository_of(url).as_deref(),
-                Some("github.com/o/r"),
-                "{url}"
-            );
+            assert_eq!(of(url).as_deref(), Some("github.com/o/r"), "{url}");
         }
-        assert_eq!(repository_of("/srv/r.git").as_deref(), Some("/srv/r"));
+        // On any other host these may all be different repositories.
+        let others = [
+            "https://me:secret@git.example/o/r.git",
+            "https://git.example/o/r",
+            "ssh://git@git.example/o/r.git",
+            "git@git.example:o/r.git",
+            "ssh://bob:secret@git.example/~/o/r.git",
+            "git@git.example:o/r",
+        ]
+        .map(|url| of(url).unwrap());
+        assert_eq!(others[0], "https://git.example/o/r.git");
+        assert!(others.iter().all(|name| !name.contains("secret")));
+        let distinct: std::collections::HashSet<_> = others.iter().collect();
+        assert_eq!(distinct.len(), others.len(), "{others:?}");
+        assert_eq!(of("git@git.example:o/r"), of("ssh://git@git.example/~/o/r"));
+
+        // Local ones go by their real path, which keeps `.git`.
+        for name in ["r", "r.git", "github.com/o/r"] {
+            std::fs::create_dir_all(top.join(name)).unwrap();
+        }
+        let path = |name: &str| Some(top.join(name).to_string_lossy().into_owned());
+        assert_eq!(of("r"), path("r"));
+        assert_eq!(of("./r.git/"), path("r.git"));
         assert_eq!(
-            repository_of("file:///srv/r.git").as_deref(),
-            Some("/srv/r")
+            of(&format!("file://{}", top.join("r.git").display())),
+            path("r.git")
         );
-        assert_eq!(repository_of("ext::sh -c x"), None);
+        assert_ne!(of("github.com/o/r"), of("https://github.com/o/r"));
+        for unknown in [
+            "ext::sh -c x",
+            "gone",
+            "https://git.example/r?token=secret",
+            "file://elsewhere/r",
+        ] {
+            assert_eq!(of(unknown), None, "{unknown}");
+        }
     }
 
     #[test]
@@ -877,7 +940,11 @@ mod tests {
         let request = |head: &str, upstream: &str| PushReviewedCommitsRequest {
             expected_head_sha: head.to_string(),
             expected_upstream: upstream.to_string(),
-            expected_destination: remote_path.trim_end_matches(".git").to_string(),
+            expected_destination: remote
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
         };
         assert!(matches!(
             push(&pool, &session, &request(&two, "fork/shared")).await,
@@ -895,7 +962,8 @@ mod tests {
             ));
         }
         // The same remote name, but a push would go elsewhere.
-        let other = root.path().join("other.git");
+        // Only `.git` tells the two apart.
+        let other = root.path().join("remote");
         let other_path = other.to_str().unwrap();
         run_git(root.path(), &["init", "-q", "--bare", other_path]).await;
         let set_push_url = ["remote", "set-url", "--push", "fork", other_path];

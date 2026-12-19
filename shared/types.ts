@@ -1534,7 +1534,8 @@ has_repository: boolean, branch: string | null,
 upstream: string | null,
 /**
  * The repository that push reaches, such as `github.com/owner/repo`:
- * what Git resolves the remote to, without credentials.
+ * what Git resolves the remote to, without credentials. No two
+ * repositories share it, so a push is checked against it too.
  */
 destination: string | null, push_block: CommitPushBlock | null, head_sha: string | null,
 /**
