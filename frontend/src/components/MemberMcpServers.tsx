@@ -26,6 +26,12 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
   const preconfigured = (catalog?.preconfigured ?? {}) as Record<string, JsonValue>;
   const meta = (preconfigured.meta ?? {}) as Record<string, ServerMeta | undefined>;
   const enabled = configuredMemberMcpCatalogServerKeys(catalog, json);
+  // The catalog's own text is English only; `t` returns the key when it has none.
+  const describe = (key: string) => {
+    const descKey = `teamPage.mcp.serverDesc.${key}`;
+    const translated = t(descKey);
+    return translated === descKey ? meta[key]?.description : translated;
+  };
 
   return (
     <section className="ui-failover-box" aria-label={t('teamPage.mcp.title')}>
@@ -46,7 +52,7 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
           />
           <span>
             {meta[key]?.name || key}
-            {meta[key]?.description && <small>{meta[key].description}</small>}
+            {describe(key) && <small>{describe(key)}</small>}
           </span>
         </label>
       ))}

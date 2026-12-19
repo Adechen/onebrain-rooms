@@ -27,11 +27,16 @@ const switches = (markup: string) => markup.match(/<input[^>]*role="switch"[^>]*
 const off = render({});
 assert.equal(switches(off).length, 2);
 assert.ok(switches(off).every(input => !input.includes('checked')));
+// Without a translation the catalog's own description shows.
 assert.match(off, /Playwright<small>Browser automation/);
 assert.doesNotMatch(off, /needsKey/);
 
 const on = render({ json: '{"mcpServers":{"playwright":{"command":"npx"}}}' });
 assert.deepEqual(switches(on).map(input => input.includes('checked')), [true, false]);
+
+const translated = render({ t: key => (key === 'teamPage.mcp.serverDesc.playwright' ? '自動操作瀏覽器' : key) });
+assert.match(translated, /Playwright<small>自動操作瀏覽器<\/small>/);
+assert.doesNotMatch(translated, /Browser automation|serverDesc/);
 
 // A server that still has the sample key says so.
 assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }), /needsKey/);
@@ -47,6 +52,16 @@ assert.match(render({ catalog: null, catalogError: 'offline' }), /mcpCatalogUnav
 // member settings sheet, and keep the sidebar from offering pages App cannot show.
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 assert.match(source('./AgentProfileSheet.tsx'), /<MemberMcpServers /);
+
+// Every built-in server is described in every language. CodeGraph is added by the server.
+const builtin = Object.keys(JSON.parse(source('../../../crates/executors/default_mcp.json')));
+for (const locale of ['en', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
+  const texts = JSON.parse(source(`../locales/${locale}/team.json`));
+  for (const key of [...builtin.filter(key => key !== 'meta'), 'codegraph']) {
+    assert.ok(texts[`teamPage.mcp.serverDesc.${key}`], `no ${locale} description for ${key}`);
+  }
+}
+
 const app = source('../App.tsx');
 for (const item of [...mockShellOptions.projectManagementItems, ...mockShellOptions.systemItems]) {
   if (item.targetPage) assert.ok(app.includes(`case "${item.targetPage}":`), `no page for ${item.id}`);
