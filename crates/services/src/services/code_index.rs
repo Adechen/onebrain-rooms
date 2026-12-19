@@ -12,6 +12,10 @@ use dashmap::{DashMap, mapref::entry::Entry};
 use executors::mcp_config::{MemberMcpConfig, codegraph_index_root};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::{
+    ConnectOptions, Connection,
+    sqlite::{SqliteConnectOptions, SqliteConnection},
+};
 use thiserror::Error;
 use tokio::process::Command;
 use ts_rs::TS;
@@ -38,6 +42,7 @@ pub struct CodeIndexStatus {
     pub has_workspace: bool,
     /// CodeGraph was found on this machine.
     pub installed: bool,
+    /// There is an index that members can use.
     pub indexed: bool,
     pub running: bool,
     /// When the index last changed (RFC 3339).
@@ -46,7 +51,8 @@ pub struct CodeIndexStatus {
     pub error: Option<String>,
 }
 
-/// Workspaces being indexed (`None`) or whose last attempt failed.
+/// Index folders being worked on (`None`) or whose last attempt failed. Keyed
+/// by `index_dir`, so projects sharing one index share its job.
 static JOBS: LazyLock<DashMap<PathBuf, Option<String>>> = LazyLock::new(DashMap::new);
 
 /// The program and leading arguments that run CodeGraph, with absolute paths,
@@ -94,18 +100,85 @@ pub async fn is_installed_server(canonical: &MemberMcpConfig) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndexState {
+    /// No database, or one CodeGraph never set up.
+    Missing,
+    /// A first build or a rebuild that is running, failed or was cut off.
+    Unfinished,
+    Usable,
+}
+
+/// The folder whose index serves `workspace`, or would: the one that has a
+/// database already, else the workspace. Resolved, as two paths may lead to
+/// the same folder.
+fn index_dir(workspace: &Path) -> PathBuf {
+    let workspace = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    codegraph_index_root(&workspace).unwrap_or(workspace)
+}
+
+/// CodeGraph notes in its database how the last build ended. A database alone
+/// says nothing: it is there from the first second of a build.
+async fn index_state(dir: &Path) -> IndexState {
+    let db = dir.join(".codegraph").join("codegraph.db");
+    if !db.is_file() {
+        return IndexState::Missing;
+    }
+    // Not read-only: SQLite cannot open a database in WAL mode that way when
+    // nobody else has it open.
+    let options = SqliteConnectOptions::new()
+        .filename(&db)
+        .create_if_missing(false)
+        .busy_timeout(Duration::from_secs(2));
+    let Ok(mut connection) = options.connect().await else {
+        return IndexState::Missing;
+    };
+    let state = read_index_state(&mut connection).await;
+    let _ = connection.close().await;
+    state.unwrap_or(IndexState::Missing)
+}
+
+async fn read_index_state(connection: &mut SqliteConnection) -> Result<IndexState, sqlx::Error> {
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = 'index_state'")
+            .fetch_optional(&mut *connection)
+            .await?;
+    let usable = match state.as_deref() {
+        // `partial` is a finished build that had to skip some files.
+        Some(state) => matches!(state, "complete" | "partial"),
+        // Written by a CodeGraph that did not note it yet.
+        None => {
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files)")
+                .fetch_one(connection)
+                .await?
+        }
+    };
+    Ok(if usable {
+        IndexState::Usable
+    } else {
+        IndexState::Unfinished
+    })
+}
+
+/// Whether members working in `workspace` have an index to ask. An update of
+/// a finished index keeps it usable.
+pub async fn is_usable(workspace: &Path) -> bool {
+    index_state(&index_dir(workspace)).await == IndexState::Usable
+}
+
 pub async fn status(workspace: Option<&Path>) -> CodeIndexStatus {
     let Some(workspace) = workspace.filter(|path| path.is_dir()) else {
         return CodeIndexStatus::default();
     };
-    let job = JOBS.get(workspace).map(|job| job.value().clone());
-    let root = codegraph_index_root(workspace);
+    let dir = index_dir(workspace);
+    let job = JOBS.get(&dir).map(|job| job.value().clone());
+    let indexed = index_state(&dir).await == IndexState::Usable;
     CodeIndexStatus {
         has_workspace: true,
         installed: codegraph_command().await.is_some(),
-        indexed: root.is_some(),
+        indexed,
         running: matches!(job, Some(None)),
-        updated_at: root.and_then(|root| index_time(&root)),
+        updated_at: index_time(&dir).filter(|_| indexed),
         error: job.flatten(),
     }
 }
@@ -124,45 +197,53 @@ fn index_time(root: &Path) -> Option<String> {
 pub async fn start(workspace: Option<&Path>) -> Result<(), CodeIndexError> {
     let workspace = workspace
         .filter(|path| path.is_dir())
-        .ok_or(CodeIndexError::NoWorkspace)?
-        .to_path_buf();
+        .ok_or(CodeIndexError::NoWorkspace)?;
     let (program, args) = codegraph_command()
         .await
         .ok_or(CodeIndexError::NotInstalled)?;
-    match JOBS.entry(workspace.clone()) {
-        Entry::Occupied(job) if job.get().is_none() => return Err(CodeIndexError::AlreadyRunning),
-        Entry::Occupied(mut job) => {
-            job.insert(None);
-        }
-        Entry::Vacant(job) => {
-            job.insert(None);
-        }
-    }
-    let mut command = Command::new(program);
-    command.args(args).args(index_args(&workspace));
+    let dir = index_dir(workspace);
+    claim(&dir)?;
     tokio::spawn(async move {
-        match run(command, &workspace).await {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .args(index_args(index_state(&dir).await))
+            .arg(&dir);
+        match run(command, &dir).await {
             Ok(()) => {
-                JOBS.remove(&workspace);
+                JOBS.remove(&dir);
             }
             Err(error) => {
-                tracing::warn!(workspace = %workspace.display(), error, "code index failed");
-                JOBS.insert(workspace, Some(error));
+                tracing::warn!(dir = %dir.display(), error, "code index failed");
+                JOBS.insert(dir, Some(error));
             }
         }
     });
     Ok(())
 }
 
-fn index_args(workspace: &Path) -> Vec<String> {
-    match codegraph_index_root(workspace) {
-        Some(root) => vec!["sync".to_string(), root.to_string_lossy().into_owned()],
+/// Take the one job an index folder may have.
+fn claim(dir: &Path) -> Result<(), CodeIndexError> {
+    match JOBS.entry(dir.to_path_buf()) {
+        Entry::Occupied(job) if job.get().is_none() => Err(CodeIndexError::AlreadyRunning),
+        Entry::Occupied(mut job) => {
+            job.insert(None);
+            Ok(())
+        }
+        Entry::Vacant(job) => {
+            job.insert(None);
+            Ok(())
+        }
+    }
+}
+
+fn index_args(state: IndexState) -> &'static [&'static str] {
+    match state {
         // Local only: nothing of the index shows up in the project's Git.
-        None => ["init", "--yes", "--local-only"]
-            .map(String::from)
-            .into_iter()
-            .chain([workspace.to_string_lossy().into_owned()])
-            .collect(),
+        IndexState::Missing => &["init", "--yes", "--local-only"],
+        // An update would leave it marked unfinished.
+        IndexState::Unfinished => &["index"],
+        IndexState::Usable => &["sync"],
     }
 }
 
@@ -195,23 +276,97 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_workspace_is_initialized_once_and_then_updated_from_its_index_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let nested = dir.path().join("app");
-        std::fs::create_dir_all(dir.path().join(".codegraph")).unwrap();
-        std::fs::create_dir_all(&nested).unwrap();
-        // A `.codegraph` folder without a database is not an index.
-        assert_eq!(index_args(&nested)[..3], ["init", "--yes", "--local-only"]);
-        std::fs::write(dir.path().join(".codegraph/codegraph.db"), "").unwrap();
-        assert_eq!(
-            index_args(&nested),
-            [
-                "sync".to_string(),
-                dir.path().to_string_lossy().into_owned()
-            ]
-        );
-        assert!(index_time(dir.path()).is_some());
+    /// A database as CodeGraph leaves it, with `state` as the noted outcome.
+    async fn write_index(dir: &Path, state: Option<&str>, files: usize) {
+        std::fs::create_dir_all(dir.join(".codegraph")).unwrap();
+        let mut db = SqliteConnectOptions::new()
+            .filename(dir.join(".codegraph/codegraph.db"))
+            .create_if_missing(true)
+            .connect()
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS project_metadata (key TEXT PRIMARY KEY, value TEXT)",
+            "CREATE TABLE IF NOT EXISTS files (path TEXT)",
+            "DELETE FROM project_metadata",
+            "DELETE FROM files",
+        ] {
+            sqlx::query(sql).execute(&mut db).await.unwrap();
+        }
+        if let Some(state) = state {
+            sqlx::query("INSERT INTO project_metadata VALUES ('index_state', ?1)")
+                .bind(state)
+                .execute(&mut db)
+                .await
+                .unwrap();
+        }
+        for _ in 0..files {
+            sqlx::query("INSERT INTO files VALUES ('a')")
+                .execute(&mut db)
+                .await
+                .unwrap();
+        }
+        db.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_index_is_usable_only_once_a_build_of_it_finished() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert_eq!(index_state(dir).await, IndexState::Missing);
+        // A first build that was cut off right away.
+        std::fs::create_dir_all(dir.join(".codegraph")).unwrap();
+        std::fs::write(dir.join(".codegraph/codegraph.db"), "").unwrap();
+        assert_eq!(index_state(dir).await, IndexState::Missing);
+        assert!(!is_usable(dir).await);
+        let seen = status(Some(dir)).await;
+        assert!(seen.has_workspace && !seen.indexed && seen.updated_at.is_none());
+
+        for (state, files, expected) in [
+            (Some("indexing"), 1, IndexState::Unfinished),
+            (Some("failed"), 1, IndexState::Unfinished),
+            (Some("complete"), 1, IndexState::Usable),
+            (Some("partial"), 1, IndexState::Usable),
+            (None, 0, IndexState::Unfinished),
+            (None, 1, IndexState::Usable),
+        ] {
+            write_index(dir, state, files).await;
+            assert_eq!(index_state(dir).await, expected, "{state:?} {files}");
+        }
+        assert_eq!(index_args(IndexState::Missing)[0], "init");
+        assert_eq!(index_args(IndexState::Unfinished), ["index"]);
+        assert_eq!(index_args(IndexState::Usable), ["sync"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn projects_that_share_an_index_share_its_one_job() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let (front, back) = (repo.join("frontend"), repo.join("crates"));
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::create_dir_all(&back).unwrap();
+        write_index(&repo, Some("complete"), 1).await;
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&back, &link).unwrap();
+
+        claim(&index_dir(&front)).unwrap();
+        for other in [&repo, &back, &link] {
+            assert_eq!(
+                claim(&index_dir(other)),
+                Err(CodeIndexError::AlreadyRunning)
+            );
+            // An update leaves the index usable.
+            let seen = status(Some(other)).await;
+            assert!(seen.running && seen.indexed, "{}", other.display());
+        }
+        // A failed update is shown everywhere, and may be tried again.
+        JOBS.insert(index_dir(&front), Some("broken".to_string()));
+        let seen = status(Some(&link)).await;
+        assert_eq!(seen.error.as_deref(), Some("broken"));
+        assert!(seen.indexed && !seen.running);
+        claim(&index_dir(&link)).unwrap();
+        JOBS.remove(&index_dir(&link));
     }
 
     #[tokio::test]

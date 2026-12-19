@@ -51,7 +51,9 @@ function CodeIndexPanel({ projectId }: { projectId: string }) {
   const running = status?.running ?? false;
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => void askLatest.current(projectApi.getCodeIndex), POLL_MS);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void askLatest.current(projectApi.getCodeIndex);
+    }, POLL_MS);
     return () => window.clearInterval(timer);
   }, [running]);
 
@@ -62,7 +64,9 @@ function CodeIndexPanel({ projectId }: { projectId: string }) {
   };
 
   const summary = !status
-    ? t('teamPage.codeIndex.loading')
+    ? error
+      ? null
+      : t('teamPage.codeIndex.loading')
     : !status.has_workspace
       ? t('teamPage.codeIndex.noWorkspace')
       : !status.installed

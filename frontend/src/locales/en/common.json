@@ -599,6 +599,7 @@
   "review.panel.notReady": "Available once every commit has passed.",
   "review.panel.pushed": "Pushed to {target}",
   "review.panel.pushedAndPackaging": "Pushed to {target}; packaging started",
+  "review.panel.pushedNotPackaged": "Pushed to {target}, but packaging did not start: {error}",
   "review.panel.markPassed": "Mark as passed",
   "review.panel.markProblem": "Mark as having problems",
   "review.panel.you": "You",

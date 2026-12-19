@@ -4,7 +4,7 @@
 //! JSONC (JSON with Comments) is supported with comment preservation using jsonc-parser's CST.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -78,8 +78,8 @@ pub const CODEGRAPH_TOOLS: &str = "explore,search,callers,callees,impact,node,co
 /// What the catalog used to put where a key belongs.
 const PLACEHOLDER_KEY: &str = "YOUR_API_KEY";
 
-/// The nearest folder, from `workspace` up, that holds a CodeGraph index.
-/// The database decides: CodeGraph also keeps its own settings in
+/// The nearest folder, from `workspace` up, that holds a CodeGraph database,
+/// finished or not. The database decides: CodeGraph also keeps its own settings in
 /// `~/.codegraph/`, which indexes nothing.
 pub fn codegraph_index_root(workspace: &Path) -> Option<PathBuf> {
     workspace
@@ -121,13 +121,11 @@ pub fn onebrain_recall_tools_trusted(
 }
 
 impl MemberMcpConfig {
-    /// This config without a `codegraph` server when `workspace` and its
-    /// parents have no `.codegraph/` index: there it has nothing to answer,
-    /// and would only add a process and its tool definitions to every run.
-    pub fn for_workspace(mut self, workspace: &Path) -> Self {
-        if codegraph_index_root(workspace).is_none() {
-            self.mcp_servers.remove(CODEGRAPH_SERVER_KEY);
-        }
+    /// This config without its `codegraph` server, for a workspace that has no
+    /// usable index: there it has nothing to answer, and would only add a
+    /// process and its tool definitions to every run.
+    pub fn without_codegraph(mut self) -> Self {
+        self.mcp_servers.remove(CODEGRAPH_SERVER_KEY);
         self
     }
 
@@ -150,8 +148,9 @@ impl MemberMcpConfig {
         self
     }
 
-    /// Programs the enabled servers start by bare name, such as `npx`.
-    pub fn bare_commands(&self) -> Vec<&str> {
+    /// Programs the enabled servers start by bare name, such as `npx`, once
+    /// each.
+    pub fn bare_commands(&self) -> BTreeSet<&str> {
         self.mcp_servers
             .values()
             .filter(|server| server_enabled(server))
@@ -797,36 +796,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codegraph_runs_only_in_an_indexed_workspace() {
-        let config = MemberMcpConfig {
-            mcp_servers: BTreeMap::from([
-                (
-                    CODEGRAPH_SERVER_KEY.to_string(),
-                    serde_json::json!({"command": "codegraph"}),
-                ),
-                ("other".to_string(), serde_json::json!({"command": "x"})),
-            ]),
-        };
+    fn the_index_root_is_the_nearest_folder_with_a_database() {
         let plain = tempfile::tempdir().unwrap();
         // CodeGraph's own settings folder, as in the home directory.
         std::fs::create_dir(plain.path().join(".codegraph")).unwrap();
-        let kept = config.clone().for_workspace(plain.path());
-        assert!(!kept.mcp_servers.contains_key(CODEGRAPH_SERVER_KEY));
-        assert!(kept.mcp_servers.contains_key("other"));
+        assert_eq!(codegraph_index_root(plain.path()), None);
 
-        let indexed = tempfile::tempdir().unwrap();
-        std::fs::create_dir(indexed.path().join(".codegraph")).unwrap();
-        std::fs::write(indexed.path().join(".codegraph/codegraph.db"), "").unwrap();
-        let nested = indexed.path().join("src/app");
+        std::fs::write(plain.path().join(".codegraph/codegraph.db"), "").unwrap();
+        let nested = plain.path().join("src/app");
         std::fs::create_dir_all(&nested).unwrap();
-        for dir in [indexed.path(), nested.as_path()] {
-            assert!(
-                config
-                    .clone()
-                    .for_workspace(dir)
-                    .mcp_servers
-                    .contains_key(CODEGRAPH_SERVER_KEY)
-            );
+        for dir in [plain.path(), nested.as_path()] {
+            assert_eq!(codegraph_index_root(dir).as_deref(), Some(plain.path()));
         }
     }
 
@@ -866,13 +846,14 @@ mod tests {
         let config: MemberMcpConfig = serde_json::from_value(serde_json::json!({
             "mcpServers": {
                 "a": { "command": "npx" },
+                "a2": { "command": "npx", "args": ["other"] },
                 "b": { "command": "/usr/bin/node" },
                 "c": { "command": "uvx", "disabled": true },
                 "d": { "url": "https://example.test/mcp" }
             }
         }))
         .unwrap();
-        assert_eq!(config.bare_commands(), ["npx"]);
+        assert_eq!(config.bare_commands(), BTreeSet::from(["npx"]));
     }
 
     #[test]

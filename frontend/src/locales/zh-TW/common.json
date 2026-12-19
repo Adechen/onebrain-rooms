@@ -599,6 +599,7 @@
   "review.panel.notReady": "全部通過審查後才能推送。",
   "review.panel.pushed": "已推送到 {target}",
   "review.panel.pushedAndPackaging": "已推送到 {target}，開始打包",
+  "review.panel.pushedNotPackaged": "已推送到 {target}，但打包沒有啟動：{error}",
   "review.panel.markPassed": "標為通過",
   "review.panel.markProblem": "標為有問題",
   "review.panel.you": "你",

@@ -60,7 +60,7 @@
   "teamPage.mcp.desc": "Edit MCP JSON for this member's runtime.",
   "teamPage.mcp.builtinDesc": "Select a preset to insert it into this member's JSON.",
   "teamPage.mcp.builtinLoading": "Loading built-in MCP servers...",
-  "teamPage.codeIndex.title": "Code map",
+  "teamPage.codeIndex.title": "Code map (whole project)",
   "teamPage.codeIndex.desc": "An index of the project's functions, types and calls. Members with CodeGraph selected above look code up in it instead of reading whole files, which saves tokens. It stays on this Mac and out of Git.",
   "teamPage.codeIndex.loading": "Checking…",
   "teamPage.codeIndex.noWorkspace": "This project has no workspace folder.",

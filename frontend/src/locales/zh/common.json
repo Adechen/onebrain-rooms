@@ -599,6 +599,7 @@
   "review.panel.notReady": "全部通过审查后才能推送。",
   "review.panel.pushed": "已推送到 {target}",
   "review.panel.pushedAndPackaging": "已推送到 {target}，开始打包",
+  "review.panel.pushedNotPackaged": "已推送到 {target}，但打包没有启动：{error}",
   "review.panel.markPassed": "标为通过",
   "review.panel.markProblem": "标为有问题",
   "review.panel.you": "你",

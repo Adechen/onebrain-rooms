@@ -2766,7 +2766,7 @@ impl ChatRunner {
             .mcp
             .as_ref()
             .is_some_and(|mcp| mcp.codegraph_server().is_some())
-            && executors::mcp_config::codegraph_index_root(workspace_path).is_some();
+            && crate::services::code_index::is_usable(workspace_path).await;
         let mut prefix_hash = Self::prompt_prefix_hash(agent, team_protocol);
         if has_code_map {
             // Turned on later in a conversation, the prefix is sent again.

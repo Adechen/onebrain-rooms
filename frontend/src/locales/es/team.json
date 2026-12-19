@@ -60,7 +60,7 @@
   "teamPage.mcp.desc": "Edita el JSON MCP que usa el entorno de ejecución de este miembro",
   "teamPage.mcp.builtinDesc": "Selecciona un preajuste para insertarlo en el JSON de este miembro",
   "teamPage.mcp.builtinLoading": "Cargando servidores MCP integrados...",
-  "teamPage.codeIndex.title": "Mapa del código",
+  "teamPage.codeIndex.title": "Mapa del código (todo el proyecto)",
   "teamPage.codeIndex.desc": "Un índice de las funciones, tipos y llamadas del proyecto. Los miembros con CodeGraph seleccionado arriba buscan el código en él en lugar de leer archivos enteros, lo que ahorra tokens. Se queda en este Mac y fuera de Git.",
   "teamPage.codeIndex.loading": "Comprobando…",
   "teamPage.codeIndex.noWorkspace": "Este proyecto no tiene carpeta de trabajo.",

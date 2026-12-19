@@ -32,6 +32,8 @@ export function CommitReviewSheet({
   const [busy, setBusy] = useState(false);
   // An answer counts only while nothing newer was asked and the panel is open.
   const askedRef = useRef(0);
+  // A refresh during a push or mark would discard that action's answer.
+  const busyRef = useRef(false);
 
   const fail = useCallback(
     (error: unknown) => showToast(error instanceof Error ? error.message : String(error), 'error'),
@@ -49,7 +51,7 @@ export function CommitReviewSheet({
     load().catch(fail);
     // A failed refresh keeps the last list; the next one tries again.
     const timer = window.setInterval(() => {
-      if (!document.hidden) load().catch(() => undefined);
+      if (!document.hidden && !busyRef.current) load().catch(() => undefined);
     }, POLL_MS);
     return () => {
       askedRef.current += 1;
@@ -71,7 +73,8 @@ export function CommitReviewSheet({
   }, [onMac, selectedProjectId]);
 
   const run = async (action: () => Promise<void>) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await action();
@@ -79,6 +82,7 @@ export function CommitReviewSheet({
       fail(error);
       ask(() => commitReviewApi.get(sessionId)).catch(() => undefined);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -95,11 +99,18 @@ export function CommitReviewSheet({
         expected_destination: overview.destination,
       };
       await ask(() => commitReviewApi.push(sessionId, request));
-      if (andPackage && selectedProjectId) {
+      const target = request.expected_upstream;
+      if (!andPackage || !selectedProjectId) {
+        showToast(t('review.panel.pushed', { target }), 'success');
+        return;
+      }
+      try {
         await projectApi.startBuild(selectedProjectId, sessionId);
-        showToast(t('review.panel.pushedAndPackaging', { target: request.expected_upstream }), 'success');
-      } else {
-        showToast(t('review.panel.pushed', { target: request.expected_upstream }), 'success');
+        showToast(t('review.panel.pushedAndPackaging', { target }), 'success');
+      } catch (error) {
+        // The push is done all the same.
+        const reason = error instanceof Error ? error.message : String(error);
+        showToast(t('review.panel.pushedNotPackaged', { target, error: reason }), 'error');
       }
     });
 

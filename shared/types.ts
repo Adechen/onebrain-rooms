@@ -1494,7 +1494,11 @@ export type CodeIndexStatus = { has_workspace: boolean,
 /**
  * CodeGraph was found on this machine.
  */
-installed: boolean, indexed: boolean, running: boolean,
+installed: boolean,
+/**
+ * There is an index that members can use.
+ */
+indexed: boolean, running: boolean,
 /**
  * When the index last changed (RFC 3339).
  */

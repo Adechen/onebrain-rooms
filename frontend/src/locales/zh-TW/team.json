@@ -60,7 +60,7 @@
   "teamPage.mcp.desc": "編輯該成員執行時使用的 MCP 服務設定",
   "teamPage.mcp.builtinDesc": "選擇預設後會插入到該成員的 JSON 中",
   "teamPage.mcp.builtinLoading": "正在載入內建 MCP 服務…",
-  "teamPage.codeIndex.title": "程式碼地圖",
+  "teamPage.codeIndex.title": "程式碼地圖（整個專案共用）",
   "teamPage.codeIndex.desc": "為專案的函式、型別和呼叫關係建立索引。上方有勾選 CodeGraph 的成員會先查索引，不必讀完整個檔案，可以節省 token。索引只存在這台 Mac，不會進入 Git。",
   "teamPage.codeIndex.loading": "檢查中…",
   "teamPage.codeIndex.noWorkspace": "這個專案沒有設定工作目錄。",

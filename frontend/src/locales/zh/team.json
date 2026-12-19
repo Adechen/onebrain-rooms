@@ -60,7 +60,7 @@
   "teamPage.mcp.desc": "编辑该成员运行时使用的 MCP 服务配置",
   "teamPage.mcp.builtinDesc": "选择预设后会插入到该成员的 JSON 中",
   "teamPage.mcp.builtinLoading": "正在加载内置 MCP 服务…",
-  "teamPage.codeIndex.title": "代码地图",
+  "teamPage.codeIndex.title": "代码地图（整个项目共用）",
   "teamPage.codeIndex.desc": "为项目的函数、类型和调用关系建立索引。上方勾选了 CodeGraph 的成员会先查索引，不必读完整个文件，可以节省 token。索引只存在这台 Mac，不会进入 Git。",
   "teamPage.codeIndex.loading": "检查中…",
   "teamPage.codeIndex.noWorkspace": "这个项目没有设置工作目录。",

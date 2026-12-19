@@ -599,6 +599,7 @@
   "review.panel.notReady": "Disponible cuando todos los commits estén aprobados.",
   "review.panel.pushed": "Enviado a {target}",
   "review.panel.pushedAndPackaging": "Enviado a {target}; empaquetado iniciado",
+  "review.panel.pushedNotPackaged": "Enviado a {target}, pero el empaquetado no se inició: {error}",
   "review.panel.markPassed": "Marcar como aprobado",
   "review.panel.markProblem": "Marcar con problemas",
   "review.panel.you": "Tú",

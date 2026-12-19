@@ -200,10 +200,12 @@ pub async fn build_effective_member_executor_for_run(
     env: &mut ExecutionEnv,
 ) -> Result<(EffectiveMemberExecutionConfig, CodingAgent, PreparedMcpRun)> {
     let (resolved, mut executor) = build_effective_member_executor(agent, session_agent, env)?;
+    let mut member_mcp = freeze_member_mcp_snapshot(session_agent)?.without_placeholder_headers();
+    if member_mcp.codegraph_server().is_none() || !super::code_index::is_usable(current_dir).await {
+        member_mcp = member_mcp.without_codegraph();
+    }
     let (canonical, recall_injected) = with_brain_recall(
-        freeze_member_mcp_snapshot(session_agent)?
-            .for_workspace(current_dir)
-            .without_placeholder_headers(),
+        member_mcp,
         executor.supports_mcp(),
         super::brain_recall_mcp::member_server_definition(),
     );

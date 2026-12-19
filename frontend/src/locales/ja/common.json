@@ -599,6 +599,7 @@
   "review.panel.notReady": "すべてのコミットがレビューを通過するとプッシュできます。",
   "review.panel.pushed": "{target} にプッシュしました",
   "review.panel.pushedAndPackaging": "{target} にプッシュし、パッケージを開始しました",
+  "review.panel.pushedNotPackaged": "{target} にプッシュしましたが、パッケージを開始できませんでした：{error}",
   "review.panel.markPassed": "通過にする",
   "review.panel.markProblem": "問題ありにする",
   "review.panel.you": "あなた",

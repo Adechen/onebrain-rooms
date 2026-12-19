@@ -599,6 +599,7 @@
   "review.panel.notReady": "모든 커밋이 리뷰를 통과해야 푸시할 수 있습니다.",
   "review.panel.pushed": "{target}에 푸시했습니다",
   "review.panel.pushedAndPackaging": "{target}에 푸시하고 패키지를 시작했습니다",
+  "review.panel.pushedNotPackaged": "{target}에 푸시했지만 패키지를 시작하지 못했습니다: {error}",
   "review.panel.markPassed": "통과로 표시",
   "review.panel.markProblem": "문제 있음으로 표시",
   "review.panel.you": "나",
