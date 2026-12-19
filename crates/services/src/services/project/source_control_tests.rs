@@ -982,6 +982,68 @@ async fn externally_committed_current_session_path_is_pruned_when_path_changes_a
 }
 
 #[tokio::test]
+async fn uncommitted_change_stays_listed_after_a_merge_that_dropped_a_newer_commit() {
+    let pool = setup_pool().await;
+    let (_tempdir, repo_path) = setup_git_workspace();
+    let project = seed_project(&pool, &repo_path).await;
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session =
+            seed_session_with_paths(&pool, project.id, &repo_path, &["tracked.txt"]).await;
+        for table in [
+            "UPDATE chat_runs SET created_at = datetime('now', '-10 seconds') WHERE session_id = ?",
+            "UPDATE chat_session_path_index SET last_observed_at = datetime('now', '-10 seconds') \
+             WHERE session_id = ?",
+        ] {
+            sqlx::query(table)
+                .bind(session)
+                .execute(&pool)
+                .await
+                .expect("backdate observation");
+        }
+        sessions.push(session);
+    }
+    // The workspace's own first commit is older than what the chats did.
+    let git = |args: &[&str], date: Option<&str>| {
+        let mut command = std::process::Command::new("git");
+        command
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo_path);
+        if let Some(date) = date {
+            command
+                .env("GIT_COMMITTER_DATE", date)
+                .env("GIT_AUTHOR_DATE", date);
+        }
+        let output = command.output().expect("run git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let amend = ["commit", "-q", "--amend", "--no-edit"];
+    git(&amend, Some("2026-01-01T00:00:00Z"));
+    git(&["checkout", "-q", "-b", "side"], None);
+    fs::write(repo_path.join("tracked.txt"), "side\n").expect("write side");
+    git(&["commit", "-q", "-am", "side"], None);
+    git(&["checkout", "-q", "-"], None);
+    let merge = ["merge", "-q", "--no-ff", "-s", "ours", "-m", "m", "side"];
+    git(&merge, None);
+    fs::write(repo_path.join("tracked.txt"), "not committed\n").expect("modify tracked");
+    SourceControlService::invalidate_session_caches(sessions[0]);
+
+    let status = SourceControlService::new()
+        .session_status(&pool, project.id, sessions[0], None)
+        .await
+        .expect("status");
+
+    let SessionSourceControlStatus::Git { changes, .. } = status else {
+        panic!("expected git status");
+    };
+    assert_eq!(changes.len(), 1, "the change is still there to commit");
+    assert_eq!(changes[0].path, "tracked.txt");
+    assert!(changes[0].shared, "and the other chat still has it too");
+}
+
+#[tokio::test]
 async fn other_session_path_observed_after_commit_is_shared_again() {
     let pool = setup_pool().await;
     let (_tempdir, repo_path) = setup_git_workspace();

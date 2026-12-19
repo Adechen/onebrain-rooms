@@ -124,8 +124,14 @@ fn index_dir(workspace: &Path) -> PathBuf {
 /// says nothing: it is there from the first second of a build.
 async fn index_state(dir: &Path) -> IndexState {
     let db = dir.join(".codegraph").join("codegraph.db");
-    if !db.is_file() {
-        return IndexState::Missing;
+    // "Not there" and "may not look" are different answers.
+    match std::fs::metadata(&db) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return IndexState::Missing,
+        Err(err) => {
+            tracing::warn!(dir = %dir.display(), error = %err, "code index could not be read");
+            return IndexState::Unreadable;
+        }
     }
     // Not read-only: SQLite cannot open a database in WAL mode that way when
     // nobody else has it open.
@@ -362,6 +368,33 @@ mod tests {
         assert_eq!(index_state(dir).await, IndexState::Unreadable);
         assert!(!is_usable(dir).await);
         assert_eq!(index_args(IndexState::Unreadable), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_index_folder_that_may_not_be_entered_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        write_index(root.path(), Some("complete"), 1).await;
+        let folder = root.path().join(".codegraph");
+        let allow = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        allow(0o000);
+        // Root may enter it all the same.
+        let barred = std::fs::metadata(folder.join("codegraph.db")).is_err();
+        let state = index_state(root.path()).await;
+        let nested = root.path().join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let dir = index_dir(&nested);
+        allow(0o755);
+        if barred {
+            assert_eq!(state, IndexState::Unreadable);
+            // Nor is another index made for a folder below it.
+            assert_eq!(dir, root.path().canonicalize().unwrap());
+        }
+        assert_eq!(index_state(root.path()).await, IndexState::Usable);
     }
 
     #[cfg(unix)]

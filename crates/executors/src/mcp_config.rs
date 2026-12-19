@@ -80,11 +80,19 @@ const PLACEHOLDER_KEY: &str = "YOUR_API_KEY";
 
 /// The nearest folder, from `workspace` up, that holds a CodeGraph database,
 /// finished or not. The database decides: CodeGraph also keeps its own settings in
-/// `~/.codegraph/`, which indexes nothing.
+/// `~/.codegraph/`, which indexes nothing. A folder that may not be looked
+/// into counts as holding one, so that no second index is made below it.
 pub fn codegraph_index_root(workspace: &Path) -> Option<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+
     workspace
         .ancestors()
-        .find(|dir| dir.join(".codegraph").join("codegraph.db").is_file())
+        .find(
+            |dir| match std::fs::metadata(dir.join(".codegraph").join("codegraph.db")) {
+                Ok(meta) => meta.is_file(),
+                Err(err) => !matches!(err.kind(), NotFound | NotADirectory),
+            },
+        )
         .map(Path::to_path_buf)
 }
 
