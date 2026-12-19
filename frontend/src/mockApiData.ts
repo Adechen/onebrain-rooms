@@ -549,30 +549,8 @@ export const mockShellOptions: ShellOptionsMock = {
       },
     ],
   },
-  projectManagementItems: [
-    {
-      id: 'project-issue',
-      label: 'Issues',
-      icon: 'circle-dot',
-      helper: 'View project issues.',
-      targetPage: 'issue',
-    },
-    {
-      id: 'member-configuration',
-      label: 'Members',
-      icon: 'users',
-      helper: 'Configure project collaborators and agent roles.',
-      targetPage: 'team',
-    },
-  ],
+  projectManagementItems: [],
   systemItems: [
-    {
-      id: 'team-templates',
-      label: 'Team templates',
-      icon: 'users',
-      helper: 'Review reusable team templates.',
-      targetPage: 'team-templates',
-    },
     {
       id: 'agent-runtime',
       label: 'Agent runtime',

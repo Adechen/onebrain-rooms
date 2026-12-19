@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
-import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, projectApi, sessionAgentsApi } from '@/lib/api';
-import type { AgentRuntimeStatus, BackendChatAgent, BackendChatSessionAgent } from '@/types';
+import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, memberMcpCatalogApi, projectApi, sessionAgentsApi } from '@/lib/api';
+import { memberMcpServersJson, parseMemberMcpServers, presentMemberMcpError } from '@/pages/team/memberMcpConfig';
+import type { AgentRuntimeStatus, BackendChatAgent, BackendChatSessionAgent, McpConfig } from '@/types';
+import { MemberMcpServers } from './MemberMcpServers';
+import { ProjectCodeIndexSettings } from './ProjectCodeIndexSettings';
 import type {
   BaseCodingAgent,
   FailoverMode,
@@ -46,7 +49,7 @@ function normalizeFailoverConfig(
 }
 
 export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onClose: () => void }) {
-  const { activeSessionId, locale, refreshMembers } = useWorkspace();
+  const { activeSessionId, locale, refreshMembers, t } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const [profile, setProfile] = useState<Profile>();
   const [primaryRunner, setPrimaryRunner] = useState<string>('');
@@ -59,6 +62,9 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
   const [preemptThreshold, setPreemptThreshold] = useState<number>(90);
   const [failoverChain, setFailoverChain] = useState<FailoverTarget[]>([]);
   const [hadInitialFailover, setHadInitialFailover] = useState(false);
+  const [mcpCatalog, setMcpCatalog] = useState<McpConfig | null>(null);
+  const [mcpCatalogError, setMcpCatalogError] = useState<string | null>(null);
+  const [mcpJson, setMcpJson] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -94,6 +100,7 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
         setProfile({ agent, member, projectMember });
         if (runtimeList) setRuntimes(runtimeList.runners);
         setRole(agent.system_prompt);
+        if (projectMember) setMcpJson(memberMcpServersJson(projectMember));
         const config = projectMember?.execution_config ?? member.execution_config;
         setModel(config?.model_name ?? (projectMember ? '' : agent.model_name ?? ''));
         setEffort(config?.thinking_effort ?? '');
@@ -115,6 +122,23 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
     })();
     return () => { active = false; };
   }, [activeSessionId, loadCatalogForRunner, memberId, zh]);
+
+  useEffect(() => {
+    let active = true;
+    memberMcpCatalogApi.load()
+      .then(result => { if (active) setMcpCatalog(result); })
+      .catch(err => { if (active) setMcpCatalogError(err instanceof Error ? err.message : String(err)); });
+    return () => { active = false; };
+  }, []);
+
+  const mcpError = useMemo(() => {
+    try {
+      parseMemberMcpServers(mcpJson);
+      return null;
+    } catch (err) {
+      return presentMemberMcpError(err, t('teamPage.error.invalidJson'), t('teamPage.error.invalidMcpConfig'));
+    }
+  }, [mcpJson, t]);
 
   const catalog = catalogsByRunner[primaryRunner] ?? null;
   const models = catalog?.models ?? [];
@@ -195,7 +219,7 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
   };
 
   const save = async () => {
-    if (!profile || saving) return;
+    if (!profile || saving || mcpError) return;
     const { agent, member, projectMember } = profile;
     setError('');
     setSaving(true);
@@ -221,10 +245,12 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
         const current = projectMember.execution_config;
         const currentFailover = normalizeFailoverConfig(current.failover);
         const failoverChanged = JSON.stringify(nextFailover) !== JSON.stringify(currentFailover);
+        const mcpChanged = mcpJson !== memberMcpServersJson(projectMember);
         if (
           chosenModel !== (current.model_name ?? '')
           || chosenEffort !== (current.thinking_effort ?? '')
           || failoverChanged
+          || mcpChanged
         ) {
           await projectApi.updateMember(projectMember.project_id, projectMember.id, {
             role: null,
@@ -237,6 +263,7 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
               model_name: chosenModel || null,
               thinking_effort: chosenEffort || null,
               failover: nextFailover,
+              ...(mcpChanged ? { mcp: { mcpServers: parseMemberMcpServers(mcpJson) } } : {}),
             },
           });
         }
@@ -414,6 +441,11 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
               <Plus size={13} /> {zh ? (locale === 'zh-TW' ? '新增接力檔位' : '添加接力档位') : 'Add fallback'}
             </button>
           </section>
+          {profile.projectMember ? <>
+            <MemberMcpServers catalog={mcpCatalog} catalogError={mcpCatalogError} json={mcpJson}
+              error={mcpError} disabled={saving} onChange={setMcpJson} t={t} />
+            <div className="ui-mcp-index"><ProjectCodeIndexSettings projectId={profile.projectMember.project_id} /></div>
+          </> : <p className="ui-sheet-hint">{t('teamPage.mcp.needsProject')}</p>}
           <label>{zh ? (locale === 'zh-TW' ? '角色說明' : '角色说明') : 'Role instructions'}
             <textarea value={role} disabled={saving} onChange={event => setRole(event.target.value)} rows={4} />
           </label>
@@ -430,7 +462,7 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
             : `Model, thinking effort, and failover apply to this member in ${profile.projectMember ? 'this project' : 'this group'}, from its next run. Role instructions apply to this agent across chats.`}
             {catalog && <>{' '}{zh ? (locale === 'zh-TW' ? `模型清單來自：${catalog.source}。` : `模型列表来自：${catalog.source}。`) : `Models from: ${catalog.source}.`}</>}
           </p>
-          <button className="ui-sheet-primary" type="submit" disabled={saving}>{zh ? (locale === 'zh-TW' ? '儲存' : '保存') : 'Save'}</button>
+          <button className="ui-sheet-primary" type="submit" disabled={saving || !!mcpError}>{zh ? (locale === 'zh-TW' ? '儲存' : '保存') : 'Save'}</button>
         </>}
         {error && <p role="alert">{error}</p>}
         {!profile && !error && <p role="status">{zh ? (locale === 'zh-TW' ? '載入中…' : '加载中…') : 'Loading…'}</p>}

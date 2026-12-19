@@ -489,7 +489,6 @@ check(
   "renders translated sidebar labels when translator is provided",
   translatedHtml.includes("SESSIONS_TRANSLATED") &&
     translatedHtml.includes("MORE_TRANSLATED") &&
-    translatedHtml.includes("PROJECT_TRANSLATED") &&
     translatedHtml.includes("SEARCH_TRANSLATED") &&
     translatedHtml.includes("DEFAULT_SESSION_TRANSLATED") &&
     translatedHtml.includes(
@@ -1007,9 +1006,8 @@ check(
   componentSource,
 );
 check(
-  "renders project section",
-  html.includes('data-section="Project"') &&
-    !html.includes("Project management"),
+  "hides the project section while it has no entries",
+  !html.includes('data-section="Project"'),
   html,
 );
 check("renders system section", html.includes("System"), html);

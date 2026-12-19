@@ -3011,10 +3011,11 @@ export function ProjectSidebar({
           )}
         </SidebarSection>
 
+        {!!shellOptions?.projectManagementItems.length && (
         <SidebarSection
           title={translate("sidebar.projectManagement", "Project")}
         >
-          {(shellOptions?.projectManagementItems ?? []).map((item) => {
+          {shellOptions.projectManagementItems.map((item) => {
             const label = translate(`sidebar.nav.${item.id}`, item.label);
             const title = translate(
               `sidebar.nav.${item.id}.helper`,
@@ -3042,6 +3043,7 @@ export function ProjectSidebar({
             );
           })}
         </SidebarSection>
+        )}
 
         <SidebarSection title={translate("sidebar.system", "System")}>
           {(shellOptions?.systemItems ?? []).map((item) => {

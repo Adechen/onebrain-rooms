@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { mockShellOptions } from '@/mockApiData';
+import type { McpConfig } from '@/types';
+import { MemberMcpServers } from './MemberMcpServers';
+
+const catalog: McpConfig = {
+  servers: {},
+  servers_path: ['mcpServers'],
+  template: { mcpServers: {} },
+  preconfigured: {
+    playwright: { command: 'npx' },
+    exa: { command: 'npx', env: { EXA_API_KEY: 'YOUR_API_KEY' } },
+    meta: { playwright: { name: 'Playwright', description: 'Browser automation' } },
+  },
+  is_toml_config: false,
+};
+const render = (props: Partial<Parameters<typeof MemberMcpServers>[0]>) =>
+  renderToStaticMarkup(
+    <MemberMcpServers catalog={catalog} catalogError={null} json='{"mcpServers":{}}' error={null}
+      disabled={false} onChange={() => {}} t={key => key} {...props} />,
+  );
+const switches = (markup: string) => markup.match(/<input[^>]*role="switch"[^>]*>/g) ?? [];
+
+// One switch per server; the metadata entry is not a server.
+const off = render({});
+assert.equal(switches(off).length, 2);
+assert.ok(switches(off).every(input => !input.includes('checked')));
+assert.match(off, /Playwright<small>Browser automation/);
+assert.doesNotMatch(off, /needsKey/);
+
+const on = render({ json: '{"mcpServers":{"playwright":{"command":"npx"}}}' });
+assert.deepEqual(switches(on).map(input => input.includes('checked')), [true, false]);
+
+// A server that still has the sample key says so.
+assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }), /needsKey/);
+
+// Broken JSON locks the switches, so a click cannot replace what was typed.
+const broken = render({ json: '{', error: 'invalid' });
+assert.ok(switches(broken).every(input => input.includes('disabled')));
+assert.match(broken, /role="alert"/);
+
+assert.match(render({ catalog: null, catalogError: 'offline' }), /mcpCatalogUnavailable/);
+
+// The switches once sat only on a page that had been removed. Keep them on the
+// member settings sheet, and keep the sidebar from offering pages App cannot show.
+const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+assert.match(source('./AgentProfileSheet.tsx'), /<MemberMcpServers /);
+const app = source('../App.tsx');
+for (const item of [...mockShellOptions.projectManagementItems, ...mockShellOptions.systemItems]) {
+  if (item.targetPage) assert.ok(app.includes(`case "${item.targetPage}":`), `no page for ${item.id}`);
+}
+
+console.log('MemberMcpServers tests passed.');

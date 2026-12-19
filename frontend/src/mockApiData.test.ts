@@ -45,21 +45,11 @@ const projectManagementIds = new Set(
   mockShellOptions.projectManagementItems.map((item) => item.id),
 );
 check('project management omits GitHub repository tab', !projectManagementIds.has('github-repository'));
-check('project management includes issues', projectManagementIds.has('project-issue'));
-check('project management includes members', projectManagementIds.has('member-configuration'));
-eq(
-  'project issues opens its own page',
-  mockShellOptions.projectManagementItems.find((item) => item.id === 'project-issue')?.targetPage,
-  'issue',
-);
+check('project management omits the removed issues page', !projectManagementIds.has('project-issue'));
+check('project management omits the removed members page', !projectManagementIds.has('member-configuration'));
 
 const systemIds = new Set(mockShellOptions.systemItems.map((item) => item.id));
-check('system includes team templates', systemIds.has('team-templates'));
-eq(
-  'team templates opens its own page',
-  mockShellOptions.systemItems.find((item) => item.id === 'team-templates')?.targetPage,
-  'team-templates',
-);
+check('system omits the removed team templates page', !systemIds.has('team-templates'));
 check('system omits skill library', !systemIds.has('skills-library'));
 eq(
   'agent runtime label is explicit',
