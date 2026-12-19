@@ -1705,7 +1705,11 @@ async fn filter_committed_session_paths(
     let committed_paths = collect_committed_path_times(pool, context, session_id).await?;
     let workspace_is_git_repo = is_git_repo(&context.workspace_path);
     let head_commit_times_by_path = if workspace_is_git_repo {
-        last_head_commit_times_for_paths(&context.workspace_path, &path_list)
+        let oldest_observation = paths
+            .values()
+            .filter_map(|state| state.last_observed_at)
+            .min();
+        last_head_commit_times_for_paths(&context.workspace_path, &path_list, oldest_observation)
     } else {
         HashMap::new()
     };
@@ -1900,8 +1904,14 @@ async fn collect_shared_paths(
         .collect::<BTreeSet<_>>();
     let committed_paths_by_session =
         collect_committed_path_times_by_session(pool, context, &shared_session_ids).await?;
-    let head_commit_times_by_path =
-        last_head_commit_times_for_paths(&context.workspace_path, &target_paths);
+    let head_commit_times_by_path = last_head_commit_times_for_paths(
+        &context.workspace_path,
+        &target_paths,
+        shared_candidates
+            .iter()
+            .map(|shared| shared.last_observed_at)
+            .min(),
+    );
     for shared in shared_candidates {
         let delivery_committed_after_observation = committed_paths_by_session
             .get(&shared.session_id)
@@ -2037,33 +2047,58 @@ fn elapsed_ms(duration: Duration) -> u64 {
     duration.as_millis().min(u128::from(u64::MAX)) as u64
 }
 
+/// When each path was last committed, read in one pass over the history: a
+/// `git log` per path took seconds in a long chat.
+///
+/// Callers only ask whether a path was committed after it was observed, so
+/// commits older than the oldest observation are left out, and their paths
+/// with them.
 fn last_head_commit_times_for_paths(
     workspace_path: &Path,
     paths: &[String],
+    oldest_observation: Option<DateTime<Utc>>,
 ) -> HashMap<String, DateTime<Utc>> {
-    let git = GitCli::new();
+    const COMMIT: char = '\u{1}';
+
+    let Some(oldest_observation) = oldest_observation.filter(|_| !paths.is_empty()) else {
+        return HashMap::new();
+    };
+    // A day of slack for commits whose clock was off.
+    let since = format!(
+        "--since={}",
+        (oldest_observation - chrono::Duration::days(1)).to_rfc3339()
+    );
+    let Ok(output) = GitCli::new().git(
+        workspace_path,
+        [
+            "--no-optional-locks",
+            "log",
+            &since,
+            "--format=%x01%cI",
+            "--name-only",
+            "--no-renames",
+            // Of a merge, only what differs from every parent.
+            "-c",
+            "-z",
+        ],
+    ) else {
+        return HashMap::new();
+    };
+    let wanted = paths.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut times = HashMap::new();
-    for path in paths {
-        let Ok(output) = git.git(
-            workspace_path,
-            [
-                "--no-optional-locks",
-                "log",
-                "-1",
-                "--format=%cI",
-                "--",
-                path,
-            ],
-        ) else {
-            continue;
-        };
-        let Some(line) = output.lines().find(|line| !line.trim().is_empty()) else {
-            continue;
-        };
-        let Ok(committed_at) = DateTime::parse_from_rfc3339(line.trim()) else {
-            continue;
-        };
-        times.insert(path.clone(), committed_at.with_timezone(&Utc));
+    let mut committed_at = None;
+    // Newest first, so the first commit that names a path counts.
+    for field in output.split('\0') {
+        let field = field.trim_start_matches('\n');
+        if let Some(time) = field.strip_prefix(COMMIT) {
+            committed_at = DateTime::parse_from_rfc3339(time.trim())
+                .ok()
+                .map(|time| time.with_timezone(&Utc));
+        } else if let Some(committed_at) = committed_at
+            && wanted.contains(field)
+        {
+            times.entry(field.to_string()).or_insert(committed_at);
+        }
     }
     times
 }
@@ -2080,6 +2115,72 @@ fn bump_source_control_cache_epoch() {
 #[allow(clippy::items_after_test_module)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn last_commit_times_match_a_log_of_each_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |date: &str, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_COMMITTER_DATE", date)
+                .env("GIT_AUTHOR_DATE", date)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let day = |day: u32| format!("2026-03-{day:02}T10:00:00+08:00");
+        let commit = |at: u32, files: &[(&str, &str)]| {
+            for (path, text) in files {
+                fs::write(repo.join(path), text).unwrap();
+            }
+            git(&day(at), &["add", "-A"]);
+            git(&day(at), &["commit", "-q", "-m", "c"]);
+        };
+        git(&day(1), &["init", "-q", "-b", "main"]);
+        commit(
+            1,
+            &[("old.md", "1"), ("文件 a.md", "1"), ("moved.md", "same")],
+        );
+        commit(10, &[("文件 a.md", "2"), ("b.md", "1")]);
+        git(&day(10), &["checkout", "-q", "-b", "side"]);
+        commit(11, &[("side.md", "1")]);
+        git(&day(11), &["checkout", "-q", "main"]);
+        fs::rename(repo.join("moved.md"), repo.join("new.md")).unwrap();
+        commit(12, &[("b.md", "2")]);
+        git(&day(13), &["merge", "-q", "--no-ff", "-m", "m", "side"]);
+        fs::write(repo.join("untracked.md"), "1").unwrap();
+
+        let paths = [
+            "old.md",
+            "文件 a.md",
+            "moved.md",
+            "new.md",
+            "b.md",
+            "side.md",
+        ]
+        .into_iter()
+        .chain(["untracked.md"])
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+        let since = DateTime::parse_from_rfc3339(&day(9)).unwrap().to_utc();
+        let times = last_head_commit_times_for_paths(repo, &paths, Some(since));
+        for path in &paths {
+            let alone = git(&day(13), &["log", "-1", "--format=%cI", "--", path]);
+            // What was last committed before `since` is as good as never.
+            let expected = DateTime::parse_from_rfc3339(&alone)
+                .ok()
+                .map(|time| time.to_utc())
+                .filter(|time| *time >= since);
+            assert_eq!(times.get(path).copied(), expected, "{path}");
+        }
+        assert_eq!(times.len(), 5);
+        assert!(last_head_commit_times_for_paths(repo, &paths, None).is_empty());
+    }
 
     #[test]
     fn cache_epoch_advances_on_workspace_invalidation() {
