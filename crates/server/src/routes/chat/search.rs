@@ -94,17 +94,6 @@ struct SessionSearchRow {
 }
 
 #[derive(Debug, FromRow)]
-struct IssueSearchRow {
-    id: Uuid,
-    project_id: Uuid,
-    title: String,
-    description: Option<String>,
-    status: ProjectWorkItemStatus,
-    priority: ProjectWorkItemPriority,
-    updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, FromRow)]
 struct MessageSearchRow {
     id: Uuid,
     session_id: Uuid,
@@ -134,6 +123,9 @@ pub async fn search_chat(
     Ok(ResponseJson(ApiResponse::success(response)))
 }
 
+/// Searches the project's chats and those in no project yet: a new group joins
+/// one only at the next start, and the chat list shows it meanwhile. Issues are
+/// left out, as the app has no page to open them on.
 async fn search_chat_records(
     pool: &SqlitePool,
     query: ChatSearchQuery,
@@ -164,13 +156,6 @@ async fn search_chat_records(
         });
     }
 
-    let issue_results = search_issues(pool, query.project_id, q).await?;
-    if !issue_results.is_empty() {
-        return Ok(ChatSearchResponse {
-            results: issue_results,
-        });
-    }
-
     Ok(ChatSearchResponse {
         results: search_messages(pool, query.project_id, q).await?,
     })
@@ -185,7 +170,7 @@ async fn recent_sessions(
         SELECT id, title, updated_at
         FROM chat_sessions
         WHERE status = 'active'
-          AND ((?1 IS NULL AND project_id IS NULL) OR project_id = ?1)
+          AND (project_id IS NULL OR project_id = ?1)
         ORDER BY updated_at DESC
         LIMIT ?2
         "#,
@@ -217,7 +202,7 @@ async fn search_session_titles(
         SELECT id, title, updated_at
         FROM chat_sessions
         WHERE status = 'active'
-          AND ((?1 IS NULL AND project_id IS NULL) OR project_id = ?1)
+          AND (project_id IS NULL OR project_id = ?1)
           AND LOWER(COALESCE(title, '')) LIKE LOWER(?2) ESCAPE '\'
         ORDER BY updated_at DESC
         LIMIT ?3
@@ -243,56 +228,6 @@ async fn search_session_titles(
         .collect())
 }
 
-async fn search_issues(
-    pool: &SqlitePool,
-    project_id: Option<Uuid>,
-    q: &str,
-) -> Result<Vec<ChatSearchResult>, sqlx::Error> {
-    let Some(project_id) = project_id else {
-        return Ok(Vec::new());
-    };
-    let pattern = like_pattern(q);
-    let rows = sqlx::query_as::<_, IssueSearchRow>(
-        r#"
-        SELECT id, project_id, title, description, status, priority, updated_at
-        FROM project_work_items
-        WHERE project_id = ?1
-          AND (
-            LOWER(title) LIKE LOWER(?2) ESCAPE '\'
-            OR LOWER(COALESCE(description, '')) LIKE LOWER(?2) ESCAPE '\'
-          )
-        ORDER BY updated_at DESC
-        LIMIT ?3
-        "#,
-    )
-    .bind(project_id)
-    .bind(pattern)
-    .bind(SEARCH_RESULT_LIMIT)
-    .fetch_all(pool)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let snippet_source = row
-                .description
-                .as_deref()
-                .filter(|description| contains_query(description, q))
-                .unwrap_or(row.title.as_str());
-            let snippet = Some(snippet_for(snippet_source, q));
-            ChatSearchResult::Issue {
-                issue_id: row.id,
-                project_id: row.project_id,
-                title: row.title,
-                snippet,
-                status: row.status,
-                priority: row.priority,
-                updated_at: row.updated_at,
-            }
-        })
-        .collect())
-}
-
 async fn search_messages(
     pool: &SqlitePool,
     project_id: Option<Uuid>,
@@ -311,7 +246,7 @@ async fn search_messages(
         FROM chat_messages m
         INNER JOIN chat_sessions s ON s.id = m.session_id
         WHERE s.status = 'active'
-          AND ((?1 IS NULL AND s.project_id IS NULL) OR s.project_id = ?1)
+          AND (s.project_id IS NULL OR s.project_id = ?1)
           AND LOWER(m.content) LIKE LOWER(?2) ESCAPE '\'
         ORDER BY m.created_at DESC
         LIMIT ?3
@@ -372,7 +307,7 @@ async fn search_worktree_messages(
             LIMIT 1
           )
         WHERE s.status = 'active'
-          AND ((?1 IS NULL AND s.project_id IS NULL) OR s.project_id = ?1)
+          AND (s.project_id IS NULL OR s.project_id = ?1)
           AND LOWER(m.content) LIKE LOWER(?2) ESCAPE '\'
         ORDER BY m.created_at DESC
         LIMIT ?3
@@ -432,7 +367,7 @@ async fn search_worktrees(
             LIMIT 1
           )
         WHERE s.status = 'active'
-          AND ((?1 IS NULL AND s.project_id IS NULL) OR s.project_id = ?1)
+          AND (s.project_id IS NULL OR s.project_id = ?1)
           AND (
             LOWER(COALESCE(s.title, '')) LIKE LOWER(?2) ESCAPE '\'
             OR LOWER(w.branch_name) LIKE LOWER(?2) ESCAPE '\'
@@ -472,10 +407,6 @@ fn like_pattern(raw: &str) -> String {
     }
     pattern.push('%');
     pattern
-}
-
-fn contains_query(value: &str, q: &str) -> bool {
-    value.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
 }
 
 fn snippet_for(content: &str, q: &str) -> String {
@@ -766,119 +697,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_returns_issue_matches_when_session_titles_do_not_match() {
+    async fn an_issue_match_does_not_hide_messages() {
         let pool = setup_pool().await;
         let project_id = Uuid::new_v4();
         let session_id = Uuid::new_v4();
-        let issue_id = Uuid::new_v4();
-        insert_session(
-            &pool,
-            session_id,
-            Some(project_id),
-            "General planning",
-            "2026-07-04T00:00:00Z",
-        )
-        .await;
-        insert_issue(
-            &pool,
-            issue_id,
-            project_id,
-            "Fix dashboard",
-            Some("Keyboard navigation is broken"),
-            "2026-07-04T00:01:00Z",
-        )
-        .await;
+        let message_id = Uuid::new_v4();
+        let at = "2026-07-04T00:00:00Z";
+        insert_session(&pool, session_id, Some(project_id), "General planning", at).await;
+        insert_issue(&pool, Uuid::new_v4(), project_id, "Keyboard bug", None, at).await;
         insert_message(
             &pool,
-            Uuid::new_v4(),
+            message_id,
             session_id,
             "user",
-            "Keyboard navigation appears in a message too",
-            "2026-07-04T00:02:00Z",
+            "Keyboard is broken",
+            at,
         )
         .await;
 
-        let response = search_chat_records(
-            &pool,
-            ChatSearchQuery {
-                project_id: Some(project_id),
-                q: Some("keyboard".to_string()),
-                mode: None,
-            },
-        )
-        .await
-        .expect("search");
+        let query = ChatSearchQuery {
+            project_id: Some(project_id),
+            q: Some("keyboard".to_string()),
+            mode: None,
+        };
+        let response = search_chat_records(&pool, query).await.expect("search");
 
-        assert_eq!(response.results.len(), 1);
         assert!(matches!(
-            &response.results[0],
-            ChatSearchResult::Issue { issue_id: id, .. } if *id == issue_id
+            response.results.as_slice(),
+            [ChatSearchResult::Message { message_id: id, .. }] if *id == message_id
         ));
     }
 
     #[tokio::test]
-    async fn search_returns_issue_title_and_description_matches_before_messages() {
+    async fn every_search_includes_chats_in_no_project_but_not_those_of_another() {
         let pool = setup_pool().await;
         let project_id = Uuid::new_v4();
-        let session_id = Uuid::new_v4();
-        let title_issue_id = Uuid::new_v4();
-        let description_issue_id = Uuid::new_v4();
-        insert_session(
-            &pool,
-            session_id,
-            Some(project_id),
-            "General planning",
-            "2026-07-04T00:00:00Z",
-        )
-        .await;
-        insert_issue(
-            &pool,
-            title_issue_id,
-            project_id,
-            "Delta title match",
-            None,
-            "2026-07-04T00:01:00Z",
-        )
-        .await;
-        insert_issue(
-            &pool,
-            description_issue_id,
-            project_id,
-            "Backlog item",
-            Some("Delta appears only in this description"),
-            "2026-07-04T00:03:00Z",
-        )
-        .await;
-        insert_message(
-            &pool,
-            Uuid::new_v4(),
-            session_id,
-            "user",
-            "Delta appears in a message but should not be returned.",
-            "2026-07-04T00:04:00Z",
-        )
-        .await;
+        let new_group = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let at = "2026-07-04T00:00:00Z";
+        for (id, project) in [(new_group, None), (other, Some(Uuid::new_v4()))] {
+            insert_session(&pool, id, project, "Fresh group", at).await;
+            insert_message(&pool, Uuid::new_v4(), id, "user", "Compare qmd", at).await;
+            insert_worktree(&pool, Uuid::new_v4(), id, "active", "b", "/tmp/w", at).await;
+        }
 
-        let response = search_chat_records(
-            &pool,
-            ChatSearchQuery {
-                project_id: Some(project_id),
-                q: Some("delta".to_string()),
-                mode: None,
-            },
-        )
-        .await
-        .expect("search");
-
-        let issue_ids = response
-            .results
-            .iter()
-            .map(|result| match result {
-                ChatSearchResult::Issue { issue_id, .. } => *issue_id,
-                other => panic!("expected issue result, got {other:?}"),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(issue_ids, vec![description_issue_id, title_issue_id]);
+        for project_id in [Some(project_id), None] {
+            for (q, mode) in [
+                (None, None),
+                (Some("fresh"), None),
+                (Some("qmd"), None),
+                (None, Some(ChatSearchMode::Worktree)),
+                (Some("qmd"), Some(ChatSearchMode::Worktree)),
+            ] {
+                let query = ChatSearchQuery {
+                    project_id,
+                    q: q.map(str::to_string),
+                    mode,
+                };
+                let response = search_chat_records(&pool, query).await.expect("search");
+                let found: Vec<Uuid> = response
+                    .results
+                    .iter()
+                    .map(|result| match result {
+                        ChatSearchResult::Session { session_id, .. }
+                        | ChatSearchResult::Message { session_id, .. }
+                        | ChatSearchResult::Worktree { session_id, .. } => *session_id,
+                        ChatSearchResult::Issue { .. } => panic!("unexpected issue"),
+                    })
+                    .collect();
+                assert_eq!(
+                    found,
+                    [new_group],
+                    "project {project_id:?}, q {q:?}, mode {mode:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -1009,8 +902,6 @@ mod tests {
         let other_project_id = Uuid::new_v4();
         let scoped_session_id = Uuid::new_v4();
         let other_session_id = Uuid::new_v4();
-        let scoped_issue_id = Uuid::new_v4();
-        let other_issue_id = Uuid::new_v4();
         let message_session_id = Uuid::new_v4();
         let other_message_session_id = Uuid::new_v4();
         let scoped_message_id = Uuid::new_v4();
@@ -1068,24 +959,6 @@ mod tests {
             "2026-07-04T00:05:00Z",
         )
         .await;
-        insert_issue(
-            &pool,
-            scoped_issue_id,
-            project_id,
-            "Scope issue match",
-            None,
-            "2026-07-04T00:06:00Z",
-        )
-        .await;
-        insert_issue(
-            &pool,
-            other_issue_id,
-            other_project_id,
-            "Scope issue match",
-            None,
-            "2026-07-04T00:07:00Z",
-        )
-        .await;
         insert_message(
             &pool,
             scoped_message_id,
@@ -1139,22 +1012,6 @@ mod tests {
         assert!(matches!(
             &session_response.results[0],
             ChatSearchResult::Session { session_id, .. } if *session_id == scoped_session_id
-        ));
-
-        let issue_response = search_chat_records(
-            &pool,
-            ChatSearchQuery {
-                project_id: Some(project_id),
-                q: Some("scope issue".to_string()),
-                mode: None,
-            },
-        )
-        .await
-        .expect("search issues");
-        assert_eq!(issue_response.results.len(), 1);
-        assert!(matches!(
-            &issue_response.results[0],
-            ChatSearchResult::Issue { issue_id, .. } if *issue_id == scoped_issue_id
         ));
 
         let message_response = search_chat_records(

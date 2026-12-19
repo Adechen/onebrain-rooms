@@ -111,7 +111,7 @@
   "globalSearch.meta.session": "세션",
   "globalSearch.meta.worktree": "격리 워크트리",
   "globalSearch.meta.worktreeWithStatus": "{label} · {status}",
-  "globalSearch.placeholder": "세션, 이슈, 메시지 검색",
+  "globalSearch.placeholder": "세션 및 메시지 검색",
   "globalSearch.results": "검색 결과",
   "globalSearch.retry": "검색 실패, 클릭하여 다시 시도",
   "globalSearch.sessionFallback": "최근 업데이트된 세션",

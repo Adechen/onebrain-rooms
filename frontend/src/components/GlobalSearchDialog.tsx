@@ -386,7 +386,7 @@ export function GlobalSearchDialog({
             onChange={(event) => setQuery(event.target.value)}
             placeholder={translate(
               "globalSearch.placeholder",
-              "Search sessions, issues, and messages",
+              "Search sessions and messages",
             )}
             className="global-search-input min-w-0 flex-1 bg-transparent text-[16px] leading-6 outline-none"
           />

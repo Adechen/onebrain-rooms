@@ -232,7 +232,7 @@
   "sidebar.primary.new-session": "Nouvelle session",
   "sidebar.primary.new-session.helper": "Crée une nouvelle session.",
   "sidebar.primary.search": "Rechercher",
-  "sidebar.primary.search.helper": "Rechercher les sessions, tickets, messages et worktrees isolés du projet actuel.",
+  "sidebar.primary.search.helper": "Rechercher les sessions, messages et worktrees isolés du projet actuel.",
   "sidebar.projectCreateFailed": "Échec de la création du projet",
   "sidebar.projectDescription": "Description",
   "sidebar.projectFallback": "Projet",

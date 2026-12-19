@@ -41,8 +41,6 @@ const requiredGlobalHandlers = [
   'session.previous',
   'settings.open',
   'shortcuts.settings.open',
-  'issue.open-list',
-  'issue.create',
   'team.member.add',
 ] as const;
 for (const commandId of requiredGlobalHandlers) {
@@ -51,11 +49,19 @@ for (const commandId of requiredGlobalHandlers) {
     `App must register ${commandId}`,
   );
 }
-assert.ok(
-  app.includes(
-    "disabledReason: selectedProjectId ? undefined : t('shortcuts.reason.selectProject')",
-  ),
+// The issue page is gone, so its commands stay greyed out instead of opening
+// the chat, and adding a member opens the sheet that does it.
+for (const commandId of ['issue.open-list', 'issue.create']) {
+  assert.equal(app.includes(`useCommandHandler('${commandId}'`), false);
+}
+assert.match(
+  app,
+  /useCommandHandler\('team\.member\.add', \{[^}]*execute: \(\) => setIsGroupMemberPickerOpen\(true\)/,
 );
+// No code opens a page that has no case in renderActivePage.
+for (const [, page] of app.matchAll(/openPageTab\(\s*["']([\w-]+)["']/g)) {
+  assert.ok(app.includes(`case "${page}":`), `no page for ${page}`);
+}
 assert.ok(
   app.includes("pendingFocusTargetRef.current = 'build-stats-heading'"),
 );
@@ -69,8 +75,4 @@ assert.match(
   /data-shortcut-focus="tab-main-content"[\s\S]{0,180}outline-none/,
 );
 assert.ok(app.includes("openSettingsTab('shortcuts')"));
-assert.ok(
-  app.includes("target.kind === 'list' || target.kind === 'create'"),
-);
-assert.equal(app.includes('if (!target?.workItemId) return'), false);
 console.log('App global shortcut handlers: PASS');

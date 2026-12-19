@@ -112,7 +112,7 @@
   "globalSearch.meta.session": "Session",
   "globalSearch.meta.worktree": "Worktree",
   "globalSearch.meta.worktreeWithStatus": "{label} · {status}",
-  "globalSearch.placeholder": "Search sessions, issues, and messages",
+  "globalSearch.placeholder": "Search sessions and messages",
   "globalSearch.results": "Search results",
   "globalSearch.retry": "Search failed, click to retry",
   "globalSearch.sessionFallback": "Recently updated session",

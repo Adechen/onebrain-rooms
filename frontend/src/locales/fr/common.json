@@ -111,7 +111,7 @@
   "globalSearch.meta.session": "Session",
   "globalSearch.meta.worktree": "Worktree",
   "globalSearch.meta.worktreeWithStatus": "{label} · {status}",
-  "globalSearch.placeholder": "Rechercher des sessions, tickets et messages",
+  "globalSearch.placeholder": "Rechercher des sessions et messages",
   "globalSearch.results": "Résultats de recherche",
   "globalSearch.retry": "Recherche échouée, cliquez pour réessayer",
   "globalSearch.sessionFallback": "Session récemment mise à jour",

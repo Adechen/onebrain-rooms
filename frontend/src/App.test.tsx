@@ -265,10 +265,9 @@ check(
   source,
 );
 check(
-  "global search opens sessions, messages, worktrees, and issues centrally",
+  "global search opens sessions, messages and worktrees centrally",
   source.includes("handleGlobalSearchResultOpen") &&
     source.includes("resolveGlobalSearchNavigationAction(result)") &&
-    source.includes("openIssueTarget(action.target)") &&
     source.includes("replaceActiveTab(createSessionTab(action.sessionId))"),
   source,
 );

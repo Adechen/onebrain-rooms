@@ -232,7 +232,7 @@
   "sidebar.primary.new-session": "새 세션",
   "sidebar.primary.new-session.helper": "새 세션을 만듭니다.",
   "sidebar.primary.search": "검색",
-  "sidebar.primary.search.helper": "현재 프로젝트의 세션, 이슈, 메시지, 격리된 워크트리를 검색합니다.",
+  "sidebar.primary.search.helper": "현재 프로젝트의 세션, 메시지, 격리된 워크트리를 검색합니다.",
   "sidebar.projectCreateFailed": "프로젝트 만들기 실패",
   "sidebar.projectDescription": "설명",
   "sidebar.projectFallback": "프로젝트",

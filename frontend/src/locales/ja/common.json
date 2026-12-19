@@ -111,7 +111,7 @@
   "globalSearch.meta.session": "セッション",
   "globalSearch.meta.worktree": "隔離ワークツリー",
   "globalSearch.meta.worktreeWithStatus": "{label} · {status}",
-  "globalSearch.placeholder": "セッション、課題、メッセージを検索",
+  "globalSearch.placeholder": "セッションとメッセージを検索",
   "globalSearch.results": "検索結果",
   "globalSearch.retry": "検索に失敗しました。クリックして再試行",
   "globalSearch.sessionFallback": "最近更新されたセッション",

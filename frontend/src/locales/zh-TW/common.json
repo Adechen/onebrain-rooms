@@ -112,7 +112,7 @@
   "globalSearch.meta.session": "對話",
   "globalSearch.meta.worktree": "隔離工作區",
   "globalSearch.meta.worktreeWithStatus": "{label} · {status}",
-  "globalSearch.placeholder": "搜尋對話、事項和訊息",
+  "globalSearch.placeholder": "搜尋對話和訊息",
   "globalSearch.results": "搜尋結果",
   "globalSearch.retry": "搜尋失敗，點選重試",
   "globalSearch.sessionFallback": "最近更新的對話",

@@ -234,7 +234,7 @@
   "sidebar.primary.new-session": "New session",
   "sidebar.primary.new-session.helper": "Create a new session.",
   "sidebar.primary.search": "Search",
-  "sidebar.primary.search.helper": "Search sessions, issues, messages, and isolated worktrees in the current project.",
+  "sidebar.primary.search.helper": "Search sessions, messages, and isolated worktrees in the current project.",
   "sidebar.projectCreateFailed": "Project creation failed",
   "sidebar.projectDescription": "Description",
   "sidebar.projectFallback": "Project",

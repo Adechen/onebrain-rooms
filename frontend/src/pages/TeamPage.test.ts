@@ -56,7 +56,6 @@ const permissionsTabSource = configTabsSource.slice(
   permissionsTabStart,
   permissionsTabEnd,
 );
-const appSource = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
 const teamNavigationSource = readFileSync(
   new URL("../lib/teamNavigation.ts", import.meta.url),
   "utf8",
@@ -121,10 +120,8 @@ check(
 );
 
 check(
-  "member invite navigation opens the team page add-member menu",
-  appSource.includes("TEAM_MEMBER_INVITE_NAVIGATION_EVENT") &&
-    appSource.includes('openPageTab("team", getPageTabLabel("team"))') &&
-    source.includes("readTeamMemberInviteTarget()") &&
+  "a stored member invite opens the team page add-member menu",
+  source.includes("readTeamMemberInviteTarget()") &&
     source.includes("clearTeamMemberInviteTarget()") &&
     source.includes("setAddMemberMenuRequestId((value) => value + 1)") &&
     source.includes("openRequestKey={addMemberMenuRequestId}") &&
@@ -132,7 +129,7 @@ check(
     sidebarSource.includes("setShowAddMenu(true)") &&
     teamNavigationSource.includes("window.sessionStorage.setItem") &&
     teamNavigationSource.includes("openteams:navigate-team-member-invite"),
-  { appSource, source, sidebarSource, teamNavigationSource },
+  { source, sidebarSource, teamNavigationSource },
 );
 
 check(

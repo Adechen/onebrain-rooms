@@ -112,7 +112,7 @@
   "globalSearch.meta.session": "会话",
   "globalSearch.meta.worktree": "隔离工作区",
   "globalSearch.meta.worktreeWithStatus": "{label} · {status}",
-  "globalSearch.placeholder": "搜索会话、事项和消息",
+  "globalSearch.placeholder": "搜索会话和消息",
   "globalSearch.results": "搜索结果",
   "globalSearch.retry": "搜索失败，点击重试",
   "globalSearch.sessionFallback": "最近更新的会话",

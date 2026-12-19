@@ -232,7 +232,7 @@
   "sidebar.primary.new-session": "新しいセッション",
   "sidebar.primary.new-session.helper": "新しいセッションを作成します。",
   "sidebar.primary.search": "検索",
-  "sidebar.primary.search.helper": "現在のプロジェクト内のセッション、事項、メッセージ、隔離ワークツリーを検索します。",
+  "sidebar.primary.search.helper": "現在のプロジェクト内のセッション、メッセージ、隔離ワークツリーを検索します。",
   "sidebar.projectCreateFailed": "プロジェクトの作成に失敗しました",
   "sidebar.projectDescription": "説明",
   "sidebar.projectFallback": "プロジェクト",

@@ -68,21 +68,7 @@ import {
   ONBOARDING_UPGRADE_REPLAY_EVENT,
 } from "@/lib/onboardingEvents";
 import { notifyChatInputPrefill } from "@/lib/chatInputPrefill";
-import {
-  ISSUE_NAVIGATION_EVENT,
-  ISSUE_NAVIGATION_TARGET_CHANGED_EVENT,
-  requestIssueNavigation,
-  storeIssueNavigationTarget,
-  type IssueNavigationTarget,
-} from "@/lib/issueNavigation";
-import {
-  GROUP_MEMBER_PICKER_EVENT,
-  TEAM_MEMBER_INVITE_NAVIGATION_EVENT,
-  TEAM_MEMBER_INVITE_TARGET_CHANGED_EVENT,
-  requestTeamMemberInviteNavigation,
-  storeTeamMemberInviteTarget,
-  type TeamMemberInviteNavigationTarget,
-} from "@/lib/teamNavigation";
+import { GROUP_MEMBER_PICKER_EVENT } from "@/lib/teamNavigation";
 import { notifyLinkedWorkItemsChanged } from "@/lib/linkedWorkItemsEvents";
 import { notifySourceControlRefreshRequested } from "@/lib/sourceControlEvents";
 import { resolveGlobalSearchNavigationAction } from "@/lib/globalSearchNavigation";
@@ -1188,17 +1174,6 @@ function WorkspaceLayout() {
     openPageTab("providers", getPageTabLabel("providers"));
   };
 
-  const openIssueTarget = (target: IssueNavigationTarget) => {
-    storeIssueNavigationTarget(target);
-    if (target.projectId && target.projectId !== selectedProjectId) {
-      setSelectedProjectId(target.projectId);
-    }
-    openPageTab("issue", getPageTabLabel("issue"));
-    window.dispatchEvent(
-      new CustomEvent(ISSUE_NAVIGATION_TARGET_CHANGED_EVENT),
-    );
-  };
-
   const openReusableDiffTab = (
     nextTab: Extract<WorkspaceTab, { kind: "diff" | "sc-diff" }>,
   ) => {
@@ -1241,28 +1216,6 @@ function WorkspaceLayout() {
         closeMobileSidebar();
       }
     };
-    const handleNavigateIssue = (event: Event) => {
-      const target = (event as CustomEvent<IssueNavigationTarget>).detail;
-      if (!target) return;
-      if (target.kind === 'list' || target.kind === 'create') {
-        openIssueTarget(target);
-        return;
-      }
-      if ('workItemId' in target && target.workItemId) openIssueTarget(target);
-    };
-    const handleNavigateTeamMemberInvite = (event: Event) => {
-      const target =
-        (event as CustomEvent<TeamMemberInviteNavigationTarget>).detail ?? {};
-
-      storeTeamMemberInviteTarget(target);
-      if (target.projectId && target.projectId !== selectedProjectId) {
-        setSelectedProjectId(target.projectId);
-      }
-      openPageTab("team", getPageTabLabel("team"));
-      window.dispatchEvent(
-        new CustomEvent(TEAM_MEMBER_INVITE_TARGET_CHANGED_EVENT),
-      );
-    };
     window.addEventListener(
       "openteams:navigate-session",
       handleNavigateSession,
@@ -1274,20 +1227,10 @@ function WorkspaceLayout() {
         new CustomEvent("openteams:navigate-session", { detail: pushSessionId }),
       );
     }
-    window.addEventListener(ISSUE_NAVIGATION_EVENT, handleNavigateIssue);
-    window.addEventListener(
-      TEAM_MEMBER_INVITE_NAVIGATION_EVENT,
-      handleNavigateTeamMemberInvite,
-    );
     return () => {
       window.removeEventListener(
         "openteams:navigate-session",
         handleNavigateSession,
-      );
-      window.removeEventListener(ISSUE_NAVIGATION_EVENT, handleNavigateIssue);
-      window.removeEventListener(
-        TEAM_MEMBER_INVITE_NAVIGATION_EVENT,
-        handleNavigateTeamMemberInvite,
       );
     };
   });
@@ -1448,13 +1391,7 @@ function WorkspaceLayout() {
 
   const handleGlobalSearchResultOpen = (result: ChatSearchResult) => {
     const action = resolveGlobalSearchNavigationAction(result);
-    if (!action) return;
-
-    if (action.kind === "issue") {
-      openIssueTarget(action.target);
-      closeMobileSidebar();
-      return;
-    }
+    if (action?.kind !== "session") return;
 
     replaceActiveTab(createSessionTab(action.sessionId));
     setActiveSessionId(action.sessionId);
@@ -1696,34 +1633,11 @@ function WorkspaceLayout() {
     enabled: true,
     execute: () => openSettingsTab('shortcuts'),
   });
-  useCommandHandler('issue.open-list', {
-    scope: 'global',
-    enabled: Boolean(selectedProjectId),
-    disabledReason: selectedProjectId ? undefined : t('shortcuts.reason.selectProject'),
-    execute: () =>
-      requestIssueNavigation({
-        kind: 'list',
-        projectId: selectedProjectId ?? undefined,
-      }),
-  });
-  useCommandHandler('issue.create', {
-    scope: 'global',
-    enabled: Boolean(selectedProjectId),
-    disabledReason: selectedProjectId ? undefined : t('shortcuts.reason.selectProject'),
-    execute: () =>
-      requestIssueNavigation({
-        kind: 'create',
-        projectId: selectedProjectId ?? undefined,
-      }),
-  });
   useCommandHandler('team.member.add', {
     scope: 'global',
-    enabled: Boolean(selectedProjectId),
-    disabledReason: selectedProjectId ? undefined : t('shortcuts.reason.selectProject'),
-    execute: () =>
-      requestTeamMemberInviteNavigation({
-        projectId: selectedProjectId ?? undefined,
-      }),
+    enabled: Boolean(activeSessionId),
+    disabledReason: activeSessionId ? undefined : t('shortcuts.reason.unavailable'),
+    execute: () => setIsGroupMemberPickerOpen(true),
   });
 
   const handleCreateAgentSession = async (

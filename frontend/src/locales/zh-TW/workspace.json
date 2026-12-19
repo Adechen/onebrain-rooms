@@ -234,7 +234,7 @@
   "sidebar.primary.new-session": "新對話",
   "sidebar.primary.new-session.helper": "建立新對話。",
   "sidebar.primary.search": "搜尋",
-  "sidebar.primary.search.helper": "搜尋目前專案中的對話、事項、訊息和隔離工作區。",
+  "sidebar.primary.search.helper": "搜尋目前專案中的對話、訊息和隔離工作區。",
   "sidebar.projectCreateFailed": "專案建立失敗",
   "sidebar.projectDescription": "描述",
   "sidebar.projectFallback": "專案",

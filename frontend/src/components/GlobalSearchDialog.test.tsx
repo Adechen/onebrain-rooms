@@ -266,7 +266,7 @@ const main = async () => {
   check("打开后真实聚焦输入框", document.activeElement === getInput());
   check(
     "uses default global search copy when no translator is provided",
-    getInput().placeholder === "Search sessions, issues, and messages" &&
+    getInput().placeholder === "Search sessions and messages" &&
       getFilterButton().getAttribute("aria-label") ===
         "Filter isolated worktree",
   );
