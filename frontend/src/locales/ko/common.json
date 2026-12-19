@@ -10,6 +10,8 @@
   "addProviderTitle": "외부 대규모 모델 API 연결 설정",
   "agent.stop": "에이전트 중지",
   "agent.stopFailed": "에이전트 중지 실패",
+  "agent.stopNamed": "{name} 중지",
+  "agent.stoppingNamed": "{name} 중지 중…",
   "agent.stopRequested": "에이전트 중지를 요청했습니다",
   "agent.runFailed": "에이전트 실행에 실패했습니다",
   "agent.runCompletedNoOutput": "에이전트 실행이 완료되었습니다(텍스트 응답 없음)",

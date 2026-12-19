@@ -216,6 +216,14 @@ body[data-mode="paper"] .paper-rail-person[data-status="i"] .agent-character-ima
 .ui-build-status { font-weight: 600; }
 .ui-build-list > li[data-status="succeeded"] .ui-build-status { color: #2f8f4e; }
 .ui-build-list > li[data-status="failed"] .ui-build-status, .ui-build-list > li[data-status="interrupted"] .ui-build-status { color: #c4343a; }
+/* Stop a running member, above the message box. Kept clear of the button at
+   the other end of the row, and large enough for a finger. */
+.ui-stop-run { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--danger); font-size: 12px; font-weight: 600; }
+.ui-stop-run:not(.ui-stop-run ~ .ui-stop-run) { margin-left: auto; }
+.ui-stop-run:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.ui-stop-run:disabled { opacity: .55; cursor: default; }
+.ui-stop-run span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) { .ui-stop-run { min-height: 44px; padding: 0 16px; font-size: 14px; } }
 .ui-review-meta { flex-wrap: wrap; align-items: center; }
 .ui-review-subject { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .ui-review-note { font-size: 12px; color: var(--ink-muted); }

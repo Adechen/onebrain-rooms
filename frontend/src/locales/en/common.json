@@ -10,6 +10,8 @@
   "addProviderTitle": "Add Custom Provider API Endpoint",
   "agent.stop": "Stop agent",
   "agent.stopFailed": "Failed to stop agent",
+  "agent.stopNamed": "Stop {name}",
+  "agent.stoppingNamed": "Stopping {name}…",
   "agent.stopRequested": "Agent stop requested",
   "agent.runFailed": "Agent run failed",
   "agent.runCompletedNoOutput": "Agent run completed (no text response)",

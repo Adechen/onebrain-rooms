@@ -10,6 +10,8 @@
   "addProviderTitle": "繫結自訂 LLM 端點 API 密匙",
   "agent.stop": "停止執行",
   "agent.stopFailed": "停止 Agent 失敗",
+  "agent.stopNamed": "停止 {name}",
+  "agent.stoppingNamed": "正在停止 {name}…",
   "agent.stopRequested": "已請求停止 Agent",
   "agent.runFailed": "Agent執行失敗",
   "agent.runCompletedNoOutput": "Agent執行完成（未傳回文字）",

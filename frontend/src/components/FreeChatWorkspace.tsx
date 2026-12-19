@@ -24,6 +24,7 @@ import { hideRecoveredRetryNotices } from "@/lib/protocolRetryNotices";
 import { handoffReleaseView } from "@/lib/handoffRelease";
 import { stableClientMessageId } from "@/lib/failedSend";
 import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
+import { stopTargets } from "@/lib/stopTargets";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
 import { buildMarkdownDraft } from "@/lib/markdownDraft";
@@ -3353,7 +3354,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
             onError={showToast}
           />
 
-          <div className="paper-independent-toggle flex items-center gap-2 px-4 pb-1 text-[11px] text-[var(--ink-tertiary)]">
+          <div className="paper-independent-toggle flex flex-wrap items-center gap-2 px-4 pb-1 text-[11px] text-[var(--ink-tertiary)]">
             <button
               type="button"
               aria-pressed={independentRound}
@@ -3368,6 +3369,23 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               {independentRound ? t("independent.on") : t("independent.off")}
             </button>
             {independentRound && <span>{t("independent.hint")}</span>}
+            {/* Always in reach: the one on the message scrolls away. */}
+            {sessionsAsync.source === "api" &&
+              stopTargets(messages, members).map(({ sessionAgentId, runId, name }) => {
+                const pending = isStopPendingForMessage(sessionAgentId, runId);
+                return (
+                  <button
+                    key={sessionAgentId}
+                    type="button"
+                    className="ui-stop-run"
+                    disabled={pending}
+                    onClick={() => void handleStopAgentMessage(sessionAgentId, runId)}
+                  >
+                    <Square className="h-3 w-3 shrink-0 fill-current" aria-hidden="true" />
+                    <span>{t(pending ? "agent.stoppingNamed" : "agent.stopNamed", { name })}</span>
+                  </button>
+                );
+              })}
           </div>
 
           <ChatComposer

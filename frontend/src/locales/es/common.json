@@ -10,6 +10,8 @@
   "addProviderTitle": "Vincular un acceso API confidencial",
   "agent.stop": "Detener agente",
   "agent.stopFailed": "No se pudo detener el agente",
+  "agent.stopNamed": "Detener {name}",
+  "agent.stoppingNamed": "Deteniendo {name}…",
   "agent.stopRequested": "Se solicitó detener el agente",
   "agent.runFailed": "La ejecución del agente falló",
   "agent.runCompletedNoOutput": "La ejecución del agente finalizó (sin respuesta de texto)",
