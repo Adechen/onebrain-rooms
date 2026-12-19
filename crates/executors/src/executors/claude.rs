@@ -51,7 +51,10 @@ use crate::{
             patch::{self, ConversationPatch},
         },
     },
-    mcp_config::{MemberMcpConfig, onebrain_recall_tools_trusted},
+    mcp_config::{
+        CODEGRAPH_SERVER_KEY, CODEGRAPH_TOOLS, MemberMcpConfig, ONEBRAIN_RECALL_SERVER_KEY,
+        onebrain_recall_tools_trusted,
+    },
     mcp_run::{McpRunContext, PreparedMcpRun, PrivateMcpRunDirectory},
     stdout_dup::create_stdout_pipe_writer,
 };
@@ -140,13 +143,34 @@ pub struct ClaudeCode {
     test_base_command: Option<String>,
 }
 
+/// The read-only MCP tools of this run that skip approval: Brain Recall's when
+/// OneBrain added that server, and CodeGraph's when the server is the one
+/// installed on this machine.
+fn preapproved_mcp_tools(canonical: &MemberMcpConfig, context: &McpRunContext) -> Vec<String> {
+    let mut tools = Vec::new();
+    if onebrain_recall_tools_trusted(canonical, context.onebrain_recall_injected()) {
+        tools.extend(
+            ["recall_search", "recall_stats"]
+                .map(|tool| format!("mcp__{ONEBRAIN_RECALL_SERVER_KEY}__{tool}")),
+        );
+    }
+    if context.codegraph_verified() && canonical.codegraph_server().is_some() {
+        tools.extend(
+            CODEGRAPH_TOOLS
+                .split(',')
+                .map(|tool| format!("mcp__{CODEGRAPH_SERVER_KEY}__codegraph_{tool}")),
+        );
+    }
+    tools
+}
+
 impl ClaudeCode {
-    /// `allow_recall_tools`: the run's MCP config has OneBrain's own
-    /// read-only Brain Recall server, whose two tools need no approval.
+    /// `allowed_tools`: read-only MCP tools of servers OneBrain verified,
+    /// which need no approval.
     async fn build_command_builder(
         &self,
         mcp_config_path: Option<&Path>,
-        allow_recall_tools: bool,
+        allowed_tools: &[String],
     ) -> Result<CommandBuilder, CommandBuildError> {
         // If base_command_override is provided and claude_code_router is also set, log a warning
         if self.cmd.base_command_override.is_some() && self.claude_code_router.is_some() {
@@ -202,12 +226,11 @@ impl ClaudeCode {
                 path.to_string_lossy().into_owned(),
                 "--strict-mcp-config".to_string(),
             ]);
-            if allow_recall_tools {
-                // OneBrain's Brain Recall server only searches; asking the
-                // user before every lookup would make it unusable.
-                builder = builder.extend_params([
-                    "--allowedTools=mcp__onebrain-recall__recall_search,mcp__onebrain-recall__recall_stats",
-                ]);
+            if !allowed_tools.is_empty() {
+                // They only look things up; asking the user before every
+                // lookup would make them unusable.
+                builder =
+                    builder.extend_params([format!("--allowedTools={}", allowed_tools.join(","))]);
             }
         }
 
@@ -332,7 +355,7 @@ impl StandardCodingAgentExecutor for ClaudeCode {
         let process_command = FrozenProcessCommand::resolve(
             self.build_command_builder(
                 Some(&config_path),
-                onebrain_recall_tools_trusted(canonical, context.onebrain_recall_injected()),
+                &preapproved_mcp_tools(canonical, context),
             )
             .await?
             .build_initial()?,
@@ -2567,6 +2590,22 @@ mod tests {
     }
 
     #[test]
+    fn codegraph_tools_skip_approval_only_when_verified_and_configured() {
+        let workspace = TempDir::new().expect("create workspace");
+        let canonical = MemberMcpConfig {
+            mcp_servers: std::collections::BTreeMap::from([(
+                CODEGRAPH_SERVER_KEY.to_string(),
+                serde_json::json!({ "command": "/x/codegraph" }),
+            )]),
+        };
+        let verified = run_context(&workspace).with_codegraph_verified(true);
+        let tools = preapproved_mcp_tools(&canonical, &verified);
+        assert!(tools.contains(&"mcp__codegraph__codegraph_explore".to_string()));
+        assert!(preapproved_mcp_tools(&canonical, &run_context(&workspace)).is_empty());
+        assert!(preapproved_mcp_tools(&MemberMcpConfig::default(), &verified).is_empty());
+    }
+
+    #[test]
     fn claude_rejects_quoted_run_scoped_mcp_flags() {
         for additional_params in [
             vec!["\"--mcp-config\" /tmp/ambient.json".to_string()],
@@ -3378,7 +3417,7 @@ mod tests {
     }
     async fn initial_command(executor: &ClaudeCode) -> String {
         executor
-            .build_command_builder(None, false)
+            .build_command_builder(None, &[])
             .await
             .expect("builder")
             .build_initial()
@@ -3473,7 +3512,7 @@ mod member_choice_reaches_cli {
             panic!("expected Claude Code");
         };
         let command = claude
-            .build_command_builder(None, false)
+            .build_command_builder(None, &[])
             .await
             .expect("builder")
             .build_initial()

@@ -1053,6 +1053,9 @@ impl ChatRunner {
             markdown.push_str(&crate::services::brain::prompt_note(
                 &crate::services::brain::brain_dir(),
             ));
+            if continuation.has_code_map {
+                markdown.push_str("## Code map\nThis workspace has a symbol index, served by the `codegraph` MCP tools. Ask it first (`codegraph_explore` with symbol names or a question) to find code, callers and what a change affects: it returns the source with line numbers, so do not read those files again. Use search and whole-file reads for literal text, config and docs, or what it does not cover.\n\n");
+            }
             let normalized_system_prompt =
                 Self::strip_embedded_team_protocol_from_system_prompt(&agent.system_prompt);
             if !normalized_system_prompt.is_empty() {
@@ -2755,9 +2758,23 @@ impl ChatRunner {
         team_protocol: Option<&str>,
         source_message: &ChatMessage,
         members: &[(Uuid, String)],
+        workspace_path: &Path,
     ) -> ContinuationContext {
+        let has_code_map = session_agent
+            .execution_config
+            .0
+            .mcp
+            .as_ref()
+            .is_some_and(|mcp| mcp.codegraph_server().is_some())
+            && executors::mcp_config::codegraph_index_root(workspace_path).is_some();
+        let mut prefix_hash = Self::prompt_prefix_hash(agent, team_protocol);
+        if has_code_map {
+            // Turned on later in a conversation, the prefix is sent again.
+            prefix_hash.push_str("+codegraph");
+        }
         let mut context = ContinuationContext {
-            prefix_hash: Self::prompt_prefix_hash(agent, team_protocol),
+            prefix_hash,
+            has_code_map,
             ..Default::default()
         };
         let mut messages =

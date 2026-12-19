@@ -26,39 +26,8 @@ fn member_mcp_catalog_with(codegraph: Option<Value>) -> McpConfig {
     )
 }
 
-/// Tools CodeGraph exposes to members (its own default is a smaller set).
-const CODEGRAPH_TOOLS: &str = "explore,search,callers,callees,impact,node,context,files,status";
-
-/// A CodeGraph server definition with absolute paths, so it starts even when
-/// the app was opened from Finder without the shell's PATH. An npm install is
-/// a JS script: it runs with the `node` installed beside it.
-async fn detect_codegraph_server() -> Option<Value> {
-    let bin = utils::shell::resolve_executable_path("codegraph").await?;
-    let script = std::fs::canonicalize(&bin).ok()?;
-    let is_js = script
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
-    let (command, mut args) = if is_js {
-        let beside = bin.parent().map(|dir| dir.join("node")).filter(|p| p.is_file());
-        let node = match beside {
-            Some(node) => node,
-            None => utils::shell::resolve_executable_path("node").await?,
-        };
-        (node, vec![script.to_string_lossy().into_owned()])
-    } else {
-        (script, Vec::new())
-    };
-    args.extend(["serve", "--mcp", "--no-telemetry"].map(String::from));
-    Some(json!({
-        "command": command.to_string_lossy(),
-        "args": args,
-        "env": { "CODEGRAPH_MCP_TOOLS": CODEGRAPH_TOOLS }
-    }))
-}
-
 async fn get_member_mcp_catalog() -> ResponseJson<ApiResponse<McpConfig>> {
-    let codegraph = detect_codegraph_server().await;
+    let codegraph = services::services::code_index::detect_server().await;
     ResponseJson(ApiResponse::success(member_mcp_catalog_with(codegraph)))
 }
 
@@ -77,7 +46,7 @@ mod member_mcp_catalog_tests {
             catalog["preconfigured"]["playwright"],
             json!({
                 "command": "npx",
-                "args": ["@playwright/mcp@latest"]
+                "args": ["-y", "@playwright/mcp@latest", "--isolated"]
             })
         );
         assert_eq!(
@@ -109,6 +78,6 @@ mod codegraph_catalog_tests {
     #[tokio::test]
     #[ignore]
     async fn print_detected_codegraph() {
-        println!("{:#?}", detect_codegraph_server().await);
+        println!("{:#?}", services::services::code_index::detect_server().await);
     }
 }

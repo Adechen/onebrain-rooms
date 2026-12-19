@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -71,6 +71,22 @@ impl std::error::Error for MemberMcpConfigValidationError {}
 
 /// The member MCP server name OneBrain treats as CodeGraph.
 pub const CODEGRAPH_SERVER_KEY: &str = "codegraph";
+/// The tools of that server, without their `codegraph_` prefix. All of them
+/// only read the index.
+pub const CODEGRAPH_TOOLS: &str = "explore,search,callers,callees,impact,node,context,files,status";
+
+/// What the catalog used to put where a key belongs.
+const PLACEHOLDER_KEY: &str = "YOUR_API_KEY";
+
+/// The nearest folder, from `workspace` up, that holds a CodeGraph index.
+/// The database decides: CodeGraph also keeps its own settings in
+/// `~/.codegraph/`, which indexes nothing.
+pub fn codegraph_index_root(workspace: &Path) -> Option<PathBuf> {
+    workspace
+        .ancestors()
+        .find(|dir| dir.join(".codegraph").join("codegraph.db").is_file())
+        .map(Path::to_path_buf)
+}
 
 /// The member MCP server name of OneBrain's read-only Brain Recall search.
 pub const ONEBRAIN_RECALL_SERVER_KEY: &str = "onebrain-recall";
@@ -109,13 +125,39 @@ impl MemberMcpConfig {
     /// parents have no `.codegraph/` index: there it has nothing to answer,
     /// and would only add a process and its tool definitions to every run.
     pub fn for_workspace(mut self, workspace: &Path) -> Self {
-        let indexed = workspace
-            .ancestors()
-            .any(|dir| dir.join(".codegraph").is_dir());
-        if !indexed {
+        if codegraph_index_root(workspace).is_none() {
             self.mcp_servers.remove(CODEGRAPH_SERVER_KEY);
         }
         self
+    }
+
+    /// The `codegraph` server, unless it is switched off.
+    pub fn codegraph_server(&self) -> Option<&Value> {
+        self.mcp_servers
+            .get(CODEGRAPH_SERVER_KEY)
+            .filter(|server| server_enabled(server))
+    }
+
+    /// This config without headers that still hold the placeholder key older
+    /// catalogs filled in. A service that also works without a key, such as
+    /// Context7, refuses a wrong one.
+    pub fn without_placeholder_headers(mut self) -> Self {
+        for server in self.mcp_servers.values_mut() {
+            if let Some(headers) = server.get_mut("headers").and_then(Value::as_object_mut) {
+                headers.retain(|_, value| value.as_str() != Some(PLACEHOLDER_KEY));
+            }
+        }
+        self
+    }
+
+    /// Programs the enabled servers start by bare name, such as `npx`.
+    pub fn bare_commands(&self) -> Vec<&str> {
+        self.mcp_servers
+            .values()
+            .filter(|server| server_enabled(server))
+            .filter_map(|server| server.get("command").and_then(Value::as_str))
+            .filter(|command| !command.contains(['/', '\\']))
+            .collect()
     }
 
     pub fn validate(&self, member: &str) -> Result<(), MemberMcpConfigValidationError> {
@@ -216,6 +258,11 @@ impl MemberMcpConfig {
 
         Ok(())
     }
+}
+
+fn server_enabled(server: &Value) -> bool {
+    server.get("enabled").and_then(Value::as_bool) != Some(false)
+        && server.get("disabled").and_then(Value::as_bool) != Some(true)
 }
 
 fn validate_member_mcp_string_map(
@@ -761,12 +808,15 @@ mod tests {
             ]),
         };
         let plain = tempfile::tempdir().unwrap();
+        // CodeGraph's own settings folder, as in the home directory.
+        std::fs::create_dir(plain.path().join(".codegraph")).unwrap();
         let kept = config.clone().for_workspace(plain.path());
         assert!(!kept.mcp_servers.contains_key(CODEGRAPH_SERVER_KEY));
         assert!(kept.mcp_servers.contains_key("other"));
 
         let indexed = tempfile::tempdir().unwrap();
         std::fs::create_dir(indexed.path().join(".codegraph")).unwrap();
+        std::fs::write(indexed.path().join(".codegraph/codegraph.db"), "").unwrap();
         let nested = indexed.path().join("src/app");
         std::fs::create_dir_all(&nested).unwrap();
         for dir in [indexed.path(), nested.as_path()] {
@@ -778,6 +828,51 @@ mod tests {
                     .contains_key(CODEGRAPH_SERVER_KEY)
             );
         }
+    }
+
+    #[test]
+    fn context7_works_without_a_key_for_new_and_older_members() {
+        assert!(
+            PRECONFIGURED_MCP_SERVERS["context7"]
+                .get("headers")
+                .is_none()
+        );
+        let config: MemberMcpConfig = serde_json::from_value(serde_json::json!({
+            "mcpServers": {
+                "context7": {
+                    "url": "https://mcp.context7.com/mcp",
+                    "headers": { "CONTEXT7_API_KEY": "YOUR_API_KEY", "X-Team": "a" }
+                },
+                "own": {
+                    "url": "https://example.test/mcp",
+                    "headers": { "CONTEXT7_API_KEY": "ctx7sk-real" }
+                }
+            }
+        }))
+        .unwrap();
+        let run = config.without_placeholder_headers();
+        assert_eq!(
+            run.mcp_servers["context7"]["headers"],
+            serde_json::json!({ "X-Team": "a" })
+        );
+        assert_eq!(
+            run.mcp_servers["own"]["headers"]["CONTEXT7_API_KEY"],
+            "ctx7sk-real"
+        );
+    }
+
+    #[test]
+    fn bare_commands_are_those_of_enabled_local_servers() {
+        let config: MemberMcpConfig = serde_json::from_value(serde_json::json!({
+            "mcpServers": {
+                "a": { "command": "npx" },
+                "b": { "command": "/usr/bin/node" },
+                "c": { "command": "uvx", "disabled": true },
+                "d": { "url": "https://example.test/mcp" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(config.bare_commands(), ["npx"]);
     }
 
     #[test]

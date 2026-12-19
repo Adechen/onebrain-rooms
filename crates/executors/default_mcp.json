@@ -1,15 +1,14 @@
 {
   "context7": {
     "type": "http",
-    "url": "https://mcp.context7.com/mcp",
-    "headers": {
-      "CONTEXT7_API_KEY": "YOUR_API_KEY"
-    }
+    "url": "https://mcp.context7.com/mcp"
   },
   "playwright": {
     "command": "npx",
     "args": [
-      "@playwright/mcp@latest"
+      "-y",
+      "@playwright/mcp@latest",
+      "--isolated"
     ]
   },
   "exa": {
@@ -26,12 +25,16 @@
   "chrome_devtools": {
     "command": "npx",
     "args": [
-      "chrome-devtools-mcp@latest"
+      "-y",
+      "chrome-devtools-mcp@latest",
+      "--isolated",
+      "--no-usage-statistics"
     ]
   },
   "dev_manager": {
     "command": "npx",
     "args": [
+      "-y",
       "dev-manager-mcp",
       "stdio"
     ]
@@ -51,7 +54,7 @@
     },
     "exa": {
       "name": "Exa",
-      "description": "Web search and code context retrieval powered by Exa AI",
+      "description": "Web search and code context retrieval powered by Exa AI. Needs your own EXA_API_KEY",
       "url": "https://docs.exa.ai/reference/exa-mcp",
       "icon": "mcp/exa_logo.svg"
     },

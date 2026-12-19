@@ -342,6 +342,8 @@ struct ContinuationContext {
     handoff: Option<String>,
     /// The input belongs to an independent round; the prompt says so.
     independent: bool,
+    /// This member's run has CodeGraph and an index to ask.
+    has_code_map: bool,
     /// Members near or over their usage limits. Rebuilt every turn, so it is
     /// kept out of the hashed prefix.
     member_usage: Option<String>,

@@ -1490,6 +1490,20 @@ export type StartProjectBuildRequest = {
  */
 session_id?: string, };
 
+export type CodeIndexStatus = { has_workspace: boolean,
+/**
+ * CodeGraph was found on this machine.
+ */
+installed: boolean, indexed: boolean, running: boolean,
+/**
+ * When the index last changed (RFC 3339).
+ */
+updated_at: string | null,
+/**
+ * Why the last build or update failed, until the next one.
+ */
+error: string | null, };
+
 export enum CommitReviewVerdict { requested = "requested", passed = "passed", changes_requested = "changes_requested" }
 
 export enum CommitReviewStatus { unreviewed = "unreviewed", pending = "pending", changes_requested = "changes_requested", passed = "passed" }

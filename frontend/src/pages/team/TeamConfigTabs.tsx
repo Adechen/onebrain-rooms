@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { AgentMarkdown } from "@/components/AgentMarkdown";
+import { ProjectCodeIndexSettings } from "@/components/ProjectCodeIndexSettings";
 import { ProjectDenyRulesSettings } from "@/components/ProjectDenyRulesSettings";
 import {
   DropdownSelect,
@@ -1089,6 +1090,7 @@ function McpConfigTab({
   mcpServersJson,
   onMcpServersChange,
   onToggleMcpServer,
+  projectId,
   t,
 }: Pick<
   TeamConfigTabsProps,
@@ -1101,6 +1103,7 @@ function McpConfigTab({
   | "mcpServersJson"
   | "onMcpServersChange"
   | "onToggleMcpServer"
+  | "projectId"
   | "t"
 >) {
   const preconfigured = (mcpCatalog?.preconfigured ?? {}) as Record<
@@ -1226,6 +1229,8 @@ function McpConfigTab({
           </SettingRow>
         )}
       </ConfigSection>
+
+      <ProjectCodeIndexSettings projectId={projectId} />
     </div>
   );
 }
@@ -1437,6 +1442,7 @@ export function TeamConfigTabs(props: TeamConfigTabsProps) {
             mcpServersJson={props.mcpServersJson}
             onMcpServersChange={props.onMcpServersChange}
             onToggleMcpServer={props.onToggleMcpServer}
+            projectId={props.projectId}
             t={t}
           />
         ) : (

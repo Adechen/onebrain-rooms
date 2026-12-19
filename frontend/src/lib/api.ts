@@ -199,6 +199,7 @@ import type {
   ProjectBuild,
   ProjectBuildSettings,
   UpdateProjectBuildSettings,
+  CodeIndexStatus,
   CommitReviewOverview,
   MarkCommitReviewRequest,
   PushReviewedCommitsRequest,
@@ -2485,6 +2486,20 @@ export const commitReviewApi = {
 };
 
 export const projectApi = {
+  getCodeIndex: async (projectId: string): Promise<CodeIndexStatus> =>
+    handleApiResponse<CodeIndexStatus>(
+      await makeRequest(
+        `/api/projects/${encodeURIComponent(projectId)}/code-index`,
+        { cache: "no-store" },
+      ),
+    ),
+  startCodeIndex: async (projectId: string): Promise<CodeIndexStatus> =>
+    handleApiResponse<CodeIndexStatus>(
+      await makeRequest(
+        `/api/projects/${encodeURIComponent(projectId)}/code-index`,
+        { method: "POST" },
+      ),
+    ),
   listProjects: async (): Promise<Project[]> => {
     const r = await makeRequest("/api/projects");
     return handleApiResponse<Project[]>(r);

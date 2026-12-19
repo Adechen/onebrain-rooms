@@ -201,10 +201,24 @@ pub async fn build_effective_member_executor_for_run(
 ) -> Result<(EffectiveMemberExecutionConfig, CodingAgent, PreparedMcpRun)> {
     let (resolved, mut executor) = build_effective_member_executor(agent, session_agent, env)?;
     let (canonical, recall_injected) = with_brain_recall(
-        freeze_member_mcp_snapshot(session_agent)?.for_workspace(current_dir),
+        freeze_member_mcp_snapshot(session_agent)?
+            .for_workspace(current_dir)
+            .without_placeholder_headers(),
         executor.supports_mcp(),
         super::brain_recall_mcp::member_server_definition(),
     );
+    // Opened from Finder, the app lacks the PATH of the user's terminal.
+    // Looking a program up brings that PATH in when it is not found, and the
+    // agent and the MCP servers it starts inherit it.
+    for command in canonical.bare_commands() {
+        if utils::shell::resolve_executable_path(command)
+            .await
+            .is_none()
+        {
+            tracing::warn!(command, "an MCP server's program was not found");
+        }
+    }
+    let codegraph_verified = super::code_index::is_installed_server(&canonical).await;
     let authorized_skill_paths =
         resolve_member_native_skill_paths(pool, session_agent, resolved.runner_type, &executor)
             .await?;
@@ -215,7 +229,8 @@ pub async fn build_effective_member_executor_for_run(
             ))
         })?
         .with_authorized_skill_paths(authorized_skill_paths)
-        .with_onebrain_recall_injected(recall_injected);
+        .with_onebrain_recall_injected(recall_injected)
+        .with_codegraph_verified(codegraph_verified);
     let prepared = executor
         .prepare_mcp_for_run(&canonical, &context, env)
         .await

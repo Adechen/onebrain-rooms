@@ -2809,6 +2809,7 @@ impl ChatRunner {
                         .iter()
                         .map(|member| (member.session_agent_id, member.name.clone()))
                         .collect::<Vec<_>>(),
+                    Path::new(&workspace_path),
                 )
                 .await;
             // Format retries and independent rounds hand out no work.

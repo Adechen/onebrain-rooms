@@ -23,6 +23,7 @@ pub struct McpRunContext {
     run_id: Uuid,
     authorized_skill_paths: Vec<PathBuf>,
     onebrain_recall_injected: bool,
+    codegraph_verified: bool,
 }
 
 impl McpRunContext {
@@ -43,6 +44,7 @@ impl McpRunContext {
             run_id,
             authorized_skill_paths: Vec::new(),
             onebrain_recall_injected: false,
+            codegraph_verified: false,
         })
     }
 
@@ -55,6 +57,17 @@ impl McpRunContext {
 
     pub fn onebrain_recall_injected(&self) -> bool {
         self.onebrain_recall_injected
+    }
+
+    /// This run's `codegraph` server is the CodeGraph installed on this
+    /// machine, as OneBrain's catalog defines it.
+    pub fn with_codegraph_verified(mut self, verified: bool) -> Self {
+        self.codegraph_verified = verified;
+        self
+    }
+
+    pub fn codegraph_verified(&self) -> bool {
+        self.codegraph_verified
     }
 
     pub fn with_authorized_skill_paths(mut self, paths: Vec<PathBuf>) -> Self {

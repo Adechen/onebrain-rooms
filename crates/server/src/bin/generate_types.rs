@@ -513,6 +513,7 @@ fn generate_types_content() -> String {
         db::models::project_build::ProjectBuildArtifact::decl(),
         db::models::project_build::ProjectBuild::decl(),
         server::routes::project_builds::StartProjectBuildRequest::decl(),
+        services::services::code_index::CodeIndexStatus::decl(),
         db::models::commit_review::CommitReviewVerdict::decl(),
         services::services::commit_review::CommitReviewStatus::decl(),
         services::services::commit_review::CommitReviewerState::decl(),

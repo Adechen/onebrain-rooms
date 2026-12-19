@@ -22,6 +22,7 @@ use deployment::Deployment;
 use executors::executors::BaseCodingAgent;
 use serde::{Deserialize, Serialize};
 use serde_with::rust::double_option;
+use services::services::code_index::{self, CodeIndexError, CodeIndexStatus};
 use services::services::{
     agent_runtime::{AgentRuntimeReasoningCapability, reasoning_capability_for_runner_type},
     build_stats::project_stats::ProjectStatsService,
@@ -197,6 +198,10 @@ pub fn router() -> Router<DeploymentImpl> {
             "/projects/{project_id}/deny-rules/{rule_id}",
             put(update_project_deny_rule).delete(delete_project_deny_rule),
         )
+        .route(
+            "/projects/{project_id}/code-index",
+            get(get_project_code_index).post(start_project_code_index),
+        )
         .route("/projects/{project_id}/repos", get(list_project_repos))
         .route("/projects/{project_id}/stats", get(get_project_stats))
 }
@@ -213,6 +218,46 @@ async fn ensure_project_exists(
     }
 
     Ok(())
+}
+
+async fn project_workspace(
+    deployment: &DeploymentImpl,
+    project_id: Uuid,
+) -> Result<Option<std::path::PathBuf>, ApiError> {
+    let project = Project::find_by_id(&deployment.db().pool, project_id)
+        .await?
+        .ok_or(ApiError::Project(ProjectError::ProjectNotFound))?;
+    Ok(project
+        .default_workspace_path
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from))
+}
+
+pub async fn get_project_code_index(
+    State(deployment): State<DeploymentImpl>,
+    Path(project_id): Path<Uuid>,
+) -> Result<ResponseJson<ApiResponse<CodeIndexStatus>>, ApiError> {
+    let workspace = project_workspace(&deployment, project_id).await?;
+    let status = code_index::status(workspace.as_deref()).await;
+    Ok(ResponseJson(ApiResponse::success(status)))
+}
+
+/// Build the project's symbol index, or update it. Mac only, as it runs a
+/// command there: the LAN gate refuses this path.
+pub async fn start_project_code_index(
+    State(deployment): State<DeploymentImpl>,
+    Path(project_id): Path<Uuid>,
+) -> Result<ResponseJson<ApiResponse<CodeIndexStatus>>, ApiError> {
+    let workspace = project_workspace(&deployment, project_id).await?;
+    code_index::start(workspace.as_deref())
+        .await
+        .map_err(|err| match err {
+            CodeIndexError::AlreadyRunning => ApiError::Conflict(err.to_string()),
+            err => ApiError::BadRequest(err.to_string()),
+        })?;
+    let status = code_index::status(workspace.as_deref()).await;
+    Ok(ResponseJson(ApiResponse::success(status)))
 }
 
 pub async fn get_project_team_protocol(

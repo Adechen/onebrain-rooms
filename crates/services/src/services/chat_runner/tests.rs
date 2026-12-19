@@ -6558,6 +6558,7 @@ fn resumed_prompt_skips_unchanged_role_and_lists_new_messages() {
         latest_message_id: Some(message.id),
         handoff: None,
         independent: false,
+        has_code_map: false,
         member_usage: None,
     };
     let prompt = ChatRunner::build_exact_markdown_prompt(
@@ -6616,6 +6617,27 @@ fn resumed_prompt_skips_unchanged_role_and_lists_new_messages() {
         },
     );
     assert!(independent.contains("- mode: independent."));
+
+    // The code map note goes out with the role, so only where there is one.
+    assert!(!fresh.contains("## Code map"));
+    let with_code_map = ChatRunner::build_exact_markdown_prompt(
+        &agent,
+        &message,
+        Path::new("/workspace/.openteams/context/demo"),
+        Path::new("/workspace"),
+        &[],
+        None,
+        None,
+        &[],
+        language,
+        Some("TEAM RULES"),
+        false,
+        &ContinuationContext {
+            has_code_map: true,
+            ..ContinuationContext::default()
+        },
+    );
+    assert!(with_code_map.contains("## Code map"));
 
     // The usage note is per turn: it shows up even on a resumed prompt and
     // never changes the hashed prefix.
@@ -6873,6 +6895,7 @@ Ask the user before any destructive action, dependency change or network access.
                     latest_message_id: Some(request.id),
                     handoff: None,
                     independent: false,
+                    has_code_map: false,
                     member_usage: None,
                 }
             }

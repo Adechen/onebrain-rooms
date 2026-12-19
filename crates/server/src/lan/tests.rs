@@ -659,6 +659,7 @@ async fn paired_devices_cannot_list_or_resume_terminal_conversations() {
         (Method::GET, "/api/projects/1/builds/"),
         (Method::POST, "/api/projects/1/builds/2/cancel"),
         (Method::POST, "/api/chat/sessions/1/commit-reviews/push"),
+        (Method::POST, "/api/projects/1/code-index"),
     ] {
         let response = app
             .clone()
