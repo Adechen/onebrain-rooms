@@ -107,6 +107,9 @@ enum IndexState {
     /// A first build or a rebuild that is running, failed or was cut off.
     Unfinished,
     Usable,
+    /// Locked for long, not permitted or damaged: not known to be any of the
+    /// above, so it is left alone.
+    Unreadable,
 }
 
 /// The folder whose index serves `workspace`, or would: the one that has a
@@ -130,15 +133,27 @@ async fn index_state(dir: &Path) -> IndexState {
         .filename(&db)
         .create_if_missing(false)
         .busy_timeout(Duration::from_secs(2));
-    let Ok(mut connection) = options.connect().await else {
-        return IndexState::Missing;
+    let state = async {
+        let mut connection = options.connect().await?;
+        let state = read_index_state(&mut connection).await;
+        let _ = connection.close().await;
+        state
     };
-    let state = read_index_state(&mut connection).await;
-    let _ = connection.close().await;
-    state.unwrap_or(IndexState::Missing)
+    state.await.unwrap_or_else(|err: sqlx::Error| {
+        tracing::warn!(dir = %dir.display(), error = %err, "code index could not be read");
+        IndexState::Unreadable
+    })
 }
 
 async fn read_index_state(connection: &mut SqliteConnection) -> Result<IndexState, sqlx::Error> {
+    let set_up: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'project_metadata')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !set_up {
+        return Ok(IndexState::Missing);
+    }
     let state: Option<String> =
         sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = 'index_state'")
             .fetch_optional(&mut *connection)
@@ -204,12 +219,15 @@ pub async fn start(workspace: Option<&Path>) -> Result<(), CodeIndexError> {
     let dir = index_dir(workspace);
     claim(&dir)?;
     tokio::spawn(async move {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .args(index_args(index_state(&dir).await))
-            .arg(&dir);
-        match run(command, &dir).await {
+        let result = match index_args(index_state(&dir).await) {
+            Some(index_args) => {
+                let mut command = Command::new(program);
+                command.args(args).args(index_args).arg(&dir);
+                run(command, &dir).await
+            }
+            None => Err("the index could not be read, so it was left as it is; try again".into()),
+        };
+        match result {
             Ok(()) => {
                 JOBS.remove(&dir);
             }
@@ -237,14 +255,15 @@ fn claim(dir: &Path) -> Result<(), CodeIndexError> {
     }
 }
 
-fn index_args(state: IndexState) -> &'static [&'static str] {
-    match state {
+fn index_args(state: IndexState) -> Option<&'static [&'static str]> {
+    Some(match state {
         // Local only: nothing of the index shows up in the project's Git.
         IndexState::Missing => &["init", "--yes", "--local-only"],
         // An update would leave it marked unfinished.
         IndexState::Unfinished => &["index"],
         IndexState::Usable => &["sync"],
-    }
+        IndexState::Unreadable => return None,
+    })
 }
 
 async fn run(mut command: Command, workspace: &Path) -> Result<(), String> {
@@ -333,9 +352,16 @@ mod tests {
             write_index(dir, state, files).await;
             assert_eq!(index_state(dir).await, expected, "{state:?} {files}");
         }
-        assert_eq!(index_args(IndexState::Missing)[0], "init");
-        assert_eq!(index_args(IndexState::Unfinished), ["index"]);
-        assert_eq!(index_args(IndexState::Usable), ["sync"]);
+        assert_eq!(index_args(IndexState::Missing).unwrap()[0], "init");
+        assert_eq!(index_args(IndexState::Unfinished).unwrap(), ["index"]);
+        assert_eq!(index_args(IndexState::Usable).unwrap(), ["sync"]);
+
+        // Damaged: neither used nor touched.
+        let db = dir.join(".codegraph/codegraph.db");
+        std::fs::write(&db, "not a database, only text".repeat(100)).unwrap();
+        assert_eq!(index_state(dir).await, IndexState::Unreadable);
+        assert!(!is_usable(dir).await);
+        assert_eq!(index_args(IndexState::Unreadable), None);
     }
 
     #[cfg(unix)]
