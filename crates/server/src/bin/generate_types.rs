@@ -516,6 +516,7 @@ fn generate_types_content() -> String {
         services::services::code_index::CodeIndexStatus::decl(),
         db::models::commit_review::CommitReviewVerdict::decl(),
         services::services::commit_review::CommitReviewStatus::decl(),
+        services::services::commit_review::CommitPushBlock::decl(),
         services::services::commit_review::CommitReviewerState::decl(),
         services::services::commit_review::ReviewedCommit::decl(),
         services::services::commit_review::CommitReviewOverview::decl(),

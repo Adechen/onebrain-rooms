@@ -939,7 +939,7 @@ impl ChatRunner {
                 "   - Do not send another member a message that only acknowledges, agrees or says thanks; put it in `conclusion` instead.\n",
             );
             markdown.push_str(
-                "   - `review` is only for messages about reviewing Git commits: `requested` when you ask the receiver to review them, `passed` or `changes_requested` when you give your own verdict. A commit stays at `changes_requested` until you pass it, so when a later commit fixes your findings, list the earlier commits too.\n",
+                "   - `review` is only for messages about reviewing Git commits: `requested` when you ask the receiver to review them, `passed` or `changes_requested` when you give your own verdict. A `passed` counts only from a member whom another member asked with `requested`. A commit stays at `changes_requested` until you pass it, so when a later commit fixes your findings, list the earlier commits too.\n",
             );
         }
         markdown.push_str(

@@ -1508,7 +1508,14 @@ export enum CommitReviewVerdict { requested = "requested", passed = "passed", ch
 
 export enum CommitReviewStatus { unreviewed = "unreviewed", pending = "pending", changes_requested = "changes_requested", passed = "passed" }
 
-export type CommitReviewerState = { reviewer: string, verdict: CommitReviewVerdict, message_id: string | null, at: string, };
+export enum CommitPushBlock { no_upstream = "no_upstream", several_destinations = "several_destinations", other_destination = "other_destination", too_many_commits = "too_many_commits" }
+
+export type CommitReviewerState = { reviewer: string, verdict: CommitReviewVerdict, message_id: string | null, at: string,
+/**
+ * False for a pass nobody else asked this member for: worth knowing,
+ * but it does not make the commit pass.
+ */
+counted: boolean, };
 
 export type ReviewedCommit = { sha: string, subject: string, committed_at: string, status: CommitReviewStatus, reviewers: Array<CommitReviewerState>, };
 
@@ -1520,7 +1527,12 @@ has_repository: boolean, branch: string | null,
 /**
  * The remote branch a push goes to, such as `origin/main`.
  */
-upstream: string | null, head_sha: string | null,
+upstream: string | null,
+/**
+ * The repository that push reaches, such as `github.com/owner/repo`:
+ * what Git resolves the remote to, without credentials.
+ */
+destination: string | null, push_block: CommitPushBlock | null, head_sha: string | null,
 /**
  * The workspace has changes that no commit holds.
  */
@@ -1545,7 +1557,7 @@ export type MarkCommitReviewRequest = { commit_sha: string,
  */
 verdict: CommitReviewVerdict, };
 
-export type PushReviewedCommitsRequest = { expected_head_sha: string, expected_upstream: string, };
+export type PushReviewedCommitsRequest = { expected_head_sha: string, expected_upstream: string, expected_destination: string, };
 
 export type TeamPresetMemberSummary = { id: string, name: string, description: string, runner_type: string | null, recommended_model: string | null, is_builtin: boolean, enabled: boolean, };
 

@@ -88,10 +88,11 @@ export function CommitReviewSheet({
 
   const push = (andPackage: boolean) =>
     run(async () => {
-      if (!overview?.head_sha || !overview.upstream) return;
+      if (!overview?.head_sha || !overview.upstream || !overview.destination) return;
       const request = {
         expected_head_sha: overview.head_sha,
         expected_upstream: overview.upstream,
+        expected_destination: overview.destination,
       };
       await ask(() => commitReviewApi.push(sessionId, request));
       if (andPackage && selectedProjectId) {
@@ -141,15 +142,18 @@ export function CommitReviewSheet({
 
         {overview?.has_repository && (
           <p className="ui-sheet-hint">
-            {overview.upstream
-              ? t('review.panel.target', { branch: overview.branch ?? '-', target: overview.upstream })
-              : t('review.panel.noUpstream')}
+            {overview.upstream && overview.destination &&
+              t('review.panel.target', {
+                branch: overview.branch ?? '-',
+                target: `${overview.upstream} (${overview.destination})`,
+              })}
+            {overview.push_block && ` ${t(`review.block.${overview.push_block}`)}`}
             {overview.dirty && ` ${t('review.panel.dirty')}`}
-            {overview.truncated && ` ${t('review.panel.truncated')}`}
+            {overview.truncated && ` ${t('review.panel.truncated', { count: commits.length })}`}
           </p>
         )}
 
-        {onMac && overview?.upstream && commits.length > 0 && (
+        {onMac && overview && !overview.push_block && commits.length > 0 && (
           <div className="ui-build-actions">
             <button
               type="button"
@@ -190,10 +194,10 @@ export function CommitReviewSheet({
               <span className="ui-review-subject">{commit.subject}</span>
               <span className="ui-audit-meta ui-review-meta">
                 {commit.reviewers.map((state) => (
-                  <span key={state.reviewer}>
+                  <span key={state.reviewer} title={time(state.at)}>
                     {state.reviewer === 'you' ? t('review.panel.you') : state.reviewer}
                     {': '}
-                    {t(`review.verdict.${state.verdict}`)}
+                    {t(state.counted ? `review.verdict.${state.verdict}` : 'review.verdict.notAsked')}
                   </span>
                 ))}
                 {commit.status !== 'passed' && (

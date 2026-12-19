@@ -5,6 +5,7 @@
 //! Nothing here pushes on its own; only an explicit request does.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -17,14 +18,17 @@ use db::models::{
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use thiserror::Error;
-use tokio::process::Command;
+use tokio::{process::Command, sync::Mutex};
 use ts_rs::TS;
 use uuid::Uuid;
 
 /// The name the user's own verdicts are stored under.
 pub const USER_REVIEWER: &str = "you";
-/// Commits listed when the branch has that many to push.
-const MAX_COMMITS: usize = 100;
+/// Commits listed of a branch without an upstream, only to look at.
+const MAX_RECENT_COMMITS: usize = 100;
+/// Commits to push that are listed and checked. A branch further ahead than
+/// this is pushed from a terminal.
+const MAX_UNPUSHED_COMMITS: usize = 1000;
 /// Commits one message may name.
 const MAX_COMMITS_PER_REVIEW: usize = 50;
 /// Reading a repository never takes this long.
@@ -47,7 +51,7 @@ pub enum CommitReviewError {
     #[error("not every commit has passed review")]
     NotReviewed,
     #[error("git: {0}")]
-    Git(String),
+    Git(&'static str),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -70,6 +74,23 @@ pub struct CommitReviewerState {
     pub verdict: CommitReviewVerdict,
     pub message_id: Option<Uuid>,
     pub at: String,
+    /// False for a pass nobody else asked this member for: worth knowing,
+    /// but it does not make the commit pass.
+    pub counted: bool,
+}
+
+/// Why the branch cannot be pushed from here, whatever the reviews say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(use_ts_enum)]
+pub enum CommitPushBlock {
+    NoUpstream,
+    /// The remote pushes to several places at once.
+    SeveralDestinations,
+    /// The remote pushes to another repository than it fetches from, so the
+    /// commits missing there are not known.
+    OtherDestination,
+    TooManyCommits,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -88,6 +109,10 @@ pub struct CommitReviewOverview {
     pub branch: Option<String>,
     /// The remote branch a push goes to, such as `origin/main`.
     pub upstream: Option<String>,
+    /// The repository that push reaches, such as `github.com/owner/repo`:
+    /// what Git resolves the remote to, without credentials.
+    pub destination: Option<String>,
+    pub push_block: Option<CommitPushBlock>,
     pub head_sha: Option<String>,
     /// The workspace has changes that no commit holds.
     pub dirty: bool,
@@ -112,6 +137,7 @@ pub struct MarkCommitReviewRequest {
 pub struct PushReviewedCommitsRequest {
     pub expected_head_sha: String,
     pub expected_upstream: String,
+    pub expected_destination: String,
 }
 
 /// The `review` of a protocol `send` item.
@@ -166,6 +192,10 @@ pub async fn record_note(
     if reviewer.eq_ignore_ascii_case(USER_REVIEWER) {
         return Ok(0);
     }
+    // Nobody reviews for themselves.
+    if note.verdict == CommitReviewVerdict::Requested && reviewer.eq_ignore_ascii_case(sender) {
+        return Ok(0);
+    }
     let mut recorded = 0;
     for commit in &note.commits {
         let mut sha = None;
@@ -200,7 +230,9 @@ pub async fn record_note(
 ///
 /// Each reviewer's latest row counts, so asking again after a fix puts a
 /// reviewer back to pending. The user's verdict settles everything before
-/// it. A member who asked for the review cannot pass the commit.
+/// it. A member's pass counts only when another member asked them for it
+/// before, and never for a member who asked for a review of the commit: else
+/// whoever wrote a commit could pass it alone.
 pub fn summarize(rows: &[&CommitReview]) -> (CommitReviewStatus, Vec<CommitReviewerState>) {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let asked = |name: &str| {
@@ -209,10 +241,23 @@ pub fn summarize(rows: &[&CommitReview]) -> (CommitReviewStatus, Vec<CommitRevie
         })
     };
     let mut reviewers: Vec<CommitReviewerState> = Vec::new();
-    for row in rows {
-        if same(&row.reviewer, USER_REVIEWER) {
+    for (index, row) in rows.iter().enumerate() {
+        let by_user = same(&row.reviewer, USER_REVIEWER);
+        let counted = by_user
+            || row.verdict != CommitReviewVerdict::Passed
+            || (!asked(&row.reviewer)
+                && rows[..index].iter().any(|earlier| {
+                    earlier.verdict == CommitReviewVerdict::Requested
+                        && same(&earlier.reviewer, &row.reviewer)
+                }));
+        if by_user {
             reviewers.clear();
-        } else if row.verdict == CommitReviewVerdict::Passed && asked(&row.reviewer) {
+        } else if !counted
+            && reviewers
+                .iter()
+                .any(|state| state.counted && same(&state.reviewer, &row.reviewer))
+        {
+            // It does not take back an open request or a finding either.
             continue;
         }
         reviewers.retain(|state| !same(&state.reviewer, &row.reviewer));
@@ -221,9 +266,14 @@ pub fn summarize(rows: &[&CommitReview]) -> (CommitReviewStatus, Vec<CommitRevie
             verdict: row.verdict,
             message_id: row.message_id,
             at: row.created_at.clone(),
+            counted,
         });
     }
-    let any = |verdict| reviewers.iter().any(|state| state.verdict == verdict);
+    let any = |verdict| {
+        reviewers
+            .iter()
+            .any(|state| state.counted && state.verdict == verdict)
+    };
     let status = if any(CommitReviewVerdict::ChangesRequested) {
         CommitReviewStatus::ChangesRequested
     } else if any(CommitReviewVerdict::Requested) {
@@ -249,7 +299,16 @@ pub async fn overview(
     };
     overview.has_repository = true;
     overview.branch = read(&workspace, &["symbolic-ref", "--short", "--quiet", "HEAD"]).await;
-    overview.upstream = upstream(&workspace).await.map(|upstream| upstream.name);
+    match upstream(&workspace).await {
+        Some(upstream) => {
+            match destination(&workspace, &upstream.remote).await {
+                Ok(destination) => overview.destination = Some(destination),
+                Err(block) => overview.push_block = Some(block),
+            }
+            overview.upstream = Some(upstream.name);
+        }
+        None => overview.push_block = Some(CommitPushBlock::NoUpstream),
+    }
     overview.dirty = !git(
         &workspace,
         &["--no-optional-locks", "status", "--porcelain"],
@@ -259,11 +318,11 @@ pub async fn overview(
     .trim()
     .is_empty();
 
-    let range = match overview.upstream {
-        Some(_) => format!("@{{upstream}}..{head}"),
-        None => head.clone(),
+    let (range, max_commits) = match overview.upstream {
+        Some(_) => (format!("@{{upstream}}..{head}"), MAX_UNPUSHED_COMMITS),
+        None => (head.clone(), MAX_RECENT_COMMITS),
     };
-    let limit = format!("--max-count={}", MAX_COMMITS + 1);
+    let limit = format!("--max-count={}", max_commits + 1);
     let log = git(
         &workspace,
         &["log", "--format=%H%x1f%cI%x1f%s", &limit, &range, "--"],
@@ -273,15 +332,17 @@ pub async fn overview(
     overview.head_sha = Some(head);
 
     let rows = CommitReview::list_for_session(pool, session.id).await?;
+    let mut by_commit: HashMap<&str, Vec<&CommitReview>> = HashMap::new();
+    for row in &rows {
+        by_commit.entry(&row.commit_sha).or_default().push(row);
+    }
     for line in log.lines() {
         let mut fields = line.splitn(3, '\u{1f}');
         let (Some(sha), Some(at), Some(subject)) = (fields.next(), fields.next(), fields.next())
         else {
             continue;
         };
-        let of_commit: Vec<&CommitReview> =
-            rows.iter().filter(|row| row.commit_sha == sha).collect();
-        let (status, reviewers) = summarize(&of_commit);
+        let (status, reviewers) = summarize(by_commit.get(sha).map_or(&[], Vec::as_slice));
         overview.commits.push(ReviewedCommit {
             sha: sha.to_string(),
             subject: subject.to_string(),
@@ -290,10 +351,12 @@ pub async fn overview(
             reviewers,
         });
     }
-    overview.truncated = overview.commits.len() > MAX_COMMITS;
-    overview.commits.truncate(MAX_COMMITS);
-    overview.ready_to_push = overview.upstream.is_some()
-        && !overview.truncated
+    overview.truncated = overview.commits.len() > max_commits;
+    overview.commits.truncate(max_commits);
+    if overview.truncated && overview.push_block.is_none() {
+        overview.push_block = Some(CommitPushBlock::TooManyCommits);
+    }
+    overview.ready_to_push = overview.push_block.is_none()
         && !overview.commits.is_empty()
         && overview
             .commits
@@ -339,13 +402,23 @@ pub async fn push(
     session: &ChatSession,
     request: &PushReviewedCommitsRequest,
 ) -> Result<(), CommitReviewError> {
+    /// One push at a time; the next one then sees what this one did.
+    static PUSHING: Mutex<()> = Mutex::const_new(());
+
     let workspace = session_workspace(session).ok_or(CommitReviewError::NoWorkspace)?;
+    let _pushing = PUSHING.lock().await;
+    // Hooks and credential helpers are found where the user's terminal does.
+    // Asking the shell is slow, so only a push does it, and before the checks
+    // so that nothing slow comes between them and the push.
+    let path = utils::shell::user_path().await;
     let overview = overview(pool, session).await?;
     let upstream = upstream(&workspace)
         .await
         .ok_or(CommitReviewError::NoUpstream)?;
+    let destination = destination(&workspace, &upstream.remote).await.ok();
     if overview.head_sha.as_deref() != Some(request.expected_head_sha.as_str())
         || upstream.name != request.expected_upstream
+        || destination.as_deref() != Some(request.expected_destination.as_str())
     {
         return Err(CommitReviewError::Stale);
     }
@@ -357,12 +430,18 @@ pub async fn push(
     }
     // The exact commit that was checked, not whatever HEAD is by now.
     let refspec = format!("{}:{}", request.expected_head_sha, upstream.remote_ref);
-    // Hooks and credential helpers are found where the user's terminal does.
-    // Asking the shell is slow, so only a push does it.
-    let path = utils::shell::user_path().await;
+    // Only that commit: the user's settings may add tags or submodules.
+    let args = [
+        "push",
+        "--no-follow-tags",
+        "--recurse-submodules=check",
+        "--",
+        &upstream.remote,
+        &refspec,
+    ];
     git_with_path(
         &workspace,
-        &["push", "--", &upstream.remote, &refspec],
+        &args,
         PUSH_TIME_LIMIT,
         Some(&path)
             .filter(|path| !path.is_empty())
@@ -415,6 +494,70 @@ async fn upstream(workspace: &Path) -> Option<Upstream> {
     Some(upstream)
 }
 
+/// The one repository a push to `remote` reaches. Its name alone does not
+/// tell: `pushurl` and `pushInsteadOf` may send a push elsewhere.
+async fn destination(workspace: &Path, remote: &str) -> Result<String, CommitPushBlock> {
+    let urls = |push: bool| async move {
+        let mut args = vec!["remote", "get-url", "--all"];
+        if push {
+            args.push("--push");
+        }
+        args.extend(["--", remote]);
+        read(workspace, &args).await.unwrap_or_default()
+    };
+    let (push, fetch) = (urls(true).await, urls(false).await);
+    let mut push = push.lines();
+    let destination = push.next().and_then(repository_of);
+    if push.next().is_some() {
+        return Err(CommitPushBlock::SeveralDestinations);
+    }
+    // Git fetches from the first URL only.
+    match destination {
+        Some(to) if fetch.lines().next().and_then(repository_of).as_ref() == Some(&to) => Ok(to),
+        _ => Err(CommitPushBlock::OtherDestination),
+    }
+}
+
+/// `host/path` of a remote URL, or the path of a local one, so the same
+/// repository over HTTPS and SSH reads the same. Never holds credentials.
+fn repository_of(url: &str) -> Option<String> {
+    let url = url.trim();
+    // `helper::address` runs a remote helper; what it reaches is unknown.
+    if url.is_empty() || url.contains("::") {
+        return None;
+    }
+    let (host, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let (host, path) = rest.split_once('/')?;
+        if scheme.eq_ignore_ascii_case("file") {
+            (None, format!("/{path}"))
+        } else {
+            (Some(host), path.to_string())
+        }
+    } else {
+        // `user@host:path`, but not a local path or a Windows drive.
+        match url.split_once(':') {
+            Some((host, path)) if host.len() > 1 && !host.contains(['/', '\\']) => {
+                (Some(host), path.to_string())
+            }
+            _ => (None, url.to_string()),
+        }
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some(match host {
+        Some(host) => {
+            let host = host.rsplit('@').next().unwrap_or_default();
+            format!(
+                "{}/{}",
+                host.to_ascii_lowercase(),
+                path.trim_start_matches('/')
+            )
+        }
+        None => path.to_string(),
+    })
+}
+
 async fn resolve_commit(workspace: &Path, sha: &str) -> Option<String> {
     let spec = format!("{sha}^{{commit}}");
     read(workspace, &["rev-parse", "--verify", "--quiet", &spec]).await
@@ -449,6 +592,8 @@ async fn git_with_path(
         .current_dir(workspace)
         // Never wait for a person at a prompt no one can see.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // `failure` reads the English messages.
+        .env("LC_MESSAGES", "C")
         .stdin(Stdio::null())
         .kill_on_drop(true);
     if let Some(path) = path {
@@ -456,14 +601,54 @@ async fn git_with_path(
     }
     let output = tokio::time::timeout(limit, command.output())
         .await
-        .map_err(|_| CommitReviewError::Git("timed out".to_string()))?
-        .map_err(|err| CommitReviewError::Git(err.to_string()))?;
+        .map_err(|_| CommitReviewError::Git("it took too long and was stopped"))?
+        .map_err(|err| {
+            tracing::warn!(error = %err, "git did not start");
+            CommitReviewError::Git("it could not be started")
+        })?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let (message, _) = crate::services::brain_redact::redact(stderr.trim());
-    Err(CommitReviewError::Git(message))
+    Err(CommitReviewError::Git(failure(&stderr)))
+}
+
+/// What went wrong, in words of our own: hooks and credential helpers write
+/// to stderr too, and what they print may be private.
+fn failure(stderr: &str) -> &'static str {
+    let stderr = stderr.to_ascii_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| stderr.contains(part));
+    if has(&["(non-fast-forward)", "(fetch first)", "(stale info)"]) {
+        "the remote branch has commits this one lacks; pull them first"
+    } else if has(&["[remote rejected]", "protected branch"]) {
+        "the remote refused the branch, for example because it is protected"
+    } else if has(&[
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "permission denied",
+        "permission to ",
+        "error: 403",
+        "host key verification failed",
+    ]) {
+        "the remote did not accept this Mac's credentials"
+    } else if has(&[
+        "could not resolve host",
+        "failed to connect",
+        "couldn't connect",
+        "connection refused",
+        "connection timed out",
+        "network is unreachable",
+    ]) {
+        "the remote could not be reached"
+    } else if has(&[
+        "repository not found",
+        "does not appear to be a git repository",
+    ]) {
+        "the remote repository was not found, or this Mac may not see it"
+    } else {
+        "the command failed; run it in a terminal to see why"
+    }
 }
 
 #[cfg(test)]
@@ -520,6 +705,66 @@ mod tests {
         // A later finding still counts.
         rows.push(row("codex", "codex", ChangesRequested));
         assert_eq!(status(&rows), CommitReviewStatus::ChangesRequested);
+    }
+
+    #[test]
+    fn a_pass_nobody_else_asked_for_is_shown_but_does_not_count() {
+        use CommitReviewVerdict::*;
+        // Whoever wrote the commit passes it, alone or by asking themselves.
+        for rows in [
+            vec![row("claude", "claude", Passed)],
+            vec![
+                row("claude", "claude", Requested),
+                row("claude", "claude", Passed),
+            ],
+            // The request has to come first.
+            vec![
+                row("codex", "codex", Passed),
+                row("codex", "claude", Requested),
+            ],
+        ] {
+            assert_ne!(status(&rows), CommitReviewStatus::Passed, "{rows:?}");
+        }
+        let alone = row("claude", "claude", Passed);
+        let (status_alone, states) = summarize(&[&alone]);
+        assert_eq!(status_alone, CommitReviewStatus::Unreviewed);
+        assert!(!states[0].counted);
+        // Nor does it take back a finding.
+        let rows = [
+            row("codex", "codex", ChangesRequested),
+            row("codex", "codex", Passed),
+        ];
+        assert_eq!(status(&rows), CommitReviewStatus::ChangesRequested);
+    }
+
+    #[test]
+    fn a_destination_is_the_repository_without_credentials() {
+        for url in [
+            "https://github.com/o/r.git",
+            "https://me:secret@GitHub.com/o/r/",
+            "https://github.com/o/r.git?token=secret",
+            "ssh://git@github.com/o/r.git",
+            "git@github.com:o/r.git",
+        ] {
+            assert_eq!(
+                repository_of(url).as_deref(),
+                Some("github.com/o/r"),
+                "{url}"
+            );
+        }
+        assert_eq!(repository_of("/srv/r.git").as_deref(), Some("/srv/r"));
+        assert_eq!(
+            repository_of("file:///srv/r.git").as_deref(),
+            Some("/srv/r")
+        );
+        assert_eq!(repository_of("ext::sh -c x"), None);
+    }
+
+    #[test]
+    fn a_git_failure_never_repeats_what_was_printed() {
+        assert!(failure("! [rejected] a -> b (fetch first)").contains("pull"));
+        assert!(failure("fatal: Authentication failed for 'https://x'").contains("credentials"));
+        assert!(!failure("hook: private thing").contains("private"));
     }
 
     #[test]
@@ -593,6 +838,16 @@ mod tests {
         };
         let places = [work.clone()];
         let message = Uuid::new_v4();
+        let asked = ReviewNote {
+            commits: vec![one.clone()],
+            verdict: CommitReviewVerdict::Requested,
+        };
+        for (target, count) in [("codex", 1), ("claude", 0)] {
+            let recorded = record_note(
+                &pool, session_id, &places, "claude", target, &asked, message,
+            );
+            assert_eq!(recorded.await.unwrap(), count);
+        }
         // A commit this repository does not have is skipped.
         let note = passed(&[&one[..7], "0123456"]);
         let recorded = record_note(
@@ -622,6 +877,7 @@ mod tests {
         let request = |head: &str, upstream: &str| PushReviewedCommitsRequest {
             expected_head_sha: head.to_string(),
             expected_upstream: upstream.to_string(),
+            expected_destination: remote_path.trim_end_matches(".git").to_string(),
         };
         assert!(matches!(
             push(&pool, &session, &request(&two, "fork/shared")).await,
@@ -638,9 +894,33 @@ mod tests {
                 Err(CommitReviewError::Stale)
             ));
         }
+        // The same remote name, but a push would go elsewhere.
+        let other = root.path().join("other.git");
+        let other_path = other.to_str().unwrap();
+        run_git(root.path(), &["init", "-q", "--bare", other_path]).await;
+        let set_push_url = ["remote", "set-url", "--push", "fork", other_path];
+        run_git(&work, &set_push_url).await;
+        let seen = overview(&pool, &session).await.unwrap();
+        assert_eq!(seen.push_block, Some(CommitPushBlock::OtherDestination));
+        assert!(!seen.ready_to_push && seen.destination.is_none());
+        let add_push_url = ["remote", "set-url", "--add", "--push", "fork", remote_path];
+        run_git(&work, &add_push_url).await;
+        let seen = overview(&pool, &session).await.unwrap();
+        assert_eq!(seen.push_block, Some(CommitPushBlock::SeveralDestinations));
+        assert!(matches!(
+            push(&pool, &session, &request(&two, "fork/shared")).await,
+            Err(CommitReviewError::Stale)
+        ));
+        assert_eq!(run_git(&other, &["for-each-ref"]).await, "");
+        run_git(&work, &["config", "--unset-all", "remote.fork.pushurl"]).await;
+
+        // Tags stay here, even when the user's settings push them along.
+        run_git(&work, &["config", "push.followTags", "true"]).await;
+        run_git(&work, &["tag", "-a", "v1", "-m", "v1"]).await;
         push(&pool, &session, &request(&two, "fork/shared"))
             .await
             .unwrap();
+        assert_eq!(run_git(&remote, &["tag"]).await, "");
         assert_eq!(run_git(&remote, &["rev-parse", "shared"]).await, two);
         let seen = overview(&pool, &session).await.unwrap();
         assert!(seen.commits.is_empty() && !seen.ready_to_push);
