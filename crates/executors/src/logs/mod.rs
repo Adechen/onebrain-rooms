@@ -158,6 +158,10 @@ pub struct TokenUsageInfo {
     pub snapshot_reasoning_output_tokens: Option<u32>,
     #[serde(default)]
     pub snapshot_cache_read_tokens: Option<u32>,
+    /// Tokens the latest request held in the model's context, cached ones
+    /// included; compare with `model_context_window`.
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
     #[serde(default)]
     pub is_estimated: bool,
 }

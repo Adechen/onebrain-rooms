@@ -87,6 +87,8 @@ pub fn normalize_logs(msg_store: Arc<MsgStore>, worktree_path: &Path) {
         let mut current_turn_boundary = AcpCurrentTurnBoundary::default();
         let mut streaming: StreamingState = StreamingState::default();
         let mut tool_states: ToolStates = HashMap::new();
+        // Tokens in the context and its size, when the agent reports them.
+        let mut context_usage: Option<(u32, u32)> = None;
 
         // Use stdout_lines_stream_until_close to ensure we process all stdout,
         // including error messages that may arrive just before Finished signal.
@@ -313,6 +315,7 @@ pub fn normalize_logs(msg_store: Arc<MsgStore>, worktree_path: &Path) {
                     AcpEvent::Usage(usage) => {
                         let used = usage.used.min(u32::MAX as u64) as u32;
                         let size = usage.size.min(u32::MAX as u64) as u32;
+                        context_usage = Some((used, size));
                         let idx = entry_index.next();
                         let entry = NormalizedEntry {
                             timestamp: None,
@@ -334,6 +337,7 @@ pub fn normalize_logs(msg_store: Arc<MsgStore>, worktree_path: &Path) {
                                     snapshot_output_tokens: None,
                                     snapshot_reasoning_output_tokens: None,
                                     snapshot_cache_read_tokens: None,
+                                    context_tokens: Some(used),
                                     is_estimated: false,
                                 },
                             ),
@@ -342,7 +346,14 @@ pub fn normalize_logs(msg_store: Arc<MsgStore>, worktree_path: &Path) {
                         };
                         msg_store.push_patch(ConversationPatch::add_normalized_entry(idx, entry));
                     }
-                    AcpEvent::TokenUsage(usage) => {
+                    AcpEvent::TokenUsage(mut usage) => {
+                        // This entry replaces the one above as the latest.
+                        if let Some((used, size)) = context_usage {
+                            usage.context_tokens = Some(used);
+                            if usage.model_context_window == 0 {
+                                usage.model_context_window = size;
+                            }
+                        }
                         let idx = entry_index.next();
                         let entry = NormalizedEntry {
                             timestamp: None,

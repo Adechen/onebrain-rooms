@@ -7,7 +7,7 @@ use std::{
 use codex_app_server_protocol::{
     CommandExecutionStatus, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse,
     McpToolCallResult, McpToolCallStatus, PatchApplyStatus, PatchChangeKind, ServerNotification,
-    ServerRequest, ThreadItem, ThreadResumeResponse, ThreadStartResponse,
+    ServerRequest, ThreadItem, ThreadResumeResponse, ThreadStartResponse, TokenUsageBreakdown,
     TurnCompletedNotification, TurnPlanStepStatus, TurnStatus,
 };
 use codex_protocol::{
@@ -331,6 +331,9 @@ struct LogState {
     current_model_id: Option<String>,
     current_provider_id: Option<String>,
     current_thread_id: Option<String>,
+    turn_started: bool,
+    /// The thread's total before this run.
+    usage_before_run: Option<TokenUsageBreakdown>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -360,6 +363,8 @@ impl LogState {
             current_model_id: None,
             current_provider_id: None,
             current_thread_id: None,
+            turn_started: false,
+            usage_before_run: None,
         }
     }
 
@@ -1294,6 +1299,9 @@ pub fn normalize_logs(msg_store: Arc<MsgStore>, worktree_path: &Path) {
                                         snapshot_cache_read_tokens: Some(nonnegative_i64_to_u32(
                                             total.cached_input_tokens,
                                         )),
+                                        context_tokens: Some(nonnegative_i64_to_u32(
+                                            last.total_tokens,
+                                        )),
                                         // Now accurate: input + output only
                                         is_estimated: false,
                                     },
@@ -1440,6 +1448,20 @@ fn handle_jsonrpc_request(
     }
 }
 
+fn usage_difference(
+    total: &TokenUsageBreakdown,
+    before: &TokenUsageBreakdown,
+) -> TokenUsageBreakdown {
+    TokenUsageBreakdown {
+        total_tokens: total.total_tokens - before.total_tokens,
+        input_tokens: total.input_tokens - before.input_tokens,
+        cached_input_tokens: total.cached_input_tokens - before.cached_input_tokens,
+        cache_write_input_tokens: total.cache_write_input_tokens - before.cache_write_input_tokens,
+        output_tokens: total.output_tokens - before.output_tokens,
+        reasoning_output_tokens: total.reasoning_output_tokens - before.reasoning_output_tokens,
+    }
+}
+
 fn handle_server_notification(
     server_notification: ServerNotification,
     state: &mut LogState,
@@ -1448,6 +1470,7 @@ fn handle_server_notification(
     worktree_path: &str,
 ) {
     match server_notification {
+        ServerNotification::TurnStarted(_) => state.turn_started = true,
         ServerNotification::ThreadStarted(payload) => {
             if let Some(path) = payload.thread.path.clone()
                 && let Ok(session_id) = SessionHandler::extract_session_id_from_rollout_path(path)
@@ -1579,9 +1602,21 @@ fn handle_server_notification(
         ServerNotification::ThreadTokenUsageUpdated(payload) => {
             let last = payload.token_usage.last;
             let total = payload.token_usage.total;
-            let input = nonnegative_i64_to_u32(last.input_tokens);
-            let output = nonnegative_i64_to_u32(last.output_tokens);
-            let billable_tokens = input + output;
+            // Resuming a thread first repeats the usage of its earlier turn.
+            if !state.turn_started {
+                state.usage_before_run = Some(total);
+                return;
+            }
+            // `last` is one request; the run is what the thread's total grew by.
+            let before = state
+                .usage_before_run
+                .get_or_insert_with(|| usage_difference(&total, &last));
+            let run = usage_difference(&total, before);
+            let input = nonnegative_i64_to_u32(run.input_tokens);
+            let output = nonnegative_i64_to_u32(run.output_tokens);
+            let cached = nonnegative_i64_to_u32(run.cached_input_tokens);
+            // Cached tokens are part of `input`, but cost about a tenth.
+            let billable_tokens = input.saturating_sub(cached).saturating_add(output);
             add_normalized_entry(
                 msg_store,
                 entry_index,
@@ -1597,9 +1632,9 @@ fn handle_server_notification(
                         input_tokens: Some(input),
                         output_tokens: Some(output),
                         reasoning_output_tokens: Some(nonnegative_i64_to_u32(
-                            last.reasoning_output_tokens,
+                            run.reasoning_output_tokens,
                         )),
-                        cache_read_tokens: Some(nonnegative_i64_to_u32(last.cached_input_tokens)),
+                        cache_read_tokens: Some(cached),
                         runtime_agent: Some("codex".to_string()),
                         runtime_model_id: state.current_model_id.clone(),
                         provider_id: state
@@ -1617,6 +1652,7 @@ fn handle_server_notification(
                         snapshot_cache_read_tokens: Some(nonnegative_i64_to_u32(
                             total.cached_input_tokens,
                         )),
+                        context_tokens: Some(nonnegative_i64_to_u32(last.total_tokens)),
                         is_estimated: false,
                     }),
                     content: format!(
@@ -2854,6 +2890,111 @@ mod tests {
         );
         assert_eq!(context.model_id.as_deref(), Some("gpt-5-codex"));
         assert_eq!(context.provider_id.as_deref(), Some("openai"));
+    }
+
+    fn usage_line(total: (i64, i64, i64), last: (i64, i64, i64)) -> String {
+        let breakdown = |(input, cached, output): (i64, i64, i64)| {
+            serde_json::json!({
+                "totalTokens": input + output,
+                "inputTokens": input,
+                "cachedInputTokens": cached,
+                "outputTokens": output,
+                "reasoningOutputTokens": 0
+            })
+        };
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "tokenUsage": {
+                    "total": breakdown(total),
+                    "last": breakdown(last),
+                    "modelContextWindow": 258_400
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn turn_started_line() -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "turn/started",
+            "params": {
+                "threadId": "thread-1",
+                "turn": { "id": "turn-1", "items": [], "status": "inProgress", "error": null }
+            }
+        })
+        .to_string()
+    }
+
+    async fn token_usage_after(
+        lines: &[String],
+        last_input: u32,
+    ) -> Vec<crate::logs::TokenUsageInfo> {
+        let msg_store = std::sync::Arc::new(MsgStore::new());
+        super::normalize_logs(msg_store.clone(), std::path::Path::new("E:/workspace"));
+        tokio::task::yield_now().await;
+        for line in lines {
+            msg_store.push_stdout(format!("{line}\n"));
+        }
+        msg_store.push_finished();
+        assert!(
+            eventually_has_normalized_entry(&msg_store, |entry| matches!(
+                &entry.entry_type,
+                NormalizedEntryType::TokenUsageInfo(usage) if usage.input_tokens == Some(last_input)
+            ))
+            .await
+        );
+        normalized_entries_from_history(&msg_store)
+            .into_iter()
+            .filter_map(|entry| match entry.entry_type {
+                NormalizedEntryType::TokenUsageInfo(usage) => Some(usage),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn token_usage_of_a_resumed_thread_leaves_out_earlier_turns() {
+        let usages = token_usage_after(
+            &[
+                usage_line((1_000, 600, 50), (400, 300, 20)),
+                turn_started_line(),
+                usage_line((1_500, 1_000, 80), (500, 400, 30)),
+                usage_line((2_100, 1_500, 120), (600, 500, 40)),
+            ],
+            1_100,
+        )
+        .await;
+
+        // The replayed usage is not an entry of this run.
+        assert_eq!(usages.len(), 2);
+        let last = usages.last().unwrap();
+        assert_eq!(last.cache_read_tokens, Some(900));
+        assert_eq!(last.output_tokens, Some(70));
+        assert_eq!(last.total_tokens, 270);
+        assert_eq!(last.context_tokens, Some(640));
+    }
+
+    #[tokio::test]
+    async fn token_usage_of_a_new_thread_counts_from_its_first_request() {
+        let usages = token_usage_after(
+            &[
+                turn_started_line(),
+                usage_line((500, 0, 30), (500, 0, 30)),
+                usage_line((1_100, 400, 70), (600, 400, 40)),
+            ],
+            1_100,
+        )
+        .await;
+
+        assert_eq!(usages[0].input_tokens, Some(500));
+        let last = usages.last().unwrap();
+        assert_eq!(last.cache_read_tokens, Some(400));
+        assert_eq!(last.total_tokens, 770);
     }
 
     #[test]

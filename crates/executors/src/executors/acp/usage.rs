@@ -182,6 +182,7 @@ impl AcpTokenUsageAccumulator {
                 .then_some(reasoning_output_tokens)
                 .flatten(),
             snapshot_cache_read_tokens: is_snapshot.then_some(cache_read_tokens).flatten(),
+            context_tokens: None,
             is_estimated: false,
         }
     }

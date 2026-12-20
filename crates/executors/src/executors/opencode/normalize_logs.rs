@@ -130,6 +130,7 @@ pub fn normalize_logs(msg_store: Arc<MsgStore>, worktree_path: &Path) {
                                 snapshot_output_tokens: None,
                                 snapshot_reasoning_output_tokens: None,
                                 snapshot_cache_read_tokens: None,
+                                context_tokens: None,
                                 is_estimated: false,
                             }),
                             content: format!(

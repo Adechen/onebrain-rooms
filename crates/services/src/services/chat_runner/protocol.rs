@@ -309,6 +309,7 @@ impl ChatRunner {
                 "snapshot_output_tokens": token_usage.snapshot_output_tokens,
                 "snapshot_reasoning_output_tokens": token_usage.snapshot_reasoning_output_tokens,
                 "snapshot_cache_read_tokens": token_usage.snapshot_cache_read_tokens,
+                "context_tokens": token_usage.context_tokens,
                 "is_estimated": token_usage.is_estimated,
             });
         }

@@ -665,10 +665,46 @@ pub struct ClaudeLogProcessor {
     // Main model name (excluding subagents). Only used internally for context window tracking.
     main_model_name: Option<String>,
     main_model_context_window: u32,
-    context_tokens_used: u32,
-    input_tokens: u32,
-    output_tokens: u32,
-    cache_read_tokens: u32,
+    /// Usage of the turns that reported their result.
+    finished_usage: RequestUsage,
+    /// Usage of the finished requests of the turn going on.
+    turn_usage: RequestUsage,
+    /// Usage of the latest request; a later delta of it replaces this.
+    request_usage: RequestUsage,
+    /// The latest request is already part of the sums above.
+    request_counted: bool,
+}
+
+/// Tokens of one or more requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RequestUsage {
+    /// Not read from the cache, so including what was written to it.
+    input: u64,
+    output: u64,
+    cache_read: u64,
+}
+
+impl RequestUsage {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(other.input),
+            output: self.output.saturating_add(other.output),
+            cache_read: self.cache_read.saturating_add(other.cache_read),
+        }
+    }
+}
+
+impl From<&ClaudeUsage> for RequestUsage {
+    fn from(usage: &ClaudeUsage) -> Self {
+        Self {
+            input: usage
+                .input_tokens
+                .unwrap_or(0)
+                .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0)),
+            output: usage.output_tokens.unwrap_or(0),
+            cache_read: usage.cache_read_input_tokens.unwrap_or(0),
+        }
+    }
 }
 
 impl ClaudeLogProcessor {
@@ -687,10 +723,10 @@ impl ClaudeLogProcessor {
             streaming_message_id: None,
             last_assistant_message: None,
             main_model_context_window: DEFAULT_CLAUDE_CONTEXT_WINDOW,
-            context_tokens_used: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
+            finished_usage: RequestUsage::default(),
+            turn_usage: RequestUsage::default(),
+            request_usage: RequestUsage::default(),
+            request_counted: true,
         }
     }
 
@@ -1549,6 +1585,11 @@ impl ClaudeLogProcessor {
                 ..
             } => match event {
                 ClaudeStreamEvent::MessageStart { message } => {
+                    // The request before this one is complete.
+                    if parent_tool_use_id.is_none() && !self.request_counted {
+                        self.turn_usage = self.turn_usage.plus(self.request_usage);
+                        self.request_counted = true;
+                    }
                     if message.role == "assistant" {
                         if let Some(patch) = extract_model_name(self, message, entry_index_provider)
                         {
@@ -1602,17 +1643,8 @@ impl ClaudeLogProcessor {
                     if parent_tool_use_id.is_none()
                         && let Some(usage) = usage
                     {
-                        // 只统计实际计费token：input_tokens + output_tokens
-                        // cache_read_input_tokens 计费很低（约1/10），不计入总量
-                        let input_tokens = usage.input_tokens.unwrap_or(0);
-                        let output_tokens = usage.output_tokens.unwrap_or(0);
-                        let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
-                        let total_tokens = input_tokens + output_tokens;
-                        self.context_tokens_used = total_tokens as u32;
-                        self.input_tokens = input_tokens as u32;
-                        self.output_tokens = output_tokens as u32;
-                        self.cache_read_tokens = cache_read as u32;
-
+                        self.request_usage = RequestUsage::from(usage);
+                        self.request_counted = false;
                         patches.push(self.add_token_usage_entry(entry_index_provider));
                     }
                 }
@@ -1629,10 +1661,21 @@ impl ClaudeLogProcessor {
                 subtype,
                 result,
                 origin,
+                usage,
                 ..
             } => {
                 // A background-notification turn is not part of the reply.
                 let background = protocol::is_background_origin(origin.as_ref());
+                // The result has the usage of its whole turn. Amp replays the
+                // results of earlier runs, which are not this one's.
+                if matches!(self.strategy, HistoryStrategy::Default)
+                    && let Some(usage) = usage
+                {
+                    self.finished_usage = self.finished_usage.plus(RequestUsage::from(usage));
+                    self.turn_usage = RequestUsage::default();
+                    self.request_counted = true;
+                    patches.push(self.add_token_usage_entry(entry_index_provider));
+                }
                 // get the real model context window and correct the context usage entry
                 if let Some(context_window) = model_usage.as_ref().and_then(|model_usage| {
                     self.main_model_name
@@ -1832,15 +1875,24 @@ impl ClaudeLogProcessor {
         &mut self,
         entry_index_provider: &EntryIndexProvider,
     ) -> json_patch::Patch {
+        let mut run = self.finished_usage.plus(self.turn_usage);
+        if !self.request_counted {
+            run = run.plus(self.request_usage);
+        }
+        let clamp = |count: u64| u32::try_from(count).unwrap_or(u32::MAX);
+        // Cache reads cost about a tenth, so the total leaves them out.
+        let total_tokens = clamp(run.input.saturating_add(run.output));
+        let request = self.request_usage;
+        let context_tokens = clamp(request.input + request.cache_read + request.output);
         let entry = NormalizedEntry {
             timestamp: None,
             entry_type: NormalizedEntryType::TokenUsageInfo(crate::logs::TokenUsageInfo {
-                total_tokens: self.context_tokens_used,
+                total_tokens,
                 model_context_window: self.main_model_context_window,
-                input_tokens: Some(self.input_tokens),
-                output_tokens: Some(self.output_tokens),
+                input_tokens: Some(clamp(run.input)),
+                output_tokens: Some(clamp(run.output)),
                 reasoning_output_tokens: None,
-                cache_read_tokens: Some(self.cache_read_tokens),
+                cache_read_tokens: Some(clamp(run.cache_read)),
                 runtime_agent: Some(
                     match self.strategy {
                         HistoryStrategy::Default => "claude_code",
@@ -1860,11 +1912,12 @@ impl ClaudeLogProcessor {
                 snapshot_output_tokens: None,
                 snapshot_reasoning_output_tokens: None,
                 snapshot_cache_read_tokens: None,
+                context_tokens: (context_tokens > 0).then_some(context_tokens),
                 is_estimated: false,
             }),
             content: format!(
-                "Tokens used: {} / Context window: {}",
-                self.context_tokens_used, self.main_model_context_window
+                "Tokens used: {total_tokens} / Context window: {}",
+                self.main_model_context_window
             ),
             metadata: None,
         };
@@ -2283,6 +2336,8 @@ pub struct ClaudeUsage {
     pub output_tokens: Option<u64>,
     #[serde(default, rename = "cache_read_input_tokens")]
     pub cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     pub service_tier: Option<String>,
 }
@@ -2784,6 +2839,54 @@ mod tests {
     fn normalize(json: &ClaudeJson, worktree: &str) -> Vec<NormalizedEntry> {
         let mut processor = ClaudeLogProcessor::new();
         normalize_helper(&mut processor, json, worktree)
+    }
+
+    #[test]
+    fn token_usage_covers_every_request_of_the_run() {
+        let provider = EntryIndexProvider::test_new();
+        let mut processor = ClaudeLogProcessor::new();
+        let mut latest = None;
+        let mut feed = |line: &str| {
+            let json: ClaudeJson = serde_json::from_str(line).unwrap();
+            for entry in patches_to_entries(&processor.normalize_entries(&json, "", &provider)) {
+                if let NormalizedEntryType::TokenUsageInfo(usage) = entry.entry_type {
+                    latest = Some(usage);
+                }
+            }
+            latest.clone()
+        };
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","role":"assistant","model":"claude","content":[]}}}"#;
+        let delta = |input: u32, created: u32, read: u32, output: u32| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"input_tokens":{input},"cache_creation_input_tokens":{created},"cache_read_input_tokens":{read},"output_tokens":{output}}}}}}}"#
+            )
+        };
+        feed(start);
+        // Two deltas of one request: the later one has the final counts.
+        feed(&delta(2, 100, 1000, 5));
+        feed(&delta(2, 100, 1000, 50));
+        feed(start);
+        let usage = feed(&delta(3, 10, 1100, 7)).unwrap();
+        assert_eq!(usage.input_tokens, Some(115));
+        assert_eq!(usage.output_tokens, Some(57));
+        assert_eq!(usage.cache_read_tokens, Some(2100));
+        assert_eq!(usage.total_tokens, 172);
+        // Only the latest request fills the context.
+        assert_eq!(usage.context_tokens, Some(3 + 10 + 1100 + 7));
+
+        // The result's own total replaces the sum of its turn.
+        let result = r#"{"type":"result","subtype":"success","usage":{"input_tokens":6,"cache_creation_input_tokens":110,"cache_read_input_tokens":2100,"output_tokens":60}}"#;
+        let usage = feed(result).unwrap();
+        assert_eq!(usage.input_tokens, Some(116));
+        assert_eq!(usage.output_tokens, Some(60));
+        assert_eq!(usage.context_tokens, Some(1120));
+
+        // A second turn of the same run adds to the first.
+        feed(start);
+        let usage = feed(&delta(1, 0, 1200, 4)).unwrap();
+        assert_eq!(usage.input_tokens, Some(117));
+        assert_eq!(usage.output_tokens, Some(64));
+        assert_eq!(usage.cache_read_tokens, Some(3300));
     }
 
     #[test]

@@ -674,6 +674,7 @@ impl ChatRunner {
                     "snapshot_reasoning_output_tokens",
                 ),
                 snapshot_cache_read_tokens: Self::u32_field(&value, "snapshot_cache_read_tokens"),
+                context_tokens: Self::u32_field(&value, "context_tokens"),
                 is_estimated: false,
             });
         }
@@ -761,6 +762,7 @@ impl ChatRunner {
                 .and_then(|value| Self::u32_field(value, "reasoning_output_tokens")),
             snapshot_cache_read_tokens: total
                 .and_then(|value| Self::u32_field(value, "cached_input_tokens")),
+            context_tokens: Self::u32_field(last, "total_tokens"),
             is_estimated: false,
         })
     }
@@ -1915,6 +1917,7 @@ impl ChatRunner {
                                 snapshot_output_tokens: None,
                                 snapshot_reasoning_output_tokens: None,
                                 snapshot_cache_read_tokens: None,
+                                context_tokens: None,
                                 is_estimated: true,
                             }
                         };
@@ -1981,6 +1984,7 @@ impl ChatRunner {
                             "snapshot_output_tokens": token_usage.snapshot_output_tokens,
                             "snapshot_reasoning_output_tokens": token_usage.snapshot_reasoning_output_tokens,
                             "snapshot_cache_read_tokens": token_usage.snapshot_cache_read_tokens,
+                            "context_tokens": token_usage.context_tokens,
                             "is_estimated": token_usage.is_estimated,
                         });
                         if let Some(protocol_retry_meta) = protocol_retry_meta.as_ref() {

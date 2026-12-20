@@ -163,6 +163,9 @@ struct TokenUsageCandidate {
     thread_key: String,
     model_id: String,
     usage_scope: String,
+    /// The member in its chat, when an older Codex run was recorded with only
+    /// its last request: the thread totals tell what the whole run used.
+    codex_member: Option<String>,
     delta: Option<TokenBreakdown>,
     snapshot: Option<TokenBreakdown>,
     run_id: Option<String>,
@@ -646,7 +649,17 @@ fn real_usage_records_from_candidates(
     let mut records = Vec::new();
     let mut snapshots_by_thread: HashMap<String, TokenBreakdown> = HashMap::new();
 
-    for candidate in candidates {
+    let mut codex_totals: HashMap<String, TokenBreakdown> = HashMap::new();
+
+    for mut candidate in candidates {
+        if let (Some(member), Some(total)) = (&candidate.codex_member, &candidate.snapshot)
+            && let Some(previous) = codex_totals.insert(member.clone(), total.clone())
+            // A smaller total is a new thread.
+            && total.input_tokens >= previous.input_tokens
+            && total.output_tokens >= previous.output_tokens
+        {
+            candidate.delta = Some(total.saturating_delta(&previous));
+        }
         if candidate.usage_scope == "thread_total_snapshot" {
             let Some(snapshot) = candidate.snapshot.clone() else {
                 continue;
@@ -756,8 +769,11 @@ fn parse_usage_candidate(input: UsageCandidateInput) -> Option<TokenUsageCandida
         return None;
     }
 
-    let usage_scope =
-        string_value(token_usage, &["usage_scope"]).unwrap_or_else(|| "turn_delta".to_string());
+    let runtime_agent = string_value(token_usage, &["runtime_agent"]).unwrap_or_default();
+    // Antigravity calls each prompt's own usage a session total.
+    let usage_scope = string_value(token_usage, &["usage_scope"])
+        .filter(|_| !runtime_agent.starts_with("Antigravity"))
+        .unwrap_or_else(|| "turn_delta".to_string());
     let raw_model_id = runtime_model_value(token_usage, input.model_name);
     let model_id = normalize_runtime_model_id(&raw_model_id, input.runner_type.as_deref());
     let runtime_thread_id = string_value(token_usage, &["runtime_thread_id"])
@@ -774,8 +790,22 @@ fn parse_usage_candidate(input: UsageCandidateInput) -> Option<TokenUsageCandida
     let nested_total = token_usage.get("total_token_usage");
     let delta_source = nested_last.unwrap_or(token_usage);
     let snapshot_source = nested_total.unwrap_or(token_usage);
-    let delta = breakdown_from_value(delta_source, false);
-    let snapshot = breakdown_from_value(snapshot_source, true);
+    let mut delta = breakdown_from_value(delta_source, false);
+    let mut snapshot = breakdown_from_value(snapshot_source, true);
+    let codex = runtime_agent == "codex";
+    if codex {
+        // Codex counts cached tokens as input too.
+        for breakdown in [&mut delta, &mut snapshot].into_iter().flatten() {
+            breakdown.input_tokens = (breakdown.input_tokens - breakdown.cache_read_tokens).max(0);
+        }
+    }
+    let codex_member = (codex
+        && usage_scope == "turn_delta"
+        && token_usage
+            .get("snapshot_input_tokens")
+            .is_some_and(Value::is_i64)
+        && token_usage.get("context_tokens").is_none())
+    .then(|| format!("{}:{}", input.session_id, input.sender_id));
 
     if usage_scope == "thread_total_snapshot" {
         snapshot.as_ref()?;
@@ -794,6 +824,7 @@ fn parse_usage_candidate(input: UsageCandidateInput) -> Option<TokenUsageCandida
         thread_key,
         model_id,
         usage_scope,
+        codex_member,
         delta,
         snapshot,
         run_id: string_value(&meta, &["run_id"]),
@@ -1683,6 +1714,81 @@ mod tests {
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].model_id, "gpt-5.6-luna");
+    }
+
+    #[test]
+    fn older_codex_runs_count_what_the_thread_total_grew_by() {
+        // Last request of each run, then the thread's total after it.
+        let run = |id: &str, last: [i64; 3], total: [i64; 3]| {
+            row(
+                id,
+                id,
+                "codex",
+                Some("gpt-5-codex"),
+                serde_json::json!({
+                    "token_usage": {
+                        "runtime_agent": "codex",
+                        "runtime_thread_id": id,
+                        "usage_scope": "turn_delta",
+                        "input_tokens": last[0],
+                        "cache_read_tokens": last[1],
+                        "output_tokens": last[2],
+                        "snapshot_input_tokens": total[0],
+                        "snapshot_cache_read_tokens": total[1],
+                        "snapshot_output_tokens": total[2],
+                        "is_estimated": false
+                    }
+                }),
+            )
+        };
+        let mut recorded_whole = run("r3", [900, 600, 30], [3000, 2200, 100]);
+        recorded_whole.meta.0["token_usage"]["context_tokens"] = 100.into();
+        let records = real_usage_records_from_rows(
+            vec![
+                run("r1", [100, 80, 5], [1000, 700, 50]),
+                run("r2", [120, 90, 6], [2100, 1600, 70]),
+                recorded_whole,
+            ],
+            None,
+            None,
+        );
+        let numbers: Vec<_> = records
+            .iter()
+            .map(|r| (r.input_tokens, r.cache_read_tokens, r.output_tokens))
+            .collect();
+        // Nothing before the first run to compare with, so its last request.
+        assert_eq!(numbers, [(20, 80, 5), (200, 900, 20), (300, 600, 30)]);
+    }
+
+    #[test]
+    fn antigravity_usage_is_counted_per_run() {
+        let run = |id: &str, input: i64| {
+            row(
+                id,
+                id,
+                "antigravity",
+                None,
+                serde_json::json!({
+                    "token_usage": {
+                        "runtime_agent": "Antigravity ACP Server",
+                        "runtime_thread_id": "thread",
+                        "usage_scope": "thread_total_snapshot",
+                        "input_tokens": input,
+                        "output_tokens": 1,
+                        "snapshot_input_tokens": input,
+                        "snapshot_output_tokens": 1,
+                        "is_estimated": false
+                    }
+                }),
+            )
+        };
+        let records = real_usage_records_from_rows(
+            vec![run("r1", 500), run("r2", 60), run("r3", 90)],
+            None,
+            None,
+        );
+        let inputs: Vec<_> = records.iter().map(|r| r.input_tokens).collect();
+        assert_eq!(inputs, [500, 60, 90]);
     }
 
     #[test]

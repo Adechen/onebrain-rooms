@@ -1781,7 +1781,12 @@ total_tokens: number, model_context_window: number, input_tokens: number | null,
 /**
  * Tokens served from cache (Claude: cache_read_input_tokens, Codex: cached_input_tokens)
  */
-cache_read_tokens: number | null, runtime_agent: string | null, runtime_model_id: string | null, provider_id: string | null, runtime_thread_id: string | null, usage_scope: string | null, snapshot_total_tokens: number | null, snapshot_input_tokens: number | null, snapshot_output_tokens: number | null, snapshot_reasoning_output_tokens: number | null, snapshot_cache_read_tokens: number | null, is_estimated: boolean, };
+cache_read_tokens: number | null, runtime_agent: string | null, runtime_model_id: string | null, provider_id: string | null, runtime_thread_id: string | null, usage_scope: string | null, snapshot_total_tokens: number | null, snapshot_input_tokens: number | null, snapshot_output_tokens: number | null, snapshot_reasoning_output_tokens: number | null, snapshot_cache_read_tokens: number | null,
+/**
+ * Tokens the latest request held in the model's context, cached ones
+ * included; compare with `model_context_window`.
+ */
+context_tokens: number | null, is_estimated: boolean, };
 
 export type FileChange = { "action": "write", content: string, } | { "action": "delete" } | { "action": "rename", new_path: string, } | { "action": "edit",
 /**

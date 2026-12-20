@@ -4841,6 +4841,7 @@ fn build_protocol_send_message_meta_includes_token_usage() {
         snapshot_output_tokens: None,
         snapshot_reasoning_output_tokens: None,
         snapshot_cache_read_tokens: None,
+        context_tokens: None,
         is_estimated: false,
     };
 
