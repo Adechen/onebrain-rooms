@@ -7,7 +7,7 @@ mod routing;
 mod prompting;
 mod protocol;
 mod runtime;
-mod stall;
+pub(crate) mod stall;
 mod startup_timing;
 
 #[cfg(test)]

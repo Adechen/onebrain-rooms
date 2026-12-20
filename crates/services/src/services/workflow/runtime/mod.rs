@@ -62,7 +62,10 @@ use utils::{
 use uuid::Uuid;
 
 use super::{
-    chat_runner::{ChatRunner, ChatStreamDeltaType},
+    chat_runner::{
+        ChatRunner, ChatStreamDeltaType,
+        stall::{StallWatch, StalledWork, spawn_stall_watch},
+    },
     config::UiLanguage,
 };
 use crate::services::{

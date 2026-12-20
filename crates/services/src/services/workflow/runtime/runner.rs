@@ -733,6 +733,24 @@ async fn run_workflow_agent_prompt_inner(
     }
 
     let msg_store = Arc::new(MsgStore::new());
+    spawn_stall_watch(
+        db.pool.clone(),
+        msg_store.get_receiver(),
+        StallWatch {
+            session_id: session.id,
+            run_id,
+            member_name: if effective_session_agent.member_name.trim().is_empty() {
+                agent.name.clone()
+            } else {
+                effective_session_agent.member_name.clone()
+            },
+            work: match stream_context.as_ref() {
+                Some(context) => StalledWork::WorkflowStep(context.step_id),
+                None => StalledWork::WorkflowPlan,
+            },
+        },
+        None,
+    );
     let mut stdout_forwarder = match spawn_log_forwarders(&mut spawned, msg_store.clone()) {
         Ok(stdout_forwarder) => Some(stdout_forwarder),
         Err(error) => {

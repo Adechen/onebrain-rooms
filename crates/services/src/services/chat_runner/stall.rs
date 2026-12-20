@@ -6,7 +6,10 @@
 
 use std::{future::Future, time::Duration};
 
-use db::models::inbox_item::{InboxItemSeverity, UpsertInboxItem};
+use db::models::{
+    inbox_item::{InboxItemSeverity, UpsertInboxItem},
+    workflow_step::WorkflowStep,
+};
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
 use super::*;
@@ -14,16 +17,35 @@ use super::*;
 /// How long without progress before each reminder.
 const REMIND_AFTER: [Duration; 2] = [Duration::from_secs(10 * 60), Duration::from_secs(30 * 60)];
 
-const SOURCE_TYPE: &str = "chat_run_stall";
-
 /// The run a reminder is about.
 #[derive(Debug, Clone)]
-pub(super) struct StallWatch {
-    pub(super) session_id: Uuid,
-    pub(super) session_agent_id: Uuid,
-    pub(super) run_id: Uuid,
-    pub(super) member_name: String,
-    pub(super) language_code: &'static str,
+pub(crate) struct StallWatch {
+    pub(crate) session_id: Uuid,
+    pub(crate) run_id: Uuid,
+    pub(crate) member_name: String,
+    pub(crate) work: StalledWork,
+}
+
+/// What the run does, which decides how the user can stop it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StalledWork {
+    /// Answers in the chat.
+    Reply { session_agent_id: Uuid },
+    /// Works on a workflow step.
+    WorkflowStep(Uuid),
+    /// Writes a workflow plan, which nothing but its own end stops.
+    WorkflowPlan,
+}
+
+impl StallWatch {
+    /// The source of its inbox items: what the user would stop.
+    fn source(&self) -> (&'static str, Uuid) {
+        match self.work {
+            StalledWork::Reply { .. } => ("chat_run_stall", self.run_id),
+            StalledWork::WorkflowStep(step_id) => ("workflow_step_stall", step_id),
+            StalledWork::WorkflowPlan => ("workflow_plan_stall", self.run_id),
+        }
+    }
 }
 
 /// Whether `msg` only says that a command is still running.
@@ -46,7 +68,7 @@ fn is_heartbeat(msg: &LogMsg) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Progress {
+enum Progress {
     /// No progress for this long.
     Silent(Duration),
     /// Progress again after a reminder.
@@ -59,7 +81,7 @@ pub(super) enum Progress {
 /// [`Progress::Silent`], `report` returns how long the run has really been
 /// expected to progress when that is shorter, as after waiting for an
 /// approval; the clock then goes on from there. `None` leaves it as it is.
-pub(super) async fn watch_progress<F, R>(
+async fn watch_progress<F, R>(
     mut receiver: broadcast::Receiver<LogMsg>,
     remind_after: &[Duration],
     mut report: F,
@@ -104,69 +126,111 @@ pub(super) async fn watch_progress<F, R>(
     }
 }
 
-/// The reminder's title and body in the language the member answers in.
-fn reminder_text(code: &str, name: &str, minutes: u64) -> (String, &'static str) {
-    match code {
+/// The reminder's title and body in the language the member answers in. The
+/// body offers to stop only what can be stopped.
+fn reminder_text(code: &str, name: &str, minutes: u64, can_stop: bool) -> (String, String) {
+    let (title, body, choice) = match code {
         "zh-Hant" => (
             format!("{name} 已 {minutes} 分鐘沒有新進度"),
-            "可能卡住了，也可能在等一個很久的指令。你可以停止它，或繼續等。",
+            "可能卡住了，也可能在等一個很久的指令。",
+            "你可以停止它，或繼續等。",
         ),
         "zh-Hans" => (
             format!("{name} 已 {minutes} 分钟没有新进度"),
-            "可能卡住了，也可能在等一个很久的命令。你可以停止它，或继续等。",
+            "可能卡住了，也可能在等一个很久的命令。",
+            "你可以停止它，或继续等。",
         ),
         "ja" => (
             format!("{name} は {minutes} 分間進捗がありません"),
-            "止まっているか、長いコマンドを待っている可能性があります。停止するか、そのまま待てます。",
+            "止まっているか、長いコマンドを待っている可能性があります。",
+            "停止するか、そのまま待てます。",
         ),
         "ko" => (
             format!("{name}: {minutes}분 동안 새로운 진행이 없습니다"),
-            "멈췄거나 오래 걸리는 명령을 기다리는 중일 수 있습니다. 중지하거나 계속 기다릴 수 있습니다.",
+            "멈췄거나 오래 걸리는 명령을 기다리는 중일 수 있습니다.",
+            " 중지하거나 계속 기다릴 수 있습니다.",
         ),
         "fr" => (
             format!("{name} : aucun progrès depuis {minutes} minutes"),
-            "Il est peut-être bloqué, ou attend une longue commande. Vous pouvez l’arrêter ou continuer d’attendre.",
+            "Il est peut-être bloqué, ou attend une longue commande.",
+            " Vous pouvez l’arrêter ou continuer d’attendre.",
         ),
         "es" => (
             format!("{name}: sin avances desde hace {minutes} minutos"),
-            "Puede estar bloqueado o esperando un comando largo. Puedes detenerlo o seguir esperando.",
+            "Puede estar bloqueado o esperando un comando largo.",
+            " Puedes detenerlo o seguir esperando.",
         ),
         _ => (
             format!("{name} has made no progress for {minutes} minutes"),
-            "It may be stuck, or waiting for a long command. Stop it, or keep waiting.",
+            "It may be stuck, or waiting for a long command.",
+            " Stop it, or keep waiting.",
         ),
-    }
+    };
+    let choice = if can_stop { choice } else { "" };
+    (title, format!("{body}{choice}"))
 }
 
-async fn clear_reminders(pool: &sqlx::SqlitePool, run_id: Uuid) {
+async fn clear_reminders(pool: &sqlx::SqlitePool, watch: &StallWatch) {
+    let (source_type, source_id) = watch.source();
     if let Err(error) =
-        InboxItem::archive_by_source(pool, SOURCE_TYPE, &run_id.to_string()).await
+        InboxItem::archive_by_source(pool, source_type, &source_id.to_string()).await
     {
-        tracing::warn!(%run_id, %error, "failed to clear stall reminders");
+        tracing::warn!(run_id = %watch.run_id, %error, "failed to clear stall reminders");
     }
 }
 
-/// Remind the user about `watch`, unless the member has not been running for
-/// all of `silent_for`: it waits for an approval, or waited for one until
-/// recently. Then returns how long it has been running.
+/// How long the run has not been waiting for the user: zero while it waits
+/// for an approval.
+async fn running_for(
+    pool: &sqlx::SqlitePool,
+    watch: &StallWatch,
+) -> Result<Duration, sqlx::Error> {
+    let since = match watch.work {
+        StalledWork::Reply { session_agent_id } => {
+            ChatSessionAgent::find_by_id(pool, session_agent_id)
+                .await?
+                .filter(|member| member.state == ChatSessionAgentState::Running)
+                // Set whenever the state changes, so also when an approval
+                // is settled.
+                .map(|member| member.updated_at)
+        }
+        // A workflow leaves the member's state alone, so ask for the
+        // approvals themselves. Pending ones come first, without a time.
+        StalledWork::WorkflowStep(_) | StalledWork::WorkflowPlan => {
+            match sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
+                "SELECT CASE WHEN status = 'pending' THEN NULL ELSE resolved_at END \
+                 FROM chat_executor_approval_requests WHERE run_id = ?1 \
+                 ORDER BY status = 'pending' DESC, resolved_at DESC LIMIT 1",
+            )
+            .bind(watch.run_id)
+            .fetch_optional(pool)
+            .await?
+            {
+                None => return Ok(Duration::MAX),
+                Some(settled_at) => settled_at,
+            }
+        }
+    };
+    Ok(since.map_or(Duration::ZERO, |since| {
+        (Utc::now() - since).to_std().unwrap_or_default()
+    }))
+}
+
+/// Remind the user about `watch`, unless it has not been running for all of
+/// `silent_for`: it waits for an approval, or waited for one until recently.
+/// Then returns how long it has been running.
 async fn remind(
     pool: &sqlx::SqlitePool,
     watch: &StallWatch,
+    language_code: &str,
     silent_for: Duration,
 ) -> Option<Duration> {
-    let running_for = match ChatSessionAgent::find_by_id(pool, watch.session_agent_id).await {
-        // Set whenever the state changes, so also when an approval is settled.
-        Ok(Some(member)) if member.state == ChatSessionAgentState::Running => {
-            (Utc::now() - member.updated_at).to_std().unwrap_or_default()
-        }
-        Ok(_) => Duration::ZERO,
-        Err(error) => {
-            tracing::warn!(run_id = %watch.run_id, %error, "failed to check a silent member");
-            Duration::ZERO
-        }
-    };
+    let running_for = running_for(pool, watch).await.unwrap_or_else(|error| {
+        tracing::warn!(run_id = %watch.run_id, %error, "failed to check a silent run");
+        Duration::ZERO
+    });
     if running_for < silent_for {
-        clear_reminders(pool, watch.run_id).await;
+        clear_reminders(pool, watch).await;
         return Some(running_for);
     }
     let project_id = ChatSession::find_by_id(pool, watch.session_id)
@@ -174,10 +238,25 @@ async fn remind(
         .ok()
         .flatten()
         .and_then(|session| session.project_id);
-    let name = watch.member_name.trim().trim_start_matches('@');
-    let (title, body) = reminder_text(watch.language_code, name, silent_for.as_secs() / 60);
+    let mut name = watch
+        .member_name
+        .trim()
+        .trim_start_matches('@')
+        .to_string();
+    if let StalledWork::WorkflowStep(step_id) = watch.work
+        && let Ok(Some(step)) = WorkflowStep::find_by_id(pool, step_id).await
+    {
+        name = format!("{name} · {}", step.title.trim());
+    }
+    let (title, body) = reminder_text(
+        language_code,
+        &name,
+        silent_for.as_secs() / 60,
+        watch.work != StalledWork::WorkflowPlan,
+    );
+    let (source_type, source_id) = watch.source();
     // Only the newest reminder of a run stays.
-    clear_reminders(pool, watch.run_id).await;
+    clear_reminders(pool, watch).await;
     InboxService::new()
         .upsert_item(
             pool,
@@ -187,9 +266,9 @@ async fn remind(
                 kind: InboxItem::CHAT_AGENT_STALLED.to_string(),
                 severity: InboxItemSeverity::Warning,
                 title,
-                body: Some(body.to_string()),
-                source_type: SOURCE_TYPE.to_string(),
-                source_id: Some(watch.run_id.to_string()),
+                body: Some(body),
+                source_type: source_type.to_string(),
+                source_id: Some(source_id.to_string()),
                 // A key of its own each time: one already read stays read.
                 dedupe_key: format!("agent_stalled:{}:{}", watch.run_id, Uuid::new_v4()),
             },
@@ -198,30 +277,39 @@ async fn remind(
     None
 }
 
-impl ChatRunner {
-    /// `receiver` must be subscribed before the run can finish.
-    pub(super) fn spawn_stall_watch(
-        &self,
-        receiver: broadcast::Receiver<LogMsg>,
-        watch: StallWatch,
-    ) {
-        let pool = self.db.pool.clone();
-        tokio::spawn(async move {
-            watch_progress(receiver, &REMIND_AFTER, |progress| {
-                let (pool, watch) = (&pool, &watch);
-                async move {
-                    match progress {
-                        Progress::Silent(silent_for) => remind(pool, watch, silent_for).await,
-                        Progress::Resumed | Progress::Ended => {
-                            clear_reminders(pool, watch.run_id).await;
-                            None
-                        }
+/// Watch a run until it ends. `receiver` must be subscribed before the run can
+/// finish. Without a `language_code`, reminders use the one for notices.
+pub(crate) fn spawn_stall_watch(
+    pool: sqlx::SqlitePool,
+    receiver: broadcast::Receiver<LogMsg>,
+    watch: StallWatch,
+    language_code: Option<&'static str>,
+) {
+    tokio::spawn(async move {
+        watch_progress(receiver, &REMIND_AFTER, |progress| {
+            let (pool, watch) = (&pool, &watch);
+            async move {
+                match progress {
+                    Progress::Silent(silent_for) => {
+                        let language_code = match language_code {
+                            Some(code) => code,
+                            None => {
+                                let language =
+                                    config::load_config_from_file(&config_path()).await.language;
+                                ChatRunner::notice_language_code(pool, &language).await
+                            }
+                        };
+                        remind(pool, watch, language_code, silent_for).await
+                    }
+                    Progress::Resumed | Progress::Ended => {
+                        clear_reminders(pool, watch).await;
+                        None
                     }
                 }
-            })
-            .await;
-        });
-    }
+            }
+        })
+        .await;
+    });
 }
 
 #[cfg(test)]
@@ -253,12 +341,21 @@ mod tests {
     #[test]
     fn the_reminder_speaks_the_members_language() {
         assert_eq!(
-            reminder_text("zh-Hant", "claude", 10).0,
+            reminder_text("zh-Hant", "claude", 10, true).0,
             "claude 已 10 分鐘沒有新進度"
         );
         assert_eq!(
-            reminder_text("xx", "claude", 30).0,
-            "claude has made no progress for 30 minutes"
+            reminder_text("xx", "claude", 30, true),
+            (
+                "claude has made no progress for 30 minutes".to_string(),
+                "It may be stuck, or waiting for a long command. Stop it, or keep waiting."
+                    .to_string()
+            )
+        );
+        // No offer to stop what cannot be stopped.
+        assert_eq!(
+            reminder_text("zh-Hant", "claude", 10, false).1,
+            "可能卡住了，也可能在等一個很久的指令。"
         );
     }
 
@@ -396,10 +493,11 @@ mod tests {
         .unwrap();
         let watch = StallWatch {
             session_id,
-            session_agent_id: member_id,
             run_id: Uuid::new_v4(),
             member_name: "@claude".to_string(),
-            language_code: "zh-Hant",
+            work: StalledWork::Reply {
+                session_agent_id: member_id,
+            },
         };
         let unread = || async {
             sqlx::query_as::<_, (String, String)>(
@@ -410,8 +508,8 @@ mod tests {
             .unwrap()
         };
 
-        assert_eq!(remind(&pool, &watch, minutes(10)).await, None);
-        assert_eq!(remind(&pool, &watch, minutes(30)).await, None);
+        assert_eq!(remind(&pool, &watch, "zh-Hant", minutes(10)).await, None);
+        assert_eq!(remind(&pool, &watch, "zh-Hant", minutes(30)).await, None);
         assert_eq!(
             unread().await,
             [(
@@ -419,7 +517,7 @@ mod tests {
                 InboxItem::CHAT_AGENT_STALLED.to_string()
             )]
         );
-        clear_reminders(&pool, watch.run_id).await;
+        clear_reminders(&pool, &watch).await;
         assert!(unread().await.is_empty());
 
         // Waiting for the user's approval is not being stuck.
@@ -428,7 +526,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            remind(&pool, &watch, minutes(10)).await,
+            remind(&pool, &watch, "zh-Hant", minutes(10)).await,
             Some(Duration::ZERO)
         );
         assert!(unread().await.is_empty());
@@ -437,8 +535,110 @@ mod tests {
         ChatSessionAgent::update_state(&pool, member_id, ChatSessionAgentState::Running)
             .await
             .unwrap();
-        let running_for = remind(&pool, &watch, minutes(10)).await.unwrap();
+        let running_for = remind(&pool, &watch, "zh-Hant", minutes(10)).await.unwrap();
         assert!(running_for < minutes(1));
         assert!(unread().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_workflow_run_waits_for_its_own_approvals_only() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let (session_id, agent_id, member_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (run_id, other_run_id, step_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for statement in [
+            "INSERT INTO chat_sessions (id, title, status) VALUES (?1, 'group', 'active')",
+            "INSERT INTO chat_agents (id, name, runner_type) VALUES (?2, 'claude', 'CLAUDE_CODE')",
+            "INSERT INTO chat_session_agents (id, session_id, agent_id, state, allowed_skill_ids) \
+             VALUES (?3, ?1, ?2, 'idle', '[]')",
+            "INSERT INTO chat_runs (id, session_id, session_agent_id, run_index, run_dir) \
+             VALUES (?4, ?1, ?3, 1, ''), (?5, ?1, ?3, 2, '')",
+        ] {
+            sqlx::query(statement)
+                .bind(session_id)
+                .bind(agent_id)
+                .bind(member_id)
+                .bind(run_id)
+                .bind(other_run_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let watch = StallWatch {
+            session_id,
+            run_id,
+            member_name: "claude".to_string(),
+            work: StalledWork::WorkflowStep(step_id),
+        };
+        let ask = |run_id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO chat_executor_approval_requests \
+                     (id, session_id, session_agent_id, run_id, runner, tool_call_id, tool_name, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'CODEX', ?1, 'bash', datetime('now'))",
+                )
+                .bind(Uuid::new_v4())
+                .bind(session_id)
+                .bind(member_id)
+                .bind(run_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let settle = |ago: &'static str| {
+            let (pool, run_id) = (pool.clone(), watch.run_id);
+            async move {
+                sqlx::query(
+                    "UPDATE chat_executor_approval_requests \
+                     SET status = 'selected', resolved_at = datetime('now', 'subsec', ?2) \
+                     WHERE run_id = ?1 AND status = 'pending'",
+                )
+                .bind(run_id)
+                .bind(ago)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let sources = || async {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT source_type, source_id FROM inbox_items \
+                 WHERE read_at IS NULL AND archived_at IS NULL",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+
+        // Another run's approval does not count, and stopping goes by step.
+        ask(other_run_id).await;
+        assert_eq!(remind(&pool, &watch, "en", minutes(10)).await, None);
+        assert_eq!(
+            sources().await,
+            [("workflow_step_stall".to_string(), step_id.to_string())]
+        );
+
+        ask(watch.run_id).await;
+        assert_eq!(
+            remind(&pool, &watch, "en", minutes(10)).await,
+            Some(Duration::ZERO)
+        );
+        assert!(sources().await.is_empty());
+
+        settle("-1 hour").await;
+        assert_eq!(remind(&pool, &watch, "en", minutes(10)).await, None);
+        // The latest one counts, and a pending one more than any settled.
+        ask(watch.run_id).await;
+        assert_eq!(
+            remind(&pool, &watch, "en", minutes(10)).await,
+            Some(Duration::ZERO)
+        );
+        settle("-5 minutes").await;
+        let running_for = remind(&pool, &watch, "en", minutes(10)).await.unwrap();
+        assert!(running_for >= minutes(4) && running_for < minutes(6));
+        clear_reminders(&pool, &watch).await;
+        assert!(sources().await.is_empty());
     }
 }

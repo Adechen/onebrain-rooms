@@ -3342,6 +3342,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               targets={stopTargets(messages, members)}
               isStopping={isStopPendingForMessage}
               onStop={handleStopAgentMessage}
+              onError={showToast}
               t={t}
             />
           )}

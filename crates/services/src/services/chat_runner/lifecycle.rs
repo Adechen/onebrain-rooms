@@ -3248,19 +3248,20 @@ impl ChatRunner {
                 brain_run,
             );
 
-            self.spawn_stall_watch(
+            stall::spawn_stall_watch(
+                self.db.pool.clone(),
                 msg_store.get_receiver(),
                 stall::StallWatch {
                     session_id,
-                    session_agent_id,
                     run_id,
                     member_name: if session_agent.member_name.trim().is_empty() {
                         agent.name.clone()
                     } else {
                         session_agent.member_name.clone()
                     },
-                    language_code: prompt_language.code,
+                    work: stall::StalledWork::Reply { session_agent_id },
                 },
+                Some(prompt_language.code),
             );
             self.spawn_exit_watcher(
                 runtime::ExitWatcherArgs {
