@@ -204,6 +204,10 @@ async fn main() -> Result<(), OpenTeamsError> {
         }
     });
     services::services::brain_recall_sync::spawn(deployment.db().pool.clone());
+    services::services::token_alert::spawn(
+        deployment.db().pool.clone(),
+        deployment.config().clone(),
+    );
     let port = std::env::var("BACKEND_PORT")
         .or_else(|_| std::env::var("PORT"))
         .ok()

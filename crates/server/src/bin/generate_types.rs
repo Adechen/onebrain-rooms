@@ -181,6 +181,8 @@ fn generate_types_content() -> String {
         server::routes::chat::sessions::ValidateWorkspacePathResponse::decl(),
         server::routes::chat::sessions::InitializeWorkspaceGitRequest::decl(),
         server::routes::chat::sessions::InitializeWorkspaceGitResponse::decl(),
+        server::routes::build_stats::MemberTokenEntry::decl(),
+        server::routes::build_stats::MemberTokensResponse::decl(),
         server::routes::build_stats::WorkflowStepTokenEntry::decl(),
         server::routes::build_stats::WorkflowStepTokensResponse::decl(),
         server::routes::build_stats::WorkflowStepTokenUsageResponse::decl(),

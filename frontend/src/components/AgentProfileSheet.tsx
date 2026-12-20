@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
+import { formatCompactNumber } from '@/lib/buildStatsUtils';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, memberMcpCatalogApi, projectApi, sessionAgentsApi } from '@/lib/api';
 import { memberMcpServersJson, parseMemberMcpServers, presentMemberMcpError } from '@/pages/team/memberMcpConfig';
@@ -49,7 +50,7 @@ function normalizeFailoverConfig(
 }
 
 export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onClose: () => void }) {
-  const { activeSessionId, locale, refreshMembers, t } = useWorkspace();
+  const { activeSessionId, locale, messages, refreshMembers, t } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const [profile, setProfile] = useState<Profile>();
   const [primaryRunner, setPrimaryRunner] = useState<string>('');
@@ -298,6 +299,9 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
   };
 
   const customModel = model && !selected ? model : '';
+  const contextUsage = [...messages].reverse().find(
+    item => item.sessionAgentId === memberId && item.contextUsage,
+  )?.contextUsage;
 
   return (
     <div className="ui-sheet-backdrop" onClick={saving ? undefined : onClose}>
@@ -312,6 +316,11 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
             aria-label={zh ? (locale === 'zh-TW' ? '關閉' : '关闭') : 'Close'}><X size={18} /></button>
         </div>
         {profile && <>
+          {contextUsage && <p className="ui-sheet-hint">{t('agent.contextUsage', {
+            used: formatCompactNumber(contextUsage.used),
+            window: formatCompactNumber(contextUsage.window),
+            percent: Math.round((contextUsage.used / contextUsage.window) * 100),
+          })}</p>}
           {catalog && (catalog.value || catalog.strongest) && (
             <div className="ui-agent-role-options" aria-label={zh ? (locale === 'zh-TW' ? '快速選擇' : '快速选择') : 'Quick picks'}>
               <button type="button" disabled={saving || !catalog.value} onClick={() => applyPreset(catalog.value)}>

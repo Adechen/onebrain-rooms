@@ -101,6 +101,8 @@ impl Default for InboxItemListFilter {
 impl InboxItem {
     /// A reminder that a running member has shown no progress for a while.
     pub const CHAT_AGENT_STALLED: &str = "chat_agent_stalled";
+    /// The day's token usage passed the limit the user set.
+    pub const TOKEN_ALERT: &str = "token_alert";
 
     /// Whether this item waits on a decision the user makes elsewhere (an
     /// approval, a review, an input). Such an item is settled by its own

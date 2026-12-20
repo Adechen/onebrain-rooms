@@ -42,6 +42,14 @@ export const summarizeTokenUsage = (meta: unknown): TokenUsageSummary | null => 
   };
 };
 
+/** The context the run's last request held; null when the runtime does not say. */
+export const contextUsageFromMeta = (meta: unknown): { used: number; window: number } | null => {
+  const usage = (meta as { token_usage?: Record<string, unknown> | null } | null)?.token_usage;
+  const used = asCount(usage?.context_tokens);
+  const window = asCount(usage?.model_context_window);
+  return used && window ? { used, window } : null;
+};
+
 const compact = (count: number): string =>
   count >= 1000 ? `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}k` : String(count);
 

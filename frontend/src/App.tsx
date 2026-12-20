@@ -1304,6 +1304,12 @@ function WorkspaceLayout() {
   };
 
   const handleInboxItemOpen = (item: InboxItem) => {
+    if (item.kind === "token_alert") {
+      openPageTab("build-stats", getPageTabLabel("build-stats"));
+      closeMobileSidebar();
+      void markInboxItemRead(item.id).catch(() => undefined);
+      return;
+    }
     const sessionId = item.session_id ?? activeSessionId;
     const projectId = item.project_id ?? selectedProjectId;
     let openedTarget = false;

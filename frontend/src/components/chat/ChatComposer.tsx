@@ -46,6 +46,7 @@ import {
   type ChatInputPrefillMode,
 } from '@/lib/chatInputPrefill';
 import type { AsyncResourceState } from '@/lib/asyncResource';
+import { insertSpokenText, startVoiceInput, type VoiceInput } from '@/lib/voiceInput';
 import type { Member, QuotedMessageReference } from '@/types';
 import {
   CHAT_ATTACHMENT_ACCEPT,
@@ -188,6 +189,47 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
     },
     [sessionId],
   );
+
+  const voiceRef = useRef<VoiceInput | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const cancelVoice = useCallback(() => {
+    voiceRef.current?.cancel();
+    voiceRef.current = null;
+    setIsListening(false);
+  }, []);
+  const suggestKeyboardDictation = () => {
+    onShowToast(t('voice.useKeyboard'));
+    textareaRef.current?.focus();
+  };
+  const toggleVoice = () => {
+    if (voiceRef.current) {
+      voiceRef.current.stop();
+      return;
+    }
+    const input = textareaRef.current;
+    const value = input?.value ?? inputText;
+    const before = value.slice(0, input?.selectionStart ?? value.length);
+    const after = value.slice(input?.selectionEnd ?? value.length);
+    const voice = startVoiceInput({
+      lang: document.documentElement.lang,
+      onText: (text) => setDraft(insertSpokenText(before, text, after)),
+      onEnd: (end) => {
+        voiceRef.current = null;
+        setIsListening(false);
+        if (end === 'unavailable') suggestKeyboardDictation();
+        else if (end === 'nothing-heard') onShowToast(t('voice.nothingHeard'));
+      },
+    });
+    if (!voice) {
+      suggestKeyboardDictation();
+      return;
+    }
+    voiceRef.current = voice;
+    setIsListening(true);
+    onShowToast(t('voice.listening'));
+  };
+  // Words heard later belong to the chat they were spoken in.
+  useEffect(() => cancelVoice, [cancelVoice, sessionId]);
 
   useEffect(() => {
     submissionIdRef.current += 1;
@@ -392,6 +434,7 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
 
   const submit = async () => {
     if (isSubmitting || (!inputText.trim() && files.length === 0)) return;
+    cancelVoice();
     // `/save name text` keeps a template instead of sending anything.
     const saved = parseSaveCommand(inputText);
     if (saved) {
@@ -648,6 +691,8 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
           onChange={(event) => {
             const nextValue = event.target.value;
             const cursor = event.target.selectionStart ?? nextValue.length;
+            // Later words would overwrite what is typed now.
+            cancelVoice();
             setDraft(nextValue);
             resizeChatTextarea(event.target);
             setSnippetMenuDismissed(false);
@@ -834,9 +879,19 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
 
             <button
               type="button"
-              onClick={() => onShowToast(t('toast.voiceReady'))}
-              className="p-1 rounded-full hover:bg-[var(--surface-2)] text-[var(--ink-subtle)] hover:text-[var(--ink)] transition-colors cursor-pointer"
-              title={t('voiceInput')}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleVoice();
+              }}
+              disabled={isSubmitting}
+              aria-pressed={isListening}
+              className={`p-1 rounded-full transition-colors cursor-pointer ${
+                isListening
+                  ? 'animate-pulse bg-[var(--primary)] text-[var(--on-primary)]'
+                  : 'text-[var(--ink-subtle)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]'
+              }`}
+              title={t(isListening ? 'voice.stop' : 'voiceInput')}
+              aria-label={t(isListening ? 'voice.stop' : 'voiceInput')}
             >
               <Mic className="h-4 w-4" />
             </button>

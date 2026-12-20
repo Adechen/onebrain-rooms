@@ -99,6 +99,8 @@ export interface Message {
   createdAt?: string;
   text: string;
   cost?: string;
+  /** How full the model's context was at the end of the run. */
+  contextUsage?: { used: number; window: number };
   model?: string;
   /** The model the member asked for, when the run recorded it. */
   requestedModel?: string;

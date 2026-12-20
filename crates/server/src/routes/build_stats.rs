@@ -4,7 +4,7 @@ use axum::{
     response::Json as ResponseJson,
     routing::{delete, get, put},
 };
-use chrono::{NaiveDate, Utc};
+use chrono::{Local, NaiveDate, Utc};
 use deployment::Deployment;
 use serde::{Deserialize, Serialize};
 use services::services::build_stats::token_cost_stats::TokenCostStatsService;
@@ -89,6 +89,23 @@ pub struct SessionTokenEntry {
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct SessionTokensResponse {
     pub sessions: Vec<SessionTokenEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MemberTokenEntry {
+    /// `None` when the member's agent was deleted.
+    pub agent_name: Option<String>,
+    pub run_count: i64,
+    pub total_tokens: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub estimated_cost: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+pub struct MemberTokensResponse {
+    pub members: Vec<MemberTokenEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -220,6 +237,7 @@ pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/build-stats/daily-tokens", get(get_daily_tokens))
         .route("/build-stats/session-tokens", get(get_session_tokens))
+        .route("/build-stats/member-tokens", get(get_member_tokens))
         .route(
             "/build-stats/session-workflow-step-tokens",
             get(get_session_workflow_step_tokens),
@@ -343,7 +361,7 @@ async fn get_daily_tokens(
     let num_days = parse_period_days(&params.period)?;
     let pool = &deployment.db().pool;
 
-    let today = Utc::now().date_naive();
+    let today = Local::now().date_naive();
     let start_date = today - chrono::Duration::days(num_days - 1);
     let end_date = today;
 
@@ -371,6 +389,33 @@ async fn get_daily_tokens(
 // 鈹€鈹€鈹€ Internal Types 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 // 鈹€鈹€鈹€ Session Tokens Handler 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+
+async fn get_member_tokens(
+    State(deployment): State<DeploymentImpl>,
+    Query(params): Query<DailyTokensQuery>,
+) -> Result<ResponseJson<ApiResponse<MemberTokensResponse>>, ApiError> {
+    let num_days = parse_period_days(&params.period)?;
+    let today = Local::now().date_naive();
+    let start_date = today - chrono::Duration::days(num_days - 1);
+    let members = TokenCostStatsService::new()
+        .member_tokens(&deployment.db().pool, params.project_id, start_date, today)
+        .await?
+        .into_iter()
+        .map(|stats| MemberTokenEntry {
+            agent_name: stats.agent_name,
+            run_count: stats.run_count,
+            total_tokens: stats.total_tokens,
+            input_tokens: stats.input_tokens,
+            output_tokens: stats.output_tokens,
+            cache_read_tokens: stats.cache_read_tokens,
+            estimated_cost: stats.estimated_cost,
+        })
+        .collect();
+
+    Ok(ResponseJson(ApiResponse::success(MemberTokensResponse {
+        members,
+    })))
+}
 
 async fn get_session_tokens(
     State(deployment): State<DeploymentImpl>,
@@ -664,7 +709,7 @@ async fn get_model_pricing(
             .await?
     } else if let Some(period) = params.period.as_deref() {
         let num_days = parse_period_days(period)?;
-        let today = Utc::now().date_naive();
+        let today = Local::now().date_naive();
         let start_date = today - chrono::Duration::days(num_days - 1);
         service
             .model_usage_for_period(pool, params.project_id, start_date, today, u32::MAX)

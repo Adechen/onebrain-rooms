@@ -14,6 +14,7 @@ import type {
   UpdateModelPricingRequest,
   WorkflowStepTokensResponse,
 } from "@/types";
+import type { MemberTokensResponse } from "../../../shared/types";
 import { handleApiResponse, makeRequest, qs } from "./apiCore";
 
 // -----------------------------------------------------------------------------
@@ -38,6 +39,16 @@ export const buildStatsApi = {
       `/api/build-stats/session-tokens${qs({ project_id: projectId })}`,
     );
     return handleApiResponse<SessionTokensResponse>(r);
+  },
+
+  getMemberTokens: async (
+    projectId: string,
+    period: "7d" | "30d" | "90d",
+  ): Promise<MemberTokensResponse> => {
+    const r = await makeRequest(
+      `/api/build-stats/member-tokens${qs({ project_id: projectId, period })}`,
+    );
+    return handleApiResponse<MemberTokensResponse>(r);
   },
 
   getSessionWorkflowStepTokens: async (

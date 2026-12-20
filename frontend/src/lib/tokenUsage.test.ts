@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { formatTokenUsage, summarizeTokenUsage } from './tokenUsage';
+import { contextUsageFromMeta, formatTokenUsage, summarizeTokenUsage } from './tokenUsage';
 
 // Claude Code reports cache reads separately from input.
 const claude = summarizeTokenUsage({
@@ -22,5 +22,14 @@ assert.match(
   formatTokenUsage(summarizeTokenUsage({ token_usage: { input_tokens: 100, output_tokens: 5, is_estimated: true } })!),
   /^≈ /,
 );
+
+assert.deepEqual(
+  contextUsageFromMeta({ token_usage: { context_tokens: 95_000, model_context_window: 1_000_000 } }),
+  { used: 95_000, window: 1_000_000 },
+);
+// Older runs and runtimes that do not say how large the window is.
+assert.equal(contextUsageFromMeta({ token_usage: { model_context_window: 1_000_000 } }), null);
+assert.equal(contextUsageFromMeta({ token_usage: { context_tokens: 95_000, model_context_window: 0 } }), null);
+assert.equal(contextUsageFromMeta(null), null);
 
 console.log('tokenUsage tests passed');

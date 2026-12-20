@@ -423,6 +423,14 @@ export type InitializeWorkspaceGitRequest = { workspace_path: string, gitignore_
 
 export type InitializeWorkspaceGitResponse = { initialized: boolean, gitignore_template: string | null, status: ValidateWorkspacePathResponse, };
 
+export type MemberTokenEntry = {
+/**
+ * `None` when the member's agent was deleted.
+ */
+agent_name: string | null, run_count: bigint, total_tokens: bigint, input_tokens: bigint, output_tokens: bigint, cache_read_tokens: bigint, estimated_cost: number, };
+
+export type MemberTokensResponse = { members: Array<MemberTokenEntry>, };
+
 export type WorkflowStepTokenEntry = { session_id: string, session_title: string, workflow_execution_id: string, workflow_step_id: string, workflow_step_key: string, workflow_step_title: string, agent_name: string | null, latest_run_id: string | null, run_count: bigint, input_tokens: bigint, output_tokens: bigint, cache_read_tokens: bigint, reasoning_output_tokens: bigint, total_tokens: bigint, estimated_cost: number, model_id: string | null, model_name: string | null, };
 
 export type WorkflowStepTokensResponse = { steps: Array<WorkflowStepTokenEntry>, };
@@ -1234,7 +1242,11 @@ export type UserIterationFeedbackDetail = { what_wrong: string, expected: string
 
 export type UserIterationFeedback = { execution_id: string, round_id: string, action: string, feedback: UserIterationFeedbackDetail | null, };
 
-export type Config = { config_version: string, theme: ThemeMode, executor_profile: ExecutorProfileId, disclaimer_acknowledged: boolean, onboarding_acknowledged: boolean, notifications: NotificationConfig, editor: EditorConfig, github: GitHubConfig, workspace_dir: string | null, worktree_sessions_dir: string | null, last_app_version: string | null, show_release_notes: boolean, language: UiLanguage, git_branch_prefix: string, showcases: ShowcaseState, pr_auto_description_enabled: boolean, pr_auto_description_prompt: string | null, beta_workspaces: boolean, beta_workspaces_invitation_sent: boolean, commit_reminder_enabled: boolean, commit_reminder_prompt: string | null, send_message_shortcut: SendMessageShortcut, chat_presets: ChatPresetsConfig, chat_bubble_font_size: ChatBubbleFontSize, chat_compression: ChatCompressionConfig, max_agent_chain_depth: number, keyboard_shortcuts: KeyboardShortcutsConfig, };
+export type Config = { config_version: string, theme: ThemeMode, executor_profile: ExecutorProfileId, disclaimer_acknowledged: boolean, onboarding_acknowledged: boolean, notifications: NotificationConfig, editor: EditorConfig, github: GitHubConfig, workspace_dir: string | null, worktree_sessions_dir: string | null, last_app_version: string | null, show_release_notes: boolean, language: UiLanguage, git_branch_prefix: string, showcases: ShowcaseState, pr_auto_description_enabled: boolean, pr_auto_description_prompt: string | null, beta_workspaces: boolean, beta_workspaces_invitation_sent: boolean, commit_reminder_enabled: boolean, commit_reminder_prompt: string | null, send_message_shortcut: SendMessageShortcut, chat_presets: ChatPresetsConfig, chat_bubble_font_size: ChatBubbleFontSize, chat_compression: ChatCompressionConfig, max_agent_chain_depth: number,
+/**
+ * Tokens a day, cached input left out, before the user is told; 0 is off.
+ */
+daily_token_alert: number, keyboard_shortcuts: KeyboardShortcutsConfig, };
 
 export type KeyboardShortcutsConfig = { schema_version: number, platform_overrides: { [key in string]?: { [key in string]?: KeyboardShortcutOverride } }, };
 

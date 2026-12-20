@@ -398,6 +398,9 @@ pub struct Config {
     pub chat_compression: ChatCompressionConfig,
     #[serde(default = "default_max_agent_chain_depth")]
     pub max_agent_chain_depth: u32,
+    /// Tokens a day, cached input left out, before the user is told; 0 is off.
+    #[serde(default)]
+    pub daily_token_alert: u32,
     #[serde(default)]
     pub keyboard_shortcuts: KeyboardShortcutsConfig,
 }
@@ -436,6 +439,7 @@ impl Config {
             chat_bubble_font_size: old.chat_bubble_font_size,
             chat_compression: old.chat_compression,
             max_agent_chain_depth: old.max_agent_chain_depth,
+            daily_token_alert: 0,
             keyboard_shortcuts: KeyboardShortcutsConfig::default(),
         }
     }
@@ -509,6 +513,7 @@ impl Default for Config {
             chat_bubble_font_size: default_chat_bubble_font_size(),
             chat_compression: ChatCompressionConfig::default(),
             max_agent_chain_depth: default_max_agent_chain_depth(),
+            daily_token_alert: 0,
             keyboard_shortcuts: KeyboardShortcutsConfig::default(),
         }
     }

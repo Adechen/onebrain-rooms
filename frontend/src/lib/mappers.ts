@@ -31,7 +31,7 @@ import type {
 import { interruptionFromMeta } from '@/lib/runInterruption';
 import type { ProjectMemberWithRuntime } from '../../../shared/types';
 import { parseStructuredAgentReply } from './parseStructuredReply';
-import { formatTokenUsage, summarizeTokenUsage } from './tokenUsage';
+import { contextUsageFromMeta, formatTokenUsage, summarizeTokenUsage } from './tokenUsage';
 
 // -----------------------------------------------------------------------------
 // Avatar / monogram derivation
@@ -493,6 +493,10 @@ export const mapMessage = (
             const usage = summarizeTokenUsage(backend.meta);
             return usage ? formatTokenUsage(usage) : undefined;
           })()
+        : undefined,
+    contextUsage:
+      backend.sender_type === 'agent'
+        ? (contextUsageFromMeta(backend.meta) ?? undefined)
         : undefined,
     runId: runIdFromMeta(backend.meta),
     sessionAgentId: sessionAgentIdFromMeta(backend.meta),

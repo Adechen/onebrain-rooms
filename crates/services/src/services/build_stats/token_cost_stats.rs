@@ -36,6 +36,18 @@ pub struct SessionTokenStats {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct MemberTokenStats {
+    /// `None` when the member's agent was deleted.
+    pub agent_name: Option<String>,
+    pub run_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub total_tokens: i64,
+    pub estimated_cost: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkflowStepTokenStats {
     pub session_id: String,
     pub session_title: String,
@@ -92,6 +104,7 @@ struct TokenMessageRow {
     sender_id: Option<String>,
     runner_type: Option<String>,
     model_name: Option<String>,
+    agent_name: Option<String>,
     meta: Json<Value>,
 }
 
@@ -304,6 +317,35 @@ impl TokenCostStatsService {
         Ok(session_tokens_from_records(records, prices, limit))
     }
 
+    pub async fn member_tokens(
+        &self,
+        pool: &SqlitePool,
+        project_id: Uuid,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+    ) -> Result<Vec<MemberTokenStats>> {
+        let records = self
+            .load_real_usage_records_with_metadata(
+                pool,
+                Some(project_id),
+                Some(start_date),
+                Some(end_date),
+            )
+            .await?;
+        let prices = self.load_effective_prices(pool, project_id).await?;
+        Ok(member_tokens_from_records(records, prices))
+    }
+
+    /// What all chats together used on `date`, cached input left out.
+    pub async fn total_tokens_on(&self, pool: &SqlitePool, date: NaiveDate) -> Result<i64> {
+        Ok(self
+            .load_real_usage_records_with_metadata(pool, None, Some(date), Some(date))
+            .await?
+            .iter()
+            .map(|item| item.record.total_tokens)
+            .sum())
+    }
+
     pub async fn model_usage(
         &self,
         pool: &SqlitePool,
@@ -364,7 +406,7 @@ impl TokenCostStatsService {
         session_id: &str,
     ) -> Result<Vec<WorkflowStepTokenStats>> {
         let records = self
-            .load_real_usage_records_with_metadata(pool, project_id, None, None)
+            .load_real_usage_records_with_metadata(pool, Some(project_id), None, None)
             .await?;
         let prices = self.load_effective_prices(pool, project_id).await?;
         Ok(workflow_step_tokens_from_records(
@@ -382,7 +424,7 @@ impl TokenCostStatsService {
         step_id: &str,
     ) -> Result<Option<WorkflowStepTokenStats>> {
         let records = self
-            .load_real_usage_records_with_metadata(pool, project_id, None, None)
+            .load_real_usage_records_with_metadata(pool, Some(project_id), None, None)
             .await?;
         let prices = self.load_effective_prices(pool, project_id).await?;
         Ok(
@@ -400,17 +442,19 @@ impl TokenCostStatsService {
         end_date: Option<NaiveDate>,
     ) -> Result<Vec<TokenUsageRecord>> {
         Ok(self
-            .load_real_usage_records_with_metadata(pool, project_id, start_date, end_date)
+            .load_real_usage_records_with_metadata(pool, Some(project_id), start_date, end_date)
             .await?
             .into_iter()
             .map(|record| record.record)
             .collect())
     }
 
+    /// Records of `project_id`, or of every chat when it is `None`. Days are
+    /// the user's own: the server runs on their computer.
     async fn load_real_usage_records_with_metadata(
         &self,
         pool: &SqlitePool,
-        project_id: Uuid,
+        project_id: Option<Uuid>,
         start_date: Option<NaiveDate>,
         end_date: Option<NaiveDate>,
     ) -> Result<Vec<TokenUsageRecordWithMetadata>> {
@@ -421,7 +465,7 @@ impl TokenCostStatsService {
                     WHEN typeof(cm.id) = 'blob' THEN lower(hex(cm.id))
                     ELSE CAST(cm.id AS TEXT)
                 END AS message_id,
-                date(cm.created_at) AS date,
+                date(cm.created_at, 'localtime') AS date,
                 CASE
                     WHEN typeof(cs.id) = 'blob' THEN lower(hex(cs.id))
                     ELSE CAST(cs.id AS TEXT)
@@ -433,16 +477,18 @@ impl TokenCostStatsService {
                 END AS sender_id,
                 ca.runner_type AS runner_type,
                 ca.model_name AS model_name,
+                ca.name AS agent_name,
                 cm.meta AS meta
             FROM chat_messages cm
             JOIN chat_sessions cs ON cs.id = cm.session_id
             LEFT JOIN chat_agents ca ON ca.id = cm.sender_id
             WHERE cm.sender_type = 'agent'
               AND (
-                cs.project_id = ?1
+                ?1 IS NULL
+                OR cs.project_id = ?1
                 OR replace(lower(CAST(cs.project_id AS TEXT)), '-', '') = lower(hex(?1))
               )
-              AND (?2 IS NULL OR date(cm.created_at) <= ?2)
+              AND (?2 IS NULL OR date(cm.created_at, 'localtime') <= ?2)
             ORDER BY cm.created_at ASC, cm.id ASC
             "#,
         )
@@ -458,7 +504,7 @@ impl TokenCostStatsService {
                     WHEN typeof(cr.id) = 'blob' THEN lower(hex(cr.id))
                     ELSE CAST(cr.id AS TEXT)
                 END AS run_id,
-                date(cr.created_at) AS date,
+                date(cr.created_at, 'localtime') AS date,
                 CASE
                     WHEN typeof(cs.id) = 'blob' THEN lower(hex(cs.id))
                     ELSE CAST(cs.id AS TEXT)
@@ -487,10 +533,11 @@ impl TokenCostStatsService {
             WHERE cr.retention_summary_json IS NOT NULL
               AND json_extract(cr.retention_summary_json, '$.token_usage') IS NOT NULL
               AND (
-                cs.project_id = ?1
+                ?1 IS NULL
+                OR cs.project_id = ?1
                 OR replace(lower(CAST(cs.project_id AS TEXT)), '-', '') = lower(hex(?1))
               )
-              AND (?2 IS NULL OR date(cr.created_at) <= ?2)
+              AND (?2 IS NULL OR date(cr.created_at, 'localtime') <= ?2)
             ORDER BY cr.created_at ASC, cr.id ASC
             "#,
         )
@@ -704,7 +751,7 @@ fn parse_message_usage_candidate(
         meta,
         fallback_thread_id: None,
         workflow_step_title: None,
-        agent_name: None,
+        agent_name: row.agent_name,
     })
 }
 
@@ -1145,6 +1192,45 @@ fn session_tokens_from_records(
     sessions
 }
 
+fn member_tokens_from_records(
+    records: Vec<TokenUsageRecordWithMetadata>,
+    prices: HashMap<String, EffectivePrice>,
+) -> Vec<MemberTokenStats> {
+    // By name: the same member has one agent row per chat it was added to.
+    let mut by_member: HashMap<Option<String>, (TokenAccumulator, i64)> = HashMap::new();
+    for item in records {
+        let resolved =
+            resolve_usage_price(&item.record, find_effective_price(&prices, &item.record));
+        let estimated_cost = estimated_cost_for_record(&item.record, &resolved);
+        let name = item
+            .agent_name
+            .map(|name| name.trim().trim_start_matches('@').to_string())
+            .filter(|name| !name.is_empty());
+        let entry = by_member.entry(name).or_default();
+        entry.0.add(&item.record, estimated_cost);
+        entry.1 += 1;
+    }
+
+    let mut members: Vec<_> = by_member
+        .into_iter()
+        .map(|(agent_name, (totals, run_count))| MemberTokenStats {
+            agent_name,
+            run_count,
+            input_tokens: totals.input_tokens,
+            output_tokens: totals.output_tokens,
+            cache_read_tokens: totals.cache_read_tokens,
+            total_tokens: totals.total_tokens,
+            estimated_cost: totals.estimated_cost,
+        })
+        .collect();
+    members.sort_by(|a, b| {
+        b.total_tokens
+            .cmp(&a.total_tokens)
+            .then_with(|| a.agent_name.cmp(&b.agent_name))
+    });
+    members
+}
+
 #[derive(Default)]
 struct WorkflowStepAccumulator {
     session_id: String,
@@ -1326,8 +1412,50 @@ mod tests {
             sender_id: Some("agent-1".to_string()),
             runner_type: Some(runner_type.to_string()),
             model_name: model_name.map(String::from),
+            agent_name: Some("claude".to_string()),
             meta: Json(meta),
         }
+    }
+
+    #[test]
+    fn member_tokens_add_up_a_member_across_chats() {
+        let message = |id: &str, name: Option<&str>, input| TokenMessageRow {
+            agent_name: name.map(String::from),
+            session_id: format!("session-{id}"),
+            ..row(id, "", "claude", None, usage(input, 10, false))
+        };
+        let records = real_usage_records_from_candidates(
+            usage_candidates_from_rows(
+                vec![
+                    message("1", Some("claude"), 100),
+                    message("2", Some("codex"), 250),
+                    message("3", Some("@claude"), 200),
+                    message("4", None, 50),
+                ],
+                Vec::new(),
+            ),
+            None,
+            None,
+        );
+        let members = member_tokens_from_records(records, HashMap::new());
+        let summary: Vec<_> = members
+            .iter()
+            .map(|member| {
+                (
+                    member.agent_name.as_deref(),
+                    member.run_count,
+                    member.total_tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (Some("claude"), 2, 320),
+                (Some("codex"), 1, 260),
+                (None, 1, 60),
+            ]
+        );
     }
 
     fn usage(input: i64, output: i64, is_estimated: bool) -> Value {

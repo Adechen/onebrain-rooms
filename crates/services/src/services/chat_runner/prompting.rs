@@ -1329,6 +1329,31 @@ impl ChatRunner {
             .and_then(Self::resolve_prompt_language_from_value)
     }
 
+    /// The language for a notice that answers no message: the configured one,
+    /// or the one the user last wrote from when that follows the browser.
+    pub(crate) async fn notice_language_code(
+        pool: &sqlx::SqlitePool,
+        configured_language: &UiLanguage,
+    ) -> &'static str {
+        let written_from = match configured_language {
+            UiLanguage::Browser => sqlx::query_scalar::<_, Option<String>>(
+                "SELECT json_extract(meta, '$.app_language') FROM chat_messages \
+                 WHERE sender_type = 'user' ORDER BY created_at DESC LIMIT 1",
+            )
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .as_deref()
+            .and_then(Self::resolve_prompt_language_from_value),
+            _ => None,
+        };
+        written_from
+            .unwrap_or_else(|| Self::resolve_prompt_language_from_ui_language(configured_language))
+            .code
+    }
+
     pub(super) fn resolve_prompt_language_from_ui_language(
         language: &UiLanguage,
     ) -> ResolvedPromptLanguage {

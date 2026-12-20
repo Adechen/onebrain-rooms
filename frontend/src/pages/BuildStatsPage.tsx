@@ -15,8 +15,10 @@ import type {
   SessionCostEntry,
   WorkflowStepTokenEntry,
 } from '@/types';
+import type { MemberTokenEntry } from '../../../shared/types';
 import { TimeRangeFilter } from '@/components/TimeRangeFilter';
 import { DailyTokenChart } from '@/components/DailyTokenChart';
+import { MemberTokenList } from '@/components/MemberTokenList';
 import { SessionCostList } from '@/components/SessionCostList';
 import { ModelPricingTable } from '@/components/ModelPricingTable';
 import { ActivityTrendChart } from '@/components/ActivityTrendChart';
@@ -164,6 +166,11 @@ export function BuildStatsPage() {
   const [sessions, setSessions] = useState<SessionCostEntry[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [usageView, setUsageView] = useState<'sessions' | 'members'>('sessions');
+  const [memberTokens, setMemberTokens] = useState<MemberTokenEntry[]>([]);
+  const [memberTokensLoading, setMemberTokensLoading] = useState(true);
+  const [memberTokensError, setMemberTokensError] = useState<string | null>(null);
+  const memberTokensRequestRef = useRef(0);
   const [workflowStepTokens, setWorkflowStepTokens] = useState<
     WorkflowStepTokenEntry[]
   >([]);
@@ -269,6 +276,31 @@ export function BuildStatsPage() {
     }
   }, [selectedProjectId, t]);
 
+  const fetchMemberTokens = useCallback(async () => {
+    const request = ++memberTokensRequestRef.current;
+    setMemberTokensError(null);
+    if (!selectedProjectId) {
+      setMemberTokens([]);
+      setMemberTokensLoading(false);
+      return;
+    }
+    setMemberTokensLoading(true);
+    let members: MemberTokenEntry[] = [];
+    let error: string | null = null;
+    try {
+      members = asArray(
+        (await buildStatsApi.getMemberTokens(selectedProjectId, timeRange))?.members,
+      );
+    } catch {
+      error = t('buildStats.error.fetchFailed');
+    }
+    // The project or time range may have changed meanwhile.
+    if (request !== memberTokensRequestRef.current) return;
+    setMemberTokens(members);
+    setMemberTokensError(error);
+    setMemberTokensLoading(false);
+  }, [selectedProjectId, timeRange, t]);
+
   const fetchWorkflowStepTokens = useCallback(async () => {
     if (!selectedSession) {
       setWorkflowStepTokens([]);
@@ -333,11 +365,16 @@ export function BuildStatsPage() {
   }, [selectedProjectId, selectedTokenDate, timeRange, t]);
 
   const refreshCostData = useCallback(async () => {
-    await Promise.all([fetchDailyTokens(), fetchSessions(), fetchModels()]);
+    await Promise.all([
+      fetchDailyTokens(),
+      fetchSessions(),
+      fetchMemberTokens(),
+      fetchModels(),
+    ]);
     if (selectedProjectId) {
       notifyBuildStatsPricingUpdated(selectedProjectId);
     }
-  }, [fetchDailyTokens, fetchSessions, fetchModels, selectedProjectId]);
+  }, [fetchDailyTokens, fetchSessions, fetchMemberTokens, fetchModels, selectedProjectId]);
 
   useEffect(() => {
     void fetchDailyTokens();
@@ -351,6 +388,10 @@ export function BuildStatsPage() {
   useEffect(() => {
     void fetchSessions();
   }, [fetchSessions]);
+
+  useEffect(() => {
+    void fetchMemberTokens();
+  }, [fetchMemberTokens]);
 
   useEffect(() => {
     void fetchWorkflowStepTokens();
@@ -367,6 +408,7 @@ export function BuildStatsPage() {
         void fetchDailyTokens();
         void fetchActivity();
         void fetchSessions();
+        void fetchMemberTokens();
         void fetchModels();
       }
     });
@@ -375,6 +417,7 @@ export function BuildStatsPage() {
     fetchDailyTokens,
     fetchActivity,
     fetchSessions,
+    fetchMemberTokens,
     fetchModels,
   ]);
 
@@ -502,12 +545,43 @@ export function BuildStatsPage() {
         </Panel>
 
         <Panel
-          title={t('buildStats.sessionTokens')}
-          error={sessionsError}
-          onRetry={() => void fetchSessions()}
+          title={t(
+            usageView === 'members'
+              ? 'buildStats.memberTokens'
+              : 'buildStats.sessionTokens',
+          )}
+          error={usageView === 'members' ? memberTokensError : sessionsError}
+          onRetry={() =>
+            void (usageView === 'members' ? fetchMemberTokens() : fetchSessions())
+          }
           retryLabel={t('buildStats.error.retry')}
+          action={
+            <div className="flex rounded-sm border border-[var(--hairline)] text-[11px]">
+              {(['sessions', 'members'] as const).map((view) => (
+                <button
+                  key={view}
+                  type="button"
+                  aria-pressed={usageView === view}
+                  onClick={() => setUsageView(view)}
+                  className={`px-2 py-1 transition ${
+                    usageView === view
+                      ? 'bg-[var(--surface-3)] text-[var(--ink)]'
+                      : 'text-[var(--ink-subtle)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {t(`buildStats.usageView.${view}`)}
+                </button>
+              ))}
+            </div>
+          }
         >
-          {selectedSession ? (
+          {usageView === 'members' ? (
+            <MemberTokenList
+              members={memberTokens}
+              loading={memberTokensLoading}
+              t={t}
+            />
+          ) : selectedSession ? (
             <WorkflowStepTokenDrilldown
               session={selectedSession}
               steps={workflowStepTokens}
