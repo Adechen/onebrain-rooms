@@ -21,6 +21,7 @@
   "buildStats.inputTokens": "Tokens de entrada",
   "buildStats.memberTokens": "Tokens por miembro",
   "buildStats.memberTokens.removed": "Miembro eliminado",
+  "buildStats.memberTokens.inferred": "≈ incluye ejecuciones anteriores de Codex cuyo uso se deduce de los totales acumulados y puede ser inferior al real.",
   "buildStats.memberTokens.runs": "{count} ejecuciones",
   "buildStats.usageView.sessions": "Chats",
   "buildStats.usageView.members": "Miembros",

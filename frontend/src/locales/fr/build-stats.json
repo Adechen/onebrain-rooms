@@ -21,6 +21,7 @@
   "buildStats.inputTokens": "Tokens d'entrée",
   "buildStats.memberTokens": "Tokens par membre",
   "buildStats.memberTokens.removed": "Membre supprimé",
+  "buildStats.memberTokens.inferred": "≈ inclut d’anciennes exécutions Codex dont l’usage est déduit des totaux cumulés et peut être sous-estimé.",
   "buildStats.memberTokens.runs": "{count} exécutions",
   "buildStats.usageView.sessions": "Discussions",
   "buildStats.usageView.members": "Membres",

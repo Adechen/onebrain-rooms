@@ -96,6 +96,9 @@ pub struct MemberTokenEntry {
     /// `None` when the member's agent was deleted.
     pub agent_name: Option<String>,
     pub run_count: i64,
+    /// Older Codex runs among them, whose use is worked out from thread
+    /// totals and may be too low.
+    pub inferred_run_count: i64,
     pub total_tokens: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -404,6 +407,7 @@ async fn get_member_tokens(
         .map(|stats| MemberTokenEntry {
             agent_name: stats.agent_name,
             run_count: stats.run_count,
+            inferred_run_count: stats.inferred_run_count,
             total_tokens: stats.total_tokens,
             input_tokens: stats.input_tokens,
             output_tokens: stats.output_tokens,

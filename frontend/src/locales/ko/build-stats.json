@@ -21,6 +21,7 @@
   "buildStats.inputTokens": "입력 토큰",
   "buildStats.memberTokens": "멤버별 토큰 사용량",
   "buildStats.memberTokens.removed": "제거된 멤버",
+  "buildStats.memberTokens.inferred": "≈ 이전 Codex 실행이 포함되어 있습니다. 사용량은 누적값에서 추산한 것으로 실제보다 적을 수 있습니다.",
   "buildStats.memberTokens.runs": "{count}회 실행",
   "buildStats.usageView.sessions": "대화",
   "buildStats.usageView.members": "멤버",

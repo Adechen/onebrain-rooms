@@ -29,9 +29,10 @@ export function MemberTokenList({
     );
   }
   const most = Math.max(1, ...members.map((member) => Number(member.total_tokens)));
-  return (
+  const inferred = members.some((member) => Number(member.inferred_run_count) > 0);
+  const list = (
     <ol
-      className="h-full min-h-0 space-y-2 overflow-y-auto pr-1"
+      className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1"
       aria-label={t('buildStats.memberTokens')}
     >
       {members.map((member) => {
@@ -54,7 +55,10 @@ export function MemberTokenList({
                 <span className="font-medium text-[var(--ink)]">
                   {formatPrice(member.estimated_cost)}
                 </span>
-                <span className="text-[var(--ink-subtle)]">{formatCompactNumber(total)}</span>
+                <span className="text-[var(--ink-subtle)]">
+                  {Number(member.inferred_run_count) > 0 && '≈'}
+                  {formatCompactNumber(total)}
+                </span>
               </span>
             </div>
             <div className="h-1.5 overflow-hidden rounded-sm bg-[var(--surface-2)]">
@@ -67,5 +71,15 @@ export function MemberTokenList({
         );
       })}
     </ol>
+  );
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-1">
+      {list}
+      {inferred && (
+        <p className="shrink-0 px-2 text-[11px] text-[var(--ink-tertiary)]">
+          {t('buildStats.memberTokens.inferred')}
+        </p>
+      )}
+    </div>
   );
 }

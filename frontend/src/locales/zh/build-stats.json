@@ -21,6 +21,7 @@
   "buildStats.inputTokens": "输入 tokens",
   "buildStats.memberTokens": "按成员 Token 用量",
   "buildStats.memberTokens.removed": "已移除的成员",
+  "buildStats.memberTokens.inferred": "≈ 含较早的 Codex 运行，用量是从累计值推算的，可能偏低。",
   "buildStats.memberTokens.runs": "{count} 次运行",
   "buildStats.usageView.sessions": "对话",
   "buildStats.usageView.members": "成员",

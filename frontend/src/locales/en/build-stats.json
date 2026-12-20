@@ -21,6 +21,7 @@
   "buildStats.inputTokens": "Input tokens",
   "buildStats.memberTokens": "Token usage by member",
   "buildStats.memberTokens.removed": "Removed member",
+  "buildStats.memberTokens.inferred": "≈ includes earlier Codex runs whose usage is worked out from running totals and may be too low.",
   "buildStats.memberTokens.runs": "{count} runs",
   "buildStats.usageView.sessions": "Chats",
   "buildStats.usageView.members": "Members",

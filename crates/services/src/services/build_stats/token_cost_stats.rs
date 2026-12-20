@@ -40,6 +40,9 @@ pub struct MemberTokenStats {
     /// `None` when the member's agent was deleted.
     pub agent_name: Option<String>,
     pub run_count: i64,
+    /// Older Codex runs among them, whose use is worked out from thread
+    /// totals and may be too low.
+    pub inferred_run_count: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
@@ -212,6 +215,7 @@ struct TokenUsageRecordWithMetadata {
     workflow_step_key: Option<String>,
     workflow_step_title: Option<String>,
     agent_name: Option<String>,
+    inferred: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -924,6 +928,7 @@ fn record_from_candidate(
         total_tokens: breakdown.total_tokens(),
     };
     TokenUsageRecordWithMetadata {
+        inferred: candidate.codex_member.is_some(),
         order: candidate.order,
         record,
         run_id: candidate.run_id,
@@ -1218,7 +1223,7 @@ fn member_tokens_from_records(
     prices: HashMap<String, EffectivePrice>,
 ) -> Vec<MemberTokenStats> {
     // By name: the same member has one agent row per chat it was added to.
-    let mut by_member: HashMap<Option<String>, (TokenAccumulator, i64)> = HashMap::new();
+    let mut by_member: HashMap<Option<String>, (TokenAccumulator, i64, i64)> = HashMap::new();
     for item in records {
         let resolved =
             resolve_usage_price(&item.record, find_effective_price(&prices, &item.record));
@@ -1230,19 +1235,23 @@ fn member_tokens_from_records(
         let entry = by_member.entry(name).or_default();
         entry.0.add(&item.record, estimated_cost);
         entry.1 += 1;
+        entry.2 += i64::from(item.inferred);
     }
 
     let mut members: Vec<_> = by_member
         .into_iter()
-        .map(|(agent_name, (totals, run_count))| MemberTokenStats {
-            agent_name,
-            run_count,
-            input_tokens: totals.input_tokens,
-            output_tokens: totals.output_tokens,
-            cache_read_tokens: totals.cache_read_tokens,
-            total_tokens: totals.total_tokens,
-            estimated_cost: totals.estimated_cost,
-        })
+        .map(
+            |(agent_name, (totals, run_count, inferred_run_count))| MemberTokenStats {
+                agent_name,
+                run_count,
+                inferred_run_count,
+                input_tokens: totals.input_tokens,
+                output_tokens: totals.output_tokens,
+                cache_read_tokens: totals.cache_read_tokens,
+                total_tokens: totals.total_tokens,
+                estimated_cost: totals.estimated_cost,
+            },
+        )
         .collect();
     members.sort_by(|a, b| {
         b.total_tokens
@@ -1892,19 +1901,33 @@ mod tests {
         };
         let mut recorded_whole = run("r3", [900, 600, 30], [3000, 2200, 100]);
         recorded_whole.meta.0["token_usage"]["context_tokens"] = 100.into();
-        let records = real_usage_records_from_rows(
-            vec![
-                run("r1", [100, 80, 5], [1000, 700, 50]),
-                run("r2", [120, 90, 6], [2100, 1600, 70]),
-                recorded_whole,
-            ],
+        let records = real_usage_records_from_candidates(
+            usage_candidates_from_rows(
+                vec![
+                    run("r1", [100, 80, 5], [1000, 700, 50]),
+                    run("r2", [120, 90, 6], [2100, 1600, 70]),
+                    recorded_whole,
+                ],
+                Vec::new(),
+            ),
             None,
             None,
         );
         let numbers: Vec<_> = records
             .iter()
-            .map(|r| (r.input_tokens, r.cache_read_tokens, r.output_tokens))
+            .map(|r| {
+                (
+                    r.record.input_tokens,
+                    r.record.cache_read_tokens,
+                    r.record.output_tokens,
+                )
+            })
             .collect();
+        // Only the runs recorded without their own use are worked out.
+        assert_eq!(
+            records.iter().map(|r| r.inferred).collect::<Vec<_>>(),
+            [true, true, false]
+        );
         // The first run began the thread, so all of its total.
         assert_eq!(numbers, [(300, 700, 50), (200, 900, 20), (300, 600, 30)]);
 

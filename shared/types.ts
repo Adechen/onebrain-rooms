@@ -431,7 +431,12 @@ export type MemberTokenEntry = {
 /**
  * `None` when the member's agent was deleted.
  */
-agent_name: string | null, run_count: bigint, total_tokens: bigint, input_tokens: bigint, output_tokens: bigint, cache_read_tokens: bigint, estimated_cost: number, };
+agent_name: string | null, run_count: bigint,
+/**
+ * Older Codex runs among them, whose use is worked out from thread
+ * totals and may be too low.
+ */
+inferred_run_count: bigint, total_tokens: bigint, input_tokens: bigint, output_tokens: bigint, cache_read_tokens: bigint, estimated_cost: number, };
 
 export type MemberTokensResponse = { members: Array<MemberTokenEntry>, };
 

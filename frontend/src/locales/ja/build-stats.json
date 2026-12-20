@@ -21,6 +21,7 @@
   "buildStats.inputTokens": "入力トークン",
   "buildStats.memberTokens": "メンバー別トークン使用量",
   "buildStats.memberTokens.removed": "削除されたメンバー",
+  "buildStats.memberTokens.inferred": "≈ は以前の Codex の実行を含みます。使用量は累計から推定したもので、実際より少ない場合があります。",
   "buildStats.memberTokens.runs": "{count} 回実行",
   "buildStats.usageView.sessions": "チャット",
   "buildStats.usageView.members": "メンバー",
