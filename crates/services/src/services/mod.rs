@@ -26,6 +26,7 @@ pub mod filesystem_watcher;
 pub mod git_host;
 pub mod github;
 pub mod web_push;
+pub mod webarchive;
 pub use github::{
     audit as github_audit, auth as github_auth, issue as github_issue,
     operation_approval as github_operation_approval, pr as github_pr,

@@ -79,6 +79,7 @@ import {
   useShortcutScope,
 } from "@/shortcuts/ShortcutProvider";
 import {
+  ApiError,
   brainApi,
   chatMessagesApi,
   chatRunsApi,
@@ -125,6 +126,7 @@ import { FreeChatApprovalTray } from "@/components/approvals/FreeChatApprovalTra
 import {
   formatFileSize,
   isImageChatAttachment,
+  uploadFailureKey,
 } from "@/components/chat/chatAttachmentUtils";
 import type {
   Message,
@@ -2109,8 +2111,10 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         }
         await refreshMessages();
         return "accepted";
-      } catch {
-        showToast(t("attachment.uploadFailed"));
+      } catch (error) {
+        showToast(
+          t(uploadFailureKey(payload.files, error instanceof ApiError ? error.status : undefined)),
+        );
         return "rejected";
       }
     },

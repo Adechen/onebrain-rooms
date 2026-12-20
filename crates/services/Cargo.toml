@@ -64,6 +64,8 @@ tiktoken-rs = "0.6"
 sys-locale = "0.3"
 which = "7.0"
 pathdiff = "0.2"
+html5ever = "0.40.1"
+encoding_rs = "0.8"
 
 [[test]]
 name = "acp_backend_qa"

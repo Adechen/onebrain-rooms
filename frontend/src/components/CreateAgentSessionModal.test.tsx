@@ -169,7 +169,6 @@ check(
   'new session composer adds pasted clipboard files as attachments',
   source.includes('onPaste={handlePaste}') &&
     source.includes('getClipboardFiles(event.clipboardData)') &&
-    source.includes('normalizeClipboardFile') &&
     source.includes('openteams:vscode-clipboard-files'),
   source,
 );

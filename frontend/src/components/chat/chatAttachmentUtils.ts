@@ -40,9 +40,13 @@ const allowedImageAttachmentExtensions = [
   '.bmp',
 ];
 
+// Safari's saved page; the server stores its text for members to read.
+const webArchiveExtension = '.webarchive';
+
 const allowedAttachmentExtensions = [
   ...allowedTextAttachmentExtensions,
   ...allowedImageAttachmentExtensions,
+  webArchiveExtension,
 ];
 
 export const CHAT_ATTACHMENT_ACCEPT = [
@@ -63,8 +67,17 @@ const isTextAttachment = (file: File) =>
     file.name.toLowerCase().endsWith(ext),
   );
 
+export const isWebArchive = (file: File) =>
+  file.name.toLowerCase().endsWith(webArchiveExtension);
+
 export const isAllowedAttachment = (file: File) =>
-  isImageAttachment(file) || isTextAttachment(file);
+  isImageAttachment(file) || isTextAttachment(file) || isWebArchive(file);
+
+/** What to tell the user when the server did not take the files. */
+export const uploadFailureKey = (files: File[], status?: number) =>
+  (status === 400 || status === 413) && files.some(isWebArchive)
+    ? 'attachment.webArchiveFailed'
+    : 'attachment.uploadFailed';
 
 export const isImageChatAttachment = (attachment: ChatAttachment) =>
   attachment.kind === 'image' ||

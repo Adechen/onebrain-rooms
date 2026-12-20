@@ -2,6 +2,7 @@ use std::path::{Component, PathBuf};
 
 use axum::{
     Extension, Json,
+    body::Bytes,
     extract::{Multipart, Path, Query, State},
     http::{StatusCode, header},
     response::{Json as ResponseJson, Response},
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use services::services::{
     chat::ChatAttachmentMeta,
     queued_message::QueuedMessage,
+    webarchive,
     workflow::{
         workflow_orchestrator::{
             WorkflowOrchestrator, workflow_agent_name_lookup, workflow_plan_agent_id,
@@ -192,11 +194,35 @@ fn is_allowed_attachment(filename: &str, mime: Option<&str>) -> bool {
     {
         return true;
     }
+    if webarchive::is_web_archive(filename) {
+        return true;
+    }
     let lower = filename.to_ascii_lowercase();
     ALLOWED_TEXT_EXTENSIONS
         .iter()
         .chain(ALLOWED_IMAGE_EXTENSIONS.iter())
         .any(|ext| lower.ends_with(ext))
+}
+
+/// What is stored for an uploaded file: its name, type and content. Members
+/// cannot read a Safari web archive, so its page is stored as Markdown instead.
+async fn readable_attachment(
+    filename: String,
+    mime_type: Option<String>,
+    data: Bytes,
+) -> Result<(String, Option<String>, Bytes), ApiError> {
+    if !webarchive::is_web_archive(&filename) {
+        return Ok((filename, mime_type, data));
+    }
+    let text = tokio::task::spawn_blocking(move || webarchive::to_markdown(&data))
+        .await
+        .map_err(|error| ApiError::Io(std::io::Error::other(error)))?
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    Ok((
+        format!("{filename}.md"),
+        Some("text/markdown".to_string()),
+        Bytes::from(text),
+    ))
 }
 
 fn attachment_storage_dir(session_id: Uuid, message_id: Uuid) -> PathBuf {
@@ -552,13 +578,15 @@ pub async fn upload_message_attachments(
                 };
                 if !is_allowed_attachment(&filename, mime_type.as_deref()) {
                     return Err(ApiError::BadRequest(
-                        "Only text files and images are allowed.".to_string(),
+                        "Only text files, images and Safari web archives are allowed.".to_string(),
                     ));
                 }
                 let data = field.bytes().await?;
                 if data.is_empty() {
                     continue;
                 }
+                let (filename, mime_type, data) =
+                    readable_attachment(filename, mime_type, data).await?;
 
                 let attachment_id = Uuid::new_v4();
                 let original_name = filename.to_string();
@@ -1513,6 +1541,69 @@ mod message_page_tests {
             MessagePage::Latest {
                 limit: MESSAGE_PAGE_MAX
             }
+        ));
+    }
+
+    #[tokio::test]
+    async fn web_archives_are_stored_as_text_and_other_files_unchanged() {
+        use axum::body::Bytes;
+
+        use super::{is_allowed_attachment, readable_attachment};
+
+        assert!(is_allowed_attachment(
+            "頁面.WebArchive",
+            Some("application/x-webarchive")
+        ));
+        assert!(!is_allowed_attachment("a.zip", Some("application/zip")));
+
+        let (name, mime, data) = readable_attachment(
+            "a.txt".to_string(),
+            Some("text/plain".to_string()),
+            Bytes::from_static(b"same"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (name.as_str(), mime.as_deref(), &data[..]),
+            ("a.txt", Some("text/plain"), &b"same"[..])
+        );
+
+        // {WebMainResource: {WebResourceData: "<p>hi</p>"}}
+        let mut archive = b"bplist00".to_vec();
+        let mut offsets = Vec::new();
+        for object in [
+            &b"\xD1\x01\x02"[..],
+            b"\x5F\x10\x0FWebMainResource",
+            b"\xD1\x03\x04",
+            b"\x5F\x10\x0FWebResourceData",
+            b"\x49<p>hi</p>",
+        ] {
+            offsets.push(archive.len() as u8);
+            archive.extend_from_slice(object);
+        }
+        let table = archive.len() as u64;
+        archive.extend(offsets);
+        archive.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+        for value in [5, 0, table] {
+            archive.extend(value.to_be_bytes());
+        }
+        let (name, mime, data) =
+            readable_attachment("頁面.webarchive".to_string(), None, Bytes::from(archive))
+                .await
+                .unwrap();
+        assert_eq!(
+            (name.as_str(), mime.as_deref(), &data[..]),
+            ("頁面.webarchive.md", Some("text/markdown"), &b"hi\n"[..])
+        );
+
+        assert!(matches!(
+            readable_attachment(
+                "bad.webarchive".to_string(),
+                None,
+                Bytes::from_static(b"bad")
+            )
+            .await,
+            Err(crate::error::ApiError::BadRequest(_))
         ));
     }
 }
