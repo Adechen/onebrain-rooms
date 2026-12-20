@@ -117,7 +117,6 @@
   "linkedWorkItems.loading": "正在加载关联事项...",
   "linkedWorkItems.changeStatusFor": "更改 {title} 的状态",
   "linkedWorkItems.changeStatusTitle": "更改状态：{status}",
-  "linkedWorkItems.openIssue": "打开事项 {title}",
   "linkedWorkItems.status.backlog": "积压",
   "linkedWorkItems.status.cancelled": "已取消",
   "linkedWorkItems.status.done": "已完成",

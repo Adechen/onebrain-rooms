@@ -115,7 +115,6 @@
   "linkedWorkItems.empty": "このセッションに関連タスクはありません。",
   "linkedWorkItems.error": "関連タスクの読み込みに失敗しました。",
   "linkedWorkItems.loading": "関連タスクを読み込み中...",
-  "linkedWorkItems.openIssue": "課題 {title} を開く",
   "linkedWorkItems.status.backlog": "バックログ",
   "linkedWorkItems.status.cancelled": "キャンセル済み",
   "linkedWorkItems.status.done": "完了",

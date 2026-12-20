@@ -48,10 +48,6 @@ import {
   type AgentFileRow,
 } from "@/lib/agentFileRows";
 import {
-  ISSUE_NAVIGATION_EVENT,
-  type IssueNavigationTarget,
-} from "@/lib/issueNavigation";
-import {
   LINKED_WORK_ITEMS_CHANGED_EVENT,
   type LinkedWorkItemsChangedDetail,
 } from "@/lib/linkedWorkItemsEvents";
@@ -322,7 +318,6 @@ export function LinkedWorkItemRow({
   statusPending,
   statusMenuOpen,
   onStatusMenuOpenChange,
-  onOpen,
   onStatusChange,
   t,
 }: {
@@ -330,7 +325,6 @@ export function LinkedWorkItemRow({
   statusPending: boolean;
   statusMenuOpen: boolean;
   onStatusMenuOpenChange: (itemId: string, open: boolean) => void;
-  onOpen: (item: ProjectWorkItem) => void;
   onStatusChange: (
     item: ProjectWorkItem,
     status: ProjectWorkItem["status"],
@@ -373,16 +367,9 @@ export function LinkedWorkItemRow({
 
   return (
     <div className="relative flex w-full min-w-0 items-stretch text-[13px]">
-      <button
-        type="button"
-        onClick={() => onOpen(item)}
-        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-l-md bg-[var(--surface-1)] px-2 py-1.5 text-left transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]/40"
-        aria-label={translateWithFallback(
-          t,
-          "linkedWorkItems.openIssue",
-          "Open issue {title}",
-          { title: item.title },
-        )}
+      <div
+        title={item.title}
+        className="flex min-w-0 flex-1 items-center gap-1.5 rounded-l-md bg-[var(--surface-1)] px-2 py-1.5"
       >
         <PriorityMenuIcon
           priority={item.priority}
@@ -391,7 +378,7 @@ export function LinkedWorkItemRow({
         <span className="min-w-0 flex-1 truncate text-[var(--ink)]">
           {item.title}
         </span>
-      </button>
+      </div>
       <div
         ref={statusMenuRef}
         className="relative shrink-0"

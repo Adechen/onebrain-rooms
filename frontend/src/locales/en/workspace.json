@@ -117,7 +117,6 @@
   "linkedWorkItems.loading": "Loading linked issues...",
   "linkedWorkItems.changeStatusFor": "Change status for {title}",
   "linkedWorkItems.changeStatusTitle": "Change status: {status}",
-  "linkedWorkItems.openIssue": "Open issue {title}",
   "linkedWorkItems.status.backlog": "Backlog",
   "linkedWorkItems.status.cancelled": "Canceled",
   "linkedWorkItems.status.done": "Done",

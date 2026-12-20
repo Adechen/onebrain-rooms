@@ -93,10 +93,6 @@ import {
   type AgentFileRow,
 } from "@/lib/agentFileRows";
 import {
-  ISSUE_NAVIGATION_EVENT,
-  type IssueNavigationTarget,
-} from "@/lib/issueNavigation";
-import {
   LINKED_WORK_ITEMS_CHANGED_EVENT,
   type LinkedWorkItemsChangedDetail,
 } from "@/lib/linkedWorkItemsEvents";
@@ -1617,21 +1613,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
       );
     };
   }, [activeSessionId, reloadLinkedWorkItems, selectedProjectId]);
-
-  const handleOpenLinkedWorkItem = (item: ProjectWorkItem) => {
-    if (!selectedProjectId) return;
-
-    const target: IssueNavigationTarget = {
-      projectId: selectedProjectId,
-      workItemId: item.id,
-    };
-
-    window.dispatchEvent(
-      new CustomEvent<IssueNavigationTarget>(ISSUE_NAVIGATION_EVENT, {
-        detail: target,
-      }),
-    );
-  };
 
   const handleLinkedWorkItemStatusChange = async (
     item: ProjectWorkItem,
@@ -3576,7 +3557,6 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         onStatusMenuOpenChange={
                           handleLinkedWorkItemStatusMenuOpenChange
                         }
-                        onOpen={handleOpenLinkedWorkItem}
                         t={t}
                         onStatusChange={(nextItem, status) => {
                           void handleLinkedWorkItemStatusChange(

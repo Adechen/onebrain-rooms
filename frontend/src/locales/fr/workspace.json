@@ -115,7 +115,6 @@
   "linkedWorkItems.empty": "Aucune tâche liée dans cette session.",
   "linkedWorkItems.error": "Échec du chargement des tâches liées.",
   "linkedWorkItems.loading": "Chargement des tâches liées...",
-  "linkedWorkItems.openIssue": "Ouvrir l'issue {title}",
   "linkedWorkItems.status.backlog": "Backlog",
   "linkedWorkItems.status.cancelled": "Annulée",
   "linkedWorkItems.status.done": "Terminée",

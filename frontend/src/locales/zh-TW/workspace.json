@@ -117,7 +117,6 @@
   "linkedWorkItems.loading": "正在載入關聯事項...",
   "linkedWorkItems.changeStatusFor": "更改 {title} 的狀態",
   "linkedWorkItems.changeStatusTitle": "更改狀態：{status}",
-  "linkedWorkItems.openIssue": "開啟事項 {title}",
   "linkedWorkItems.status.backlog": "積壓",
   "linkedWorkItems.status.cancelled": "已取消",
   "linkedWorkItems.status.done": "已完成",

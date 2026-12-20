@@ -115,7 +115,6 @@
   "linkedWorkItems.empty": "이 세션에 연결된 이슈가 없습니다.",
   "linkedWorkItems.error": "연결된 이슈 로드에 실패했습니다.",
   "linkedWorkItems.loading": "연결된 이슈 로드 중...",
-  "linkedWorkItems.openIssue": "이슈 {title} 열기",
   "linkedWorkItems.status.backlog": "백로그",
   "linkedWorkItems.status.cancelled": "취소됨",
   "linkedWorkItems.status.done": "완료",

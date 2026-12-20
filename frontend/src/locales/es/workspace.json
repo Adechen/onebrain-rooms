@@ -115,7 +115,6 @@
   "linkedWorkItems.empty": "No hay incidencias vinculadas en esta sesión.",
   "linkedWorkItems.error": "Error al cargar incidencias vinculadas.",
   "linkedWorkItems.loading": "Cargando incidencias vinculadas...",
-  "linkedWorkItems.openIssue": "Abrir incidencia {title}",
   "linkedWorkItems.status.backlog": "Backlog",
   "linkedWorkItems.status.cancelled": "Cancelada",
   "linkedWorkItems.status.done": "Terminada",
