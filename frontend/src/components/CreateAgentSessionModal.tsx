@@ -28,6 +28,7 @@ import {
   getClipboardFiles,
   isAllowedAttachment,
   isImageAttachment,
+  isWebArchive,
 } from '@/components/chat/chatAttachmentUtils';
 import { chatSessionsApi, projectWorkItemsApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -761,6 +762,11 @@ export function CreateAgentSessionModal({
                   </div>
                 );
               })}
+              {attachedFiles.some(isWebArchive) && (
+                <p className="w-full text-[11px] text-[var(--ink-muted)]">
+                  {t('attachment.webArchiveNotice')}
+                </p>
+              )}
             </div>
           )}
 

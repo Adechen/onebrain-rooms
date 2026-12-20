@@ -55,6 +55,7 @@ import {
   getClipboardFiles,
   isAllowedAttachment,
   isImageAttachment,
+  isWebArchive,
 } from './chatAttachmentUtils';
 import {
   filterMentionMembers,
@@ -605,6 +606,11 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
               </div>
             );
           })}
+          {files.some(isWebArchive) && (
+            <p className="w-full text-[11px] text-[var(--ink-muted)]">
+              {t('attachment.webArchiveNotice')}
+            </p>
+          )}
         </div>
       )}
 

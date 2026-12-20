@@ -5,7 +5,7 @@
 //! straight from its place in the file, so the rest is never copied or decoded
 //! and a crafted file cannot make it grow.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
 use html5ever::{
     tendril::StrTendril,
@@ -13,7 +13,11 @@ use html5ever::{
         BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
     },
 };
+use once_cell::sync::Lazy;
+use regex::{Captures, Regex};
 use thiserror::Error;
+
+use super::brain_redact;
 
 pub const EXTENSION: &str = ".webarchive";
 
@@ -21,6 +25,15 @@ pub const EXTENSION: &str = ".webarchive";
 const MAX_PAGES: usize = 20;
 /// Frames nested deeper than this are left out.
 const MAX_FRAME_DEPTH: usize = 4;
+/// Frame list entries looked at in one archive, readable or not.
+const MAX_FRAME_ENTRIES: usize = 1_000;
+/// Page bytes decoded from one archive. A crafted file can point many frames
+/// at the same bytes, so the upload limit alone does not bound the work.
+const MAX_DECODED: usize = 32 * 1024 * 1024;
+/// Text made from one archive.
+const MAX_TEXT: usize = 8 * 1024 * 1024;
+/// Longer names, types and addresses are treated as missing.
+const MAX_FIELD: usize = 64 * 1024;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum WebArchiveError {
@@ -28,117 +41,146 @@ pub enum WebArchiveError {
     Invalid,
     #[error("This .webarchive file has no text to read.")]
     NoText,
+    #[error("This .webarchive file holds too much text to read.")]
+    TooLarge,
 }
 
 pub fn is_web_archive(filename: &str) -> bool {
     filename.to_ascii_lowercase().ends_with(EXTENSION)
 }
 
-/// The page's text as Markdown, with its title and address first.
+/// The page's text as Markdown, with its title and address first. Logins are
+/// taken out where they can be recognised; other private text stays.
 pub fn to_markdown(data: &[u8]) -> Result<String, WebArchiveError> {
     let plist = Plist::parse(data).ok_or(WebArchiveError::Invalid)?;
-    let mut pages = Vec::new();
-    let mut seen = 0;
-    collect_pages(&plist, plist.top, 0, &mut seen, &mut pages).ok_or(WebArchiveError::Invalid)?;
-
-    let mut out = String::new();
-    for (index, page) in pages.iter().enumerate() {
-        if page.text.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push_str("\n\n---\n\n");
-        }
-        if !page.title.is_empty() {
-            out.push_str(&format!("# {}\n\n", page.title));
-        }
-        if !page.url.is_empty() {
-            let label = if index == 0 { "Source" } else { "Frame" };
-            out.push_str(&format!("{label}: {}\n\n", page.url));
-        }
-        out.push_str(&page.text);
-    }
-    if out.is_empty() {
+    let mut reader = Reader {
+        plist: &plist,
+        seen: HashSet::new(),
+        pages: 0,
+        entries: 0,
+        decoded: 0,
+        left_out: false,
+        out: String::new(),
+    };
+    reader.read(plist.top, 0)?;
+    if reader.out.is_empty() {
         return Err(WebArchiveError::NoText);
+    }
+    let mut out = without_logins(&reader.out);
+    if reader.left_out {
+        out.push_str("\n\n---\n\n(More frames of this page were left out.)");
     }
     out.push('\n');
     Ok(out)
 }
 
-struct Page {
-    title: String,
-    url: String,
-    text: String,
+struct Reader<'a> {
+    plist: &'a Plist<'a>,
+    /// Archives already read, so one listed again is not repeated.
+    seen: HashSet<usize>,
+    pages: usize,
+    entries: usize,
+    decoded: usize,
+    /// Some frames were over a limit.
+    left_out: bool,
+    out: String,
 }
 
-/// `None` if the archive itself cannot be read; a broken frame is skipped.
-fn collect_pages(
-    plist: &Plist,
-    archive: usize,
-    depth: usize,
-    seen: &mut usize,
-    pages: &mut Vec<Page>,
-) -> Option<()> {
-    *seen += 1;
-    let main = plist.get(archive, "WebMainResource")?;
-    let data = plist.data(plist.get(main, "WebResourceData")?)?;
-    let field = |key| plist.get(main, key).and_then(|object| plist.string(object));
-    let mime = field("WebResourceMIMEType")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let url = field("WebResourceURL").unwrap_or_default();
-    let encoding = field("WebResourceTextEncodingName")
-        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
-        .unwrap_or(encoding_rs::UTF_8);
-
-    let (title, text) = match mime.as_str() {
-        "text/html" | "application/xhtml+xml" | "" => html_to_markdown(&encoding.decode(data).0),
-        other if other.starts_with("text/") => {
-            (String::new(), encoding.decode(data).0.trim().to_string())
+impl Reader<'_> {
+    /// `Invalid` if this archive cannot be read; a broken frame is skipped.
+    fn read(&mut self, archive: usize, depth: usize) -> Result<(), WebArchiveError> {
+        let plist = self.plist;
+        if !self.seen.insert(archive) {
+            return Ok(());
         }
-        _ => Default::default(),
-    };
-    pages.push(Page {
-        title,
-        url: safe_address(&url).unwrap_or_default(),
-        text,
-    });
+        let main = plist
+            .get(archive, "WebMainResource")
+            .ok_or(WebArchiveError::Invalid)?;
+        let data = plist
+            .get(main, "WebResourceData")
+            .and_then(|object| plist.data(object))
+            .ok_or(WebArchiveError::Invalid)?;
+        let field = |key| plist.get(main, key).and_then(|object| plist.string(object));
+        let mime = field("WebResourceMIMEType")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
 
-    if depth < MAX_FRAME_DEPTH
-        && let Some(frames) = plist.get(archive, "WebSubframeArchives")
-    {
+        let html = matches!(mime.as_str(), "text/html" | "application/xhtml+xml" | "");
+        if html || mime.starts_with("text/") {
+            self.decoded = self.decoded.saturating_add(data.len());
+            if self.decoded > MAX_DECODED {
+                return Err(WebArchiveError::TooLarge);
+            }
+            let encoding = field("WebResourceTextEncodingName")
+                .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+                .unwrap_or(encoding_rs::UTF_8);
+            let content = encoding.decode(data).0;
+            let (title, text) = if html {
+                html_to_markdown(&content)?
+            } else {
+                (String::new(), content.trim().to_string())
+            };
+            let url = field("WebResourceURL").and_then(|url| safe_address(&url));
+            self.add(&title, url.as_deref(), &text)?;
+        }
+        self.pages += 1;
+
+        let Some(frames) = plist.get(archive, "WebSubframeArchives") else {
+            return Ok(());
+        };
         for index in 0..plist.len(frames) {
-            if *seen >= MAX_PAGES {
+            if depth >= MAX_FRAME_DEPTH
+                || self.pages >= MAX_PAGES
+                || self.entries >= MAX_FRAME_ENTRIES
+            {
+                self.left_out = true;
                 break;
             }
-            if let Some(frame) = plist.item(frames, index) {
-                let _ = collect_pages(plist, frame, depth + 1, seen, pages);
+            self.entries += 1;
+            if let Some(frame) = plist.item(frames, index)
+                && let Err(WebArchiveError::TooLarge) = self.read(frame, depth + 1)
+            {
+                return Err(WebArchiveError::TooLarge);
             }
         }
+        Ok(())
     }
-    Some(())
+
+    fn add(&mut self, title: &str, url: Option<&str>, text: &str) -> Result<(), WebArchiveError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if self.out.len() + title.len() + text.len() > MAX_TEXT {
+            return Err(WebArchiveError::TooLarge);
+        }
+        if !self.out.is_empty() {
+            self.out.push_str("\n\n---\n\n");
+        }
+        if !title.is_empty() {
+            self.out.push_str(&format!("# {title}\n\n"));
+        }
+        if let Some(url) = url {
+            let label = if self.pages == 0 { "Source" } else { "Frame" };
+            self.out.push_str(&format!("{label}: {url}\n\n"));
+        }
+        self.out.push_str(text);
+        Ok(())
+    }
 }
 
 /// A web address without what could sign someone in. A page saved right after a
 /// login keeps its tokens in the address (`#access_token=…`), and every member
-/// of the chat reads this text. Query values that are long or named like a
-/// secret go too; short ones such as `?id=42` stay so the address still works.
+/// of the chat reads this text.
 fn safe_address(address: &str) -> Option<String> {
-    const SECRET_NAMES: [&str; 13] = [
-        "token",
-        "secret",
-        "key",
-        "pass",
-        "pwd",
-        "auth",
-        "code",
-        "sig",
-        "session",
-        "sid",
-        "jwt",
-        "credential",
-        "otp",
+    /// Query names that only say which page it is. Any other may sign someone
+    /// in (`ticket`, `code`, a signature…), so it is dropped.
+    const PAGE_PARAMETERS: [&str; 14] = [
+        "id", "v", "p", "page", "q", "query", "search", "lang", "hl", "list", "tab", "category",
+        "sort", "game",
     ];
+    if address.len() > MAX_FIELD {
+        return None;
+    }
     let mut url = url::Url::parse(address.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -148,12 +190,7 @@ fn safe_address(address: &str) -> Option<String> {
     url.set_fragment(None);
     let kept: Vec<(String, String)> = url
         .query_pairs()
-        .filter(|(name, value)| {
-            let name = name.to_ascii_lowercase();
-            name.len() <= 40
-                && value.len() <= 64
-                && !SECRET_NAMES.iter().any(|secret| name.contains(secret))
-        })
+        .filter(|(name, value)| PAGE_PARAMETERS.contains(&name.as_ref()) && value.len() <= 64)
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect();
     url.set_query(None);
@@ -161,6 +198,37 @@ fn safe_address(address: &str) -> Option<String> {
         url.query_pairs_mut().extend_pairs(kept);
     }
     Some(url.into())
+}
+
+/// ASCII only, so text written right after an address is not taken with it.
+static ADDRESS_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\bhttps?://[!#-;=?-~]+").expect("valid address regex"));
+
+/// `access_token=…` anywhere, and any secret-like name inside an address.
+static LOGIN_PARAMETER_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(concat!(
+        r"(?i)([\w.\-]*(?:token|secret|password|passwd|ticket|jwt)[\w.\-]*=",
+        r"|[?&#;][\w.\-]*(?:key|pass|pwd|auth|code|sig|session|sid|credential|otp)[\w.\-]*=)",
+        r"[^\s&#]+",
+    ))
+    .expect("valid login parameter regex")
+});
+
+/// Page text with the logins in it taken out: in the addresses it shows, in
+/// loose `name=value` pairs, and in the key formats Brain Recall knows.
+fn without_logins(text: &str) -> String {
+    let text = ADDRESS_RE.replace_all(text, |found: &Captures<'_>| {
+        let found = &found[0];
+        let address =
+            found.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '*']);
+        if !address.contains(['?', '#', '@']) {
+            return found.to_string();
+        }
+        let safe = safe_address(address).unwrap_or_else(|| "[address left out]".to_string());
+        format!("{safe}{}", &found[address.len()..])
+    });
+    let text = LOGIN_PARAMETER_RE.replace_all(&text, "${1}[REDACTED:login]");
+    brain_redact::redact(&text).0
 }
 
 /// Just enough of the `bplist00` format to look up one value at a time.
@@ -278,6 +346,9 @@ impl<'a> Plist<'a> {
 
     fn string(&self, object: usize) -> Option<String> {
         let (kind, len, start) = self.object(object)?;
+        if len > MAX_FIELD {
+            return None;
+        }
         match kind {
             ASCII => Some(String::from_utf8_lossy(slice(self.data, start, len)?).into_owned()),
             UTF16 => {
@@ -296,7 +367,7 @@ impl<'a> Plist<'a> {
 
 /// Reads the tags one by one instead of building the page's tree, so a page
 /// with very deep nesting cannot run out of stack.
-fn html_to_markdown(html: &str) -> (String, String) {
+fn html_to_markdown(html: &str) -> Result<(String, String), WebArchiveError> {
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(html));
     let tokenizer = Tokenizer::new(MarkdownSink::default(), Default::default());
@@ -304,14 +375,17 @@ fn html_to_markdown(html: &str) -> (String, String) {
     let _ = tokenizer.feed(&input);
     tokenizer.end();
     let writer = tokenizer.sink.0.into_inner();
-    (
+    if writer.full() {
+        return Err(WebArchiveError::TooLarge);
+    }
+    Ok((
         writer
             .title
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
         writer.out.trim().to_string(),
-    )
+    ))
 }
 
 #[derive(Default)]
@@ -335,7 +409,46 @@ struct Writer {
     link: Option<(String, usize)>,
 }
 
+/// Page tags that end an `<svg>` left open, as they do in a browser.
+fn ends_svg(name: &str) -> bool {
+    const TAGS: [&str; 27] = [
+        "p",
+        "div",
+        "span",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "table",
+        "pre",
+        "blockquote",
+        "br",
+        "hr",
+        "img",
+        "body",
+        "main",
+        "section",
+        "article",
+        "button",
+        "nav",
+    ];
+    TAGS.contains(&name)
+}
+
 impl Writer {
+    /// Over the limit: nothing more is written and the page is refused.
+    fn full(&self) -> bool {
+        self.out.len() + self.title.len() > MAX_TEXT
+    }
+
     fn block(&mut self, breaks: usize) {
         self.breaks = self.breaks.max(breaks);
         self.space = false;
@@ -394,25 +507,38 @@ impl Writer {
         let name: &str = &tag.name;
         let start = tag.kind == TagKind::StartTag;
 
+        let raw = match name {
+            "script" if start => Some(RawKind::ScriptData),
+            "style" | "noscript" if start => Some(RawKind::Rawtext),
+            _ => None,
+        };
+        // Only an svg closes itself with `/>`.
+        let opens = start && !(tag.self_closing && name == "svg");
+
+        if self
+            .skipping
+            .as_ref()
+            .is_some_and(|(skipped, _)| skipped == "svg")
+            && ends_svg(name)
+        {
+            self.skipping = None;
+        }
         if let Some((skipped, depth)) = &mut self.skipping {
+            // `</template>` inside a template's script is not its end.
+            let raw = raw.filter(|_| skipped == "template");
             if name == skipped {
-                if start {
+                if opens {
                     *depth += 1;
-                } else {
+                } else if !start {
                     *depth -= 1;
                 }
                 if *depth == 0 {
                     self.skipping = None;
                 }
             }
-            return None;
+            return raw;
         }
-        if start && !(tag.self_closing && name == "svg") {
-            let raw = match name {
-                "script" => Some(RawKind::ScriptData),
-                "style" | "noscript" => Some(RawKind::Rawtext),
-                _ => None,
-            };
+        if opens {
             if raw.is_some() || matches!(name, "svg" | "template") {
                 self.skipping = Some((name.to_string(), 1));
                 return raw;
@@ -446,7 +572,10 @@ impl Writer {
             "ul" | "ol" => {
                 self.block(if self.lists.is_empty() { 2 } else { 1 });
                 if start {
-                    self.lists.push((name == "ol").then_some(1));
+                    // Deeper lists share the last one's numbering.
+                    if self.lists.len() < 64 {
+                        self.lists.push((name == "ol").then_some(1));
+                    }
                 } else {
                     self.lists.pop();
                     self.block(if self.lists.is_empty() { 2 } else { 1 });
@@ -529,6 +658,9 @@ impl TokenSink for MarkdownSink {
 
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
         let mut writer = self.0.borrow_mut();
+        if writer.full() {
+            return TokenSinkResult::Continue;
+        }
         match token {
             Token::CharacterTokens(text) => writer.text(&text),
             Token::TagToken(tag) => {
@@ -631,8 +763,25 @@ mod tests {
         )]))
     }
 
+    fn frame(text: &str, mime: &'static str) -> Value {
+        Value::Dict(vec![(
+            "WebMainResource",
+            resource(text.as_bytes(), mime, "UTF-8"),
+        )])
+    }
+
+    fn with_frames(html: &str, frames: Vec<Value>) -> Vec<u8> {
+        encode(Value::Dict(vec![
+            (
+                "WebMainResource",
+                resource(html.as_bytes(), "text/html", "UTF-8"),
+            ),
+            ("WebSubframeArchives", Value::Array(frames)),
+        ]))
+    }
+
     fn body(html: &str) -> String {
-        html_to_markdown(html).1
+        html_to_markdown(html).unwrap().1
     }
 
     #[test]
@@ -670,7 +819,7 @@ mod tests {
                 Some("https://a.b/play?game=fb49-58"),
             ),
             (
-                format!("https://me:SECRET@a.b/?code=SECRET&X-Amz-Signature=SECRET&x={long}"),
+                format!("https://me:SECRET@a.b/?code=SECRET&ticket=SECRET&state=SECRET&id={long}"),
                 Some("https://a.b/"),
             ),
             ("file:///Users/me/page.html".to_string(), None),
@@ -683,6 +832,70 @@ mod tests {
             body(r##"<a href="https://a.b/c?token=SECRET#t=SECRET">open</a>"##),
             "open (https://a.b/c)"
         );
+    }
+
+    /// Title, body, image text, links, code and plain-text frames.
+    #[test]
+    fn no_part_of_the_page_keeps_a_recognisable_login() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop";
+        let archive = with_frames(
+            &format!(
+                r##"<title>Back https://a.b/#access_token=SECRET1</title>
+                <p>Go to https://a.b/cb?ticket=SECRET2, or (https://a.b/x?id=7&code=SECRET3).</p>
+                <p>#access_token=SECRET4&refresh_token=SECRET5 then /cb?sid=SECRET6 end</p>
+                <p>https://me:SECRET7@a.b/p 與 https://a.b/頁?ticket=SECRET8 完</p>
+                <img alt="https://a.b/i?sig=SECRET9"><a href="https://a.b/l?ticket=SECRET10">link</a>
+                <pre>{jwt}</pre><p>access_<b>token</b>=SECRET11 last</p>"##
+            ),
+            vec![frame(
+                "see https://a.b/f#id_token=SECRET12 ok",
+                "text/plain",
+            )],
+        );
+        let text = to_markdown(&archive).unwrap();
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(!text.contains("eyJ"), "{text}");
+        for kept in [
+            "# Back https://a.b/\n",
+            "Go to https://a.b/cb, or (https://a.b/x?id=7).",
+            " end",
+            "與 https://a.b/頁",
+            " 完",
+            "link (https://a.b/l)",
+            " last",
+            "see https://a.b/f ok",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+    }
+
+    #[test]
+    fn ordinary_text_is_not_changed() {
+        let text =
+            "Read https://a.b/c, https://a.b/d(e). 密碼學 code = 5; a?b:c 5% @all #tag token 數量";
+        assert_eq!(without_logins(text), text);
+    }
+
+    #[test]
+    fn text_after_a_skipped_part_is_kept() {
+        for (html, expected) in [
+            ("<svg><svg/></svg><p>END</p>", "END"),
+            ("<svg><svg><text>x</text></svg>y</svg>END", "END"),
+            ("<svg/>END", "END"),
+            ("<svg><path><text>x</text><p>END</p>", "END"),
+            ("<div><svg><text>x</text></div>END", "END"),
+            ("<template><template/>x</template>y</template>END", "END"),
+            (
+                "<template><script>'</template>'</script>x</template>END",
+                "END",
+            ),
+            ("<script>'<svg>'</script>END", "END"),
+            // Left open, these hide the rest in a browser too.
+            ("<p>START</p><template>x<p>y", "START"),
+            ("<p>START</p><script>x<p>y", "START"),
+        ] {
+            assert_eq!(body(html), expected, "{html}");
+        }
     }
 
     #[test]
@@ -718,20 +931,10 @@ mod tests {
 
     #[test]
     fn frames_are_included_and_a_broken_one_is_skipped() {
-        let frame = Value::Dict(vec![(
-            "WebMainResource",
-            resource(b"inside", "text/plain", "UTF-8"),
-        )]);
-        let archive = encode(Value::Dict(vec![
-            (
-                "WebMainResource",
-                resource(b"<p>outside</p>", "text/html", "UTF-8"),
-            ),
-            (
-                "WebSubframeArchives",
-                Value::Array(vec![Value::Text("broken"), frame]),
-            ),
-        ]));
+        let archive = with_frames(
+            "<p>outside</p>",
+            vec![Value::Text("broken"), frame("inside", "text/plain")],
+        );
         let text = to_markdown(&archive).unwrap();
         assert!(text.contains("outside\n\n---\n\nFrame: "), "{text}");
         assert!(text.ends_with("inside\n"), "{text}");
@@ -775,7 +978,45 @@ mod tests {
         archive[at..at + 2].copy_from_slice(&top.to_be_bytes());
         archive[at + 2..at + 4].copy_from_slice(&top.to_be_bytes());
         let text = to_markdown(&archive).unwrap();
-        assert_eq!(text.matches("hi").count(), MAX_PAGES);
+        assert_eq!(text.matches("hi").count(), 1);
+    }
+
+    #[test]
+    fn too_much_text_is_refused() {
+        let half = "a".repeat(MAX_TEXT / 2 + 1);
+        assert!(to_markdown(&page(&half)).is_ok());
+        assert_eq!(
+            to_markdown(&page(&format!("{half}<p>{half}"))),
+            Err(WebArchiveError::TooLarge)
+        );
+        // Also when it is spread over frames.
+        assert_eq!(
+            to_markdown(&with_frames(&half, vec![frame(&half, "text/plain")])),
+            Err(WebArchiveError::TooLarge)
+        );
+        // Pages without text still count as work.
+        let script = format!("<script>{}</script>", "a".repeat(MAX_DECODED / 2));
+        assert_eq!(
+            to_markdown(&with_frames(&script, vec![frame(&script, "text/html")])),
+            Err(WebArchiveError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn frames_over_the_limits_are_left_out_and_said_so() {
+        let note = "(More frames of this page were left out.)\n";
+        let many = (0..MAX_PAGES + 5)
+            .map(|_| frame("inside", "text/plain"))
+            .collect();
+        let text = to_markdown(&with_frames("main", many)).unwrap();
+        assert_eq!(text.matches("inside").count(), MAX_PAGES - 1);
+        assert!(text.ends_with(note), "{text}");
+
+        let mut broken: Vec<Value> = (0..MAX_FRAME_ENTRIES).map(|_| Value::Text("x")).collect();
+        broken.push(frame("inside", "text/plain"));
+        let text = to_markdown(&with_frames("main", broken)).unwrap();
+        assert!(!text.contains("inside"));
+        assert!(text.ends_with(note), "{text}");
     }
 
     /// No damage to any byte, or cut at any length, may crash the reader.
