@@ -1713,6 +1713,9 @@ impl ClaudeLogProcessor {
                     patches.push(ConversationPatch::add_normalized_entry(idx, entry));
                 }
             }
+            // Sent every 30 seconds while a command runs; nothing to show.
+            ClaudeJson::Unknown { data }
+                if data.get("type").and_then(|kind| kind.as_str()) == Some("tool_progress") => {}
             ClaudeJson::Unknown { data } => {
                 let entry = NormalizedEntry {
                     timestamp: None,
@@ -2781,6 +2784,17 @@ mod tests {
     fn normalize(json: &ClaudeJson, worktree: &str) -> Vec<NormalizedEntry> {
         let mut processor = ClaudeLogProcessor::new();
         normalize_helper(&mut processor, json, worktree)
+    }
+
+    #[test]
+    fn a_running_commands_heartbeat_adds_no_entry() {
+        let heartbeat: ClaudeJson = serde_json::from_str(
+            r#"{"type":"tool_progress","tool_use_id":"t-heartbeat-0","tool_name":"Bash","elapsed_time_seconds":30,"heartbeat":true}"#,
+        )
+        .unwrap();
+        assert!(normalize(&heartbeat, "").is_empty());
+        let other: ClaudeJson = serde_json::from_str(r#"{"type":"something_new"}"#).unwrap();
+        assert_eq!(normalize(&other, "").len(), 1);
     }
 
     #[test]

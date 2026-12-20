@@ -418,6 +418,10 @@ impl ChatRunner {
     }
 
     pub async fn recover_orphaned_session_agents(&self) -> Result<usize, ChatRunnerError> {
+        // No run survives a restart, so neither does a reminder about one.
+        if let Err(error) = InboxItem::archive_stalled(&self.db.pool).await {
+            tracing::warn!(%error, "failed to clear stall reminders of earlier runs");
+        }
         let active_agents = ChatSessionAgent::find_all_active(&self.db.pool).await?;
         let unbound_processing = QueuedMessageService::new()
             .list_unbound_processing(&self.db.pool)
@@ -3244,6 +3248,20 @@ impl ChatRunner {
                 brain_run,
             );
 
+            self.spawn_stall_watch(
+                msg_store.get_receiver(),
+                stall::StallWatch {
+                    session_id,
+                    session_agent_id,
+                    run_id,
+                    member_name: if session_agent.member_name.trim().is_empty() {
+                        agent.name.clone()
+                    } else {
+                        session_agent.member_name.clone()
+                    },
+                    language_code: prompt_language.code,
+                },
+            );
             self.spawn_exit_watcher(
                 runtime::ExitWatcherArgs {
                     child: spawned.child,

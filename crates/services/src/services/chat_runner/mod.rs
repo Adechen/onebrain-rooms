@@ -29,6 +29,7 @@ use db::{
         chat_session_agent::{ChatSessionAgent, ChatSessionAgentState, CreateChatSessionAgent},
         chat_skill::ChatSkill,
         chat_work_item::{ChatWorkItem, ChatWorkItemType, CreateChatWorkItem},
+        inbox_item::InboxItem,
         project_member::{ProjectMember, ProjectMemberType},
         workflow_types::{WorkflowPlanEdge, WorkflowPlanNode},
     },

@@ -12,6 +12,7 @@
   "agent.stopFailed": "停止 Agent 失败",
   "agent.stopNamed": "停止 {name}",
   "agent.stoppingNamed": "正在停止 {name}…",
+  "agent.keepWaiting": "继续等",
   "agent.stopRequested": "已请求停止 Agent",
   "agent.runFailed": "Agent运行失败",
   "agent.runCompletedNoOutput": "Agent运行完成（未返回文本）",

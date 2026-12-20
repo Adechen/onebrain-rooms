@@ -219,6 +219,7 @@ export const inboxNotificationSourceForKind = (
   if (kind === 'chat_message') return 'chat_message';
   if (
     kind === 'chat_agent_failed' ||
+    kind === 'chat_agent_stalled' ||
     kind === 'chat_mention_failed' ||
     kind === 'workflow_execution_failed'
   ) {

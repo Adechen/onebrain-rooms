@@ -99,6 +99,9 @@ impl Default for InboxItemListFilter {
 }
 
 impl InboxItem {
+    /// A reminder that a running member has shown no progress for a while.
+    pub const CHAT_AGENT_STALLED: &str = "chat_agent_stalled";
+
     /// Whether this item waits on a decision the user makes elsewhere (an
     /// approval, a review, an input). Such an item is settled by its own
     /// flow, so acknowledging a send must not mark it read.
@@ -115,8 +118,9 @@ impl InboxItem {
     }
 
     /// Unread items in a chat that still ask something of the user. A plain
-    /// result notice (an agent replied, a workflow completed) is only news,
-    /// never an unfinished task, so it does not hold the next send.
+    /// result notice (an agent replied, a workflow completed) or a reminder
+    /// about a silent member is only news, never an unfinished task, so it
+    /// does not hold the next send.
     pub async fn pending_for_session(
         pool: &SqlitePool,
         session_id: Uuid,
@@ -124,7 +128,7 @@ impl InboxItem {
         sqlx::query_as::<_, Self>(&format!(
             "SELECT {INBOX_ITEM_COLUMNS} FROM inbox_items \
              WHERE session_id = ?1 AND read_at IS NULL AND archived_at IS NULL \
-             AND kind NOT IN ('chat_message', 'workflow_execution_completed') \
+             AND kind NOT IN ('chat_message', 'workflow_execution_completed', 'chat_agent_stalled') \
              ORDER BY created_at DESC, id DESC LIMIT 50"
         ))
         .bind(session_id)
@@ -290,6 +294,21 @@ impl InboxItem {
         .await
     }
 
+    /// Archive every reminder about a silent member.
+    pub async fn archive_stalled(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE inbox_items \
+             SET read_at = COALESCE(read_at, datetime('now', 'subsec')), \
+                 archived_at = datetime('now', 'subsec'), \
+                 updated_at = datetime('now', 'subsec') \
+             WHERE kind = ?1 AND archived_at IS NULL",
+        )
+        .bind(Self::CHAT_AGENT_STALLED)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     pub async fn archive_by_source(
         pool: &SqlitePool,
         source_type: &str,
@@ -377,6 +396,7 @@ mod tests {
             "other",
             "replied",
             "completed",
+            "stalled",
         ] {
             let mut data = upsert_data(key, key);
             if key != "other" {
@@ -389,6 +409,9 @@ mod tests {
             if key == "completed" {
                 data.kind = "workflow_execution_completed".to_string();
                 data.severity = InboxItemSeverity::Info;
+            }
+            if key == "stalled" {
+                data.kind = InboxItem::CHAT_AGENT_STALLED.to_string();
             }
             let item = InboxItem::upsert(&pool, &data, Uuid::new_v4())
                 .await
@@ -405,6 +428,14 @@ mod tests {
             .unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].title, "pending");
+
+        // Clearing reminders leaves every other item alone.
+        assert_eq!(InboxItem::archive_stalled(&pool).await.unwrap(), 1);
+        assert_eq!(InboxItem::archive_stalled(&pool).await.unwrap(), 0);
+        let pending = InboxItem::pending_for_session(&pool, session)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
     }
 
     #[tokio::test]

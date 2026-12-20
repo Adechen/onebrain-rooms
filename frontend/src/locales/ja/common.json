@@ -12,6 +12,7 @@
   "agent.stopFailed": "エージェントを停止できませんでした",
   "agent.stopNamed": "{name} を停止",
   "agent.stoppingNamed": "{name} を停止中…",
+  "agent.keepWaiting": "このまま待つ",
   "agent.stopRequested": "エージェント停止をリクエストしました",
   "agent.runFailed": "エージェントの実行に失敗しました",
   "agent.runCompletedNoOutput": "エージェントの実行が完了しました（テキスト応答なし）",
