@@ -984,6 +984,7 @@ mod tests {
                 workspace_path: None,
                 project_id,
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -2472,6 +2473,7 @@ mod tests {
                 workspace_path: Some(workspace.to_string_lossy().to_string()),
                 project_id: None,
                 worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+                skip_default_members: None,
             },
             session_id,
         )

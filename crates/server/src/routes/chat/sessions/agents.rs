@@ -38,6 +38,10 @@ pub struct MemberModelChoice {
 }
 
 
+fn project_member_error(error: anyhow::Error) -> ApiError {
+    ApiError::BadRequest(format!("Project member lookup failed: {error}"))
+}
+
 pub async fn create_session_agent(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
@@ -55,8 +59,32 @@ pub async fn create_session_agent(
         return Err(ApiError::BadRequest("Chat agent not found".to_string()));
     };
 
+    // In a project the agent goes by its project member, so it has the
+    // project's settings (model, MCP) from the start.
+    let project_members = ProjectMemberService::new();
+    let project_member = match session.project_id {
+        Some(project_id) => project_members
+            .find_agent_member(
+                &deployment.db().pool,
+                project_id,
+                agent.id,
+                payload.member_name.as_deref(),
+            )
+            .await
+            .map_err(project_member_error)?,
+        None => None,
+    };
+
     let project_name = session.title.as_deref().map(str::trim).unwrap_or("");
-    let requested_member_name = payload.member_name.as_deref().unwrap_or(&agent.name);
+    let requested_member_name = payload
+        .member_name
+        .as_deref()
+        .or_else(|| {
+            project_member
+                .as_ref()
+                .and_then(|member| member.member_name.as_deref())
+        })
+        .unwrap_or(&agent.name);
     let member_name = utils::text::sanitize_member_handle(requested_member_name);
     if member_name.is_empty() {
         return Err(ApiError::BadRequest(
@@ -117,19 +145,45 @@ pub async fn create_session_agent(
         ));
     }
 
+    let project_member = match (project_member, session.project_id) {
+        (None, Some(project_id)) => Some(
+            project_members
+                .add_chat_member(
+                    &deployment.db().pool,
+                    project_id,
+                    agent.id,
+                    &member_name,
+                    allowed_skill_ids.clone(),
+                )
+                .await
+                .map_err(project_member_error)?,
+        ),
+        (project_member, _) => project_member,
+    };
+    // Without a request of its own, the member has the project member's skills.
+    let allowed_skill_ids = match (&project_member, &payload.allowed_skill_ids) {
+        (Some(member), None) => member.allowed_skill_ids.0.clone(),
+        _ => allowed_skill_ids,
+    };
     let created = ChatSessionAgent::create(
         &deployment.db().pool,
         &CreateChatSessionAgent {
             session_id: session.id,
             agent_id: payload.agent_id,
-            member_name: Some(member_name.clone()),
+            member_name: project_member
+                .as_ref()
+                .and_then(|member| member.member_name.clone())
+                .or(Some(member_name)),
             workspace_path,
             allowed_skill_ids,
-            project_member_id: None,
-            execution_config: MemberExecutionConfig {
-                mcp: Some(Default::default()),
-                ..Default::default()
-            },
+            project_member_id: project_member.as_ref().map(|member| member.id),
+            execution_config: project_member.map_or_else(
+                || MemberExecutionConfig {
+                    mcp: Some(Default::default()),
+                    ..Default::default()
+                },
+                |member| member.execution_config.0,
+            ),
         },
         Uuid::new_v4(),
     )

@@ -17,7 +17,7 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
   onCreated: (sessionId: string) => void;
   preferredRunners?: string[];
 }) {
-  const { locale, showToast } = useWorkspace();
+  const { locale, selectedProjectId, showToast } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const [kind, setKind] = useState<Kind>('chat');
   const [runtimes, setRuntimes] = useState<Runtime[] | null>(null);
@@ -80,6 +80,9 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
       const sessionId = draftSessionId.current ?? (await chatSessionsApi.create({
         title,
         workspace_path: kind === 'project' ? folder : null,
+        // Only the agents ticked here join, not the project's default members.
+        project_id: selectedProjectId || null,
+        skip_default_members: true,
       })).id;
       draftSessionId.current = sessionId;
       const agents = await chatAgentsApi.list();

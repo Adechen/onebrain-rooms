@@ -571,6 +571,7 @@ async fn create_member(
             workspace_path: Some(workspace.to_string_lossy().into_owned()),
             project_id: None,
             worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )
@@ -1716,6 +1717,7 @@ async fn create_member_no_mcp(
             workspace_path: None,
             project_id: None,
             worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )
@@ -1800,6 +1802,7 @@ async fn e2e_007_template_application(
             workspace_path: Some(scenario.workspace.to_string_lossy().into_owned()),
             project_id: Some(project_id),
             worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )
@@ -1943,6 +1946,7 @@ async fn e2e_008_session_export_reapply(
             workspace_path: Some(scenario.workspace.to_string_lossy().into_owned()),
             project_id: Some(project_id),
             worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )

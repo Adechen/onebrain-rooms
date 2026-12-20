@@ -887,7 +887,10 @@ export interface BackendChatSession {
 export interface CreateChatSession {
   title: string | null;
   workspace_path: string | null;
+  project_id?: string | null;
   worktree_mode?: ChatSessionWorktreeMode;
+  /** Start without the project's default members; the caller adds its own. */
+  skip_default_members?: boolean;
 }
 
 export interface UpdateChatSession {

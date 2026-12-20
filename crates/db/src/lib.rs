@@ -1557,6 +1557,7 @@ mod tests {
                 workspace_path: None,
                 project_id: None,
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -2320,6 +2321,7 @@ mod tests {
                 workspace_path: Some("E:/workspace/project".to_string()),
                 project_id: Some(project.id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -2468,6 +2470,7 @@ mod tests {
                 workspace_path: None,
                 project_id: Some(project.id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -2660,6 +2663,7 @@ mod tests {
                 workspace_path: None,
                 project_id: None,
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )

@@ -3,8 +3,9 @@ pub async fn create_session_with_project_members(
     payload: &db::models::chat_session::CreateChatSession,
     id: Uuid,
 ) -> Result<ChatSession, sqlx::Error> {
-    let Some(project_id) = payload.project_id else {
-        return ChatSession::create(pool, payload, id).await;
+    let project_id = match payload.project_id {
+        Some(project_id) if payload.skip_default_members != Some(true) => project_id,
+        _ => return ChatSession::create(pool, payload, id).await,
     };
 
     let mut tx = pool.begin().await?;
@@ -303,6 +304,7 @@ mod session_creation_tests {
                 workspace_path: Some("/session/workspace".to_string()),
                 project_id: Some(project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -358,6 +360,7 @@ mod session_creation_tests {
                 workspace_path: Some("/session/workspace".to_string()),
                 project_id: Some(project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -397,6 +400,7 @@ mod session_creation_tests {
                 workspace_path: Some("/session/workspace".to_string()),
                 project_id: Some(project_id),
                 worktree_mode: Some(ChatSessionWorktreeMode::Isolated),
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -434,6 +438,7 @@ mod session_creation_tests {
                 workspace_path: None,
                 project_id: Some(project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             session_id,
         )
@@ -464,6 +469,7 @@ mod session_creation_tests {
                 workspace_path: Some("/tmp/workspace".to_string()),
                 project_id: None,
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )

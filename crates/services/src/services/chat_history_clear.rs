@@ -259,6 +259,7 @@ mod tests {
             workspace_path: Some(workspace_path.clone()),
             project_id: None,
             worktree_mode: None,
+            skip_default_members: None,
         };
         let session = ChatSession::create(&pool, &create_session("cleared"), Uuid::new_v4())
             .await

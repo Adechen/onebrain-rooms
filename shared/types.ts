@@ -302,7 +302,11 @@ export enum ChatSessionStatus { active = "active", archived = "archived" }
 
 export enum ChatSessionWorktreeMode { inherit = "inherit", disabled = "disabled", isolated = "isolated" }
 
-export type CreateChatSession = { title: string | null, workspace_path: string | null, project_id: string | null, worktree_mode?: ChatSessionWorktreeMode, };
+export type CreateChatSession = { title: string | null, workspace_path: string | null, project_id: string | null, worktree_mode?: ChatSessionWorktreeMode,
+/**
+ * Start without the project's default members; the caller adds its own.
+ */
+skip_default_members?: boolean, };
 
 export type UpdateChatSession = { title: string | null, status: ChatSessionStatus | null, lead_agent_id?: string | null, lead_session_agent_id?: string | null, summary_text: string | null, archive_ref: string | null, last_seen_diff_key: string | null, default_workspace_path: string | null, chat_input_mode?: string | null, worktree_mode?: ChatSessionWorktreeMode, };
 

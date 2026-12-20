@@ -272,6 +272,7 @@ mod tests {
                 workspace_path: None,
                 project_id: Some(project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )

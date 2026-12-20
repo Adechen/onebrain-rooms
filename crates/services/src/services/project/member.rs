@@ -121,6 +121,66 @@ impl ProjectMemberService {
         Ok(member)
     }
 
+    /// The project's member for an agent, under `member_name` when one is asked
+    /// for.
+    pub async fn find_agent_member(
+        &self,
+        pool: &SqlitePool,
+        project_id: Uuid,
+        agent_id: Uuid,
+        member_name: Option<&str>,
+    ) -> Result<Option<ProjectMember>> {
+        let member_name = member_name.map(|name| sanitize_member_handle(name).to_lowercase());
+        Ok(ProjectMember::find_by_project(pool, project_id)
+            .await?
+            .into_iter()
+            .filter(|member| {
+                member.member_type == ProjectMemberType::Agent && member.agent_id == Some(agent_id)
+            })
+            .find(|member| {
+                member_name.as_deref().is_none_or(|wanted| {
+                    member
+                        .member_name
+                        .as_deref()
+                        .is_some_and(|name| name.to_lowercase() == wanted)
+                })
+            }))
+    }
+
+    /// Make an agent that joined one of the project's chats a member of the
+    /// project, so it has project settings such as MCP. It is no default
+    /// member, so it joins no other chat.
+    pub async fn add_chat_member(
+        &self,
+        pool: &SqlitePool,
+        project_id: Uuid,
+        agent_id: Uuid,
+        member_name: &str,
+        allowed_skill_ids: Vec<String>,
+    ) -> Result<ProjectMember> {
+        let display_order = ProjectMember::find_by_project(pool, project_id)
+            .await?
+            .iter()
+            .map(|member| member.display_order + 1)
+            .max()
+            .unwrap_or(0);
+        self.add_member(
+            pool,
+            project_id,
+            ProjectMemberType::Agent,
+            None,
+            Some(agent_id),
+            Some(member_name.to_string()),
+            Some("agent".to_string()),
+            display_order,
+            None,
+            allowed_skill_ids,
+            false,
+            MemberExecutionConfig::default(),
+        )
+        .await
+    }
+
     async fn add_default_member_to_existing_project_sessions(
         &self,
         pool: &SqlitePool,

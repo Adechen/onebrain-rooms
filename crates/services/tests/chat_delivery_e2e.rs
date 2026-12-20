@@ -103,6 +103,7 @@ impl ChatDeliveryFixture {
                 workspace_path: Some(workspace_path.clone()),
                 project_id: None,
                 worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )

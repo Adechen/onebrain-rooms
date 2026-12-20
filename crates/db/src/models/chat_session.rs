@@ -60,6 +60,10 @@ pub struct CreateChatSession {
     #[serde(default)]
     #[ts(optional)]
     pub worktree_mode: Option<ChatSessionWorktreeMode>,
+    /// Start without the project's default members; the caller adds its own.
+    #[serde(default)]
+    #[ts(optional)]
+    pub skip_default_members: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, TS)]
@@ -752,6 +756,7 @@ mod tests {
                 workspace_path: None,
                 project_id: Some(project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             matching_id,
         )
@@ -764,6 +769,7 @@ mod tests {
                 workspace_path: None,
                 project_id: Some(other_project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -776,6 +782,7 @@ mod tests {
                 workspace_path: None,
                 project_id: None,
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )
@@ -788,6 +795,7 @@ mod tests {
                 workspace_path: None,
                 project_id: Some(project_id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             archived_id,
         )
@@ -842,6 +850,7 @@ mod tests {
                     workspace_path: None,
                     project_id: Some(project_id),
                     worktree_mode: None,
+                    skip_default_members: None,
                 },
                 id,
             )

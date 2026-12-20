@@ -125,6 +125,7 @@ async fn seed_session_with_observed_source(
             workspace_path: Some(workspace_path.to_string_lossy().to_string()),
             project_id: Some(project_id),
             worktree_mode: None,
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )
@@ -1598,6 +1599,7 @@ async fn seed_isolated_session(pool: &SqlitePool, project_id: Uuid, workspace_pa
             workspace_path: Some(workspace_path.to_string_lossy().to_string()),
             project_id: Some(project_id),
             worktree_mode: Some(ChatSessionWorktreeMode::Isolated),
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )

@@ -495,6 +495,7 @@ async fn create_project_session_payload(
         workspace_path,
         project_id: Some(project_id),
         worktree_mode: payload.worktree_mode,
+        skip_default_members: None,
     })
 }
 
@@ -931,6 +932,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_project_chat_has_only_the_agents_added_to_it() {
+        let (app, pool) = setup_app().await;
+        let project = create_project(&pool, "demo").await;
+        let claude = create_agent(&pool, "claude").await;
+        let codex = create_agent(&pool, "codex").await;
+        let pi = create_agent(&pool, "pi").await;
+        for (agent, name) in [(&claude, "lead"), (&codex, "codex")] {
+            api_json(
+                &app,
+                Method::POST,
+                format!("/api/projects/{}/members", project.id),
+                json!({
+                    "member_type": "agent",
+                    "user_id": null,
+                    "agent_id": agent.id,
+                    "member_name": name,
+                    "role": "agent",
+                    "display_order": 1,
+                    "default_workspace_path": null,
+                    "allowed_skill_ids": ["review"],
+                    "is_default": true,
+                    "execution_config": { "model_name": "big" },
+                }),
+            )
+            .await;
+        }
+        let session = api_json(
+            &app,
+            Method::POST,
+            "/api/chat/sessions",
+            json!({
+                "title": "new group",
+                "workspace_path": null,
+                "project_id": project.id,
+                "skip_default_members": true,
+            }),
+        )
+        .await;
+        let session_id = response_data(&session)["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            response_data(&session)["project_id"],
+            project.id.to_string()
+        );
+        let agents_uri = format!("/api/chat/sessions/{session_id}/agents");
+        assert_eq!(response_data(&api_get(&app, &agents_uri).await), &json!([]));
+
+        let add = |agent_id: Uuid| {
+            let (app, uri) = (app.clone(), agents_uri.clone());
+            async move {
+                let added = api_json(
+                    &app,
+                    Method::POST,
+                    uri,
+                    json!({
+                        "agent_id": agent_id,
+                        "workspace_path": null,
+                        "allowed_skill_ids": null,
+                    }),
+                )
+                .await;
+                response_data(&added).clone()
+            }
+        };
+        let members_uri = format!("/api/projects/{}/members", project.id);
+
+        // One the project knows goes by its name and settings there.
+        let known = add(claude.id).await;
+        assert_eq!(known["member_name"], "lead");
+        assert_eq!(known["execution_config"]["model_name"], "big");
+        assert_eq!(known["allowed_skill_ids"], json!(["review"]));
+        // Trying again after a failure half way adds nothing.
+        assert_eq!(add(claude.id).await["id"], known["id"]);
+
+        // A new one joins the project too, but no other chat by itself.
+        let other = api_json(
+            &app,
+            Method::POST,
+            "/api/chat/sessions",
+            json!({
+                "title": "other group",
+                "workspace_path": null,
+                "project_id": project.id,
+                "skip_default_members": true,
+            }),
+        )
+        .await;
+        let added = add(pi.id).await;
+        let members = api_get(&app, &members_uri).await;
+        let members = response_data(&members).as_array().unwrap().clone();
+        assert_eq!(members.len(), 3);
+        for session_agent in [&known, &added] {
+            assert!(
+                members
+                    .iter()
+                    .any(|member| member["id"] == session_agent["project_member_id"]
+                        && member["agent_id"] == session_agent["agent_id"])
+            );
+        }
+        let pi_member = members
+            .iter()
+            .find(|member| member["agent_id"] == pi.id.to_string())
+            .unwrap();
+        assert_eq!(pi_member["is_default"], false);
+        let other_id = response_data(&other)["id"].as_str().unwrap();
+        assert_eq!(
+            response_data(&api_get(&app, format!("/api/chat/sessions/{other_id}/agents")).await),
+            &json!([])
+        );
+    }
+
+    #[tokio::test]
     async fn project_session_request_uses_path_project_id() {
         let pool = setup_pool().await;
         let project_id = Uuid::new_v4();
@@ -1301,6 +1413,7 @@ mod tests {
                 workspace_path: None,
                 project_id: Some(other_project.id),
                 worktree_mode: None,
+                skip_default_members: None,
             },
             Uuid::new_v4(),
         )

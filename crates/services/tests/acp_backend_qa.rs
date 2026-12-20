@@ -171,6 +171,7 @@ async fn setup_chat_members(
             workspace_path: Some(workspace.to_string_lossy().into_owned()),
             project_id: None,
             worktree_mode: Some(ChatSessionWorktreeMode::Disabled),
+            skip_default_members: None,
         },
         Uuid::new_v4(),
     )
