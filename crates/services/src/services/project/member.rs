@@ -122,7 +122,7 @@ impl ProjectMemberService {
     }
 
     /// The project's member for an agent, under `member_name` when one is asked
-    /// for.
+    /// for. Otherwise the first in the project's display order.
     pub async fn find_agent_member(
         &self,
         pool: &SqlitePool,

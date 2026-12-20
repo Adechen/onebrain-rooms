@@ -931,6 +931,68 @@ mod tests {
         assert!(matches!(error, ApiError::BadRequest(_)));
     }
 
+    /// A chat with one agent is titled after it, such as "Codex" with @codex.
+    #[tokio::test]
+    async fn a_chat_may_have_the_name_of_its_only_member() {
+        let (app, pool) = setup_app().await;
+        let project = create_project(&pool, "demo").await;
+        let claude = create_agent(&pool, "claude").await;
+        let codex = create_agent(&pool, "codex").await;
+        let antigravity = create_agent(&pool, "antigravity").await;
+        // In the project, claude goes by another name.
+        api_json(
+            &app,
+            Method::POST,
+            format!("/api/projects/{}/members", project.id),
+            json!({
+                "member_type": "agent",
+                "user_id": null,
+                "agent_id": claude.id,
+                "member_name": "reviewer",
+                "role": "agent",
+                "display_order": 1,
+                "default_workspace_path": null,
+                "allowed_skill_ids": [],
+                "is_default": true,
+                "execution_config": {},
+            }),
+        )
+        .await;
+        for (title, agent, project_id, member_name) in [
+            ("Codex", &codex, None, "codex"),
+            ("Codex", &codex, Some(project.id), "codex"),
+            ("Antigravity", &antigravity, None, "antigravity"),
+            ("Antigravity", &antigravity, Some(project.id), "antigravity"),
+            ("Reviewer", &claude, Some(project.id), "reviewer"),
+        ] {
+            let session = api_json(
+                &app,
+                Method::POST,
+                "/api/chat/sessions",
+                json!({
+                    "title": title,
+                    "workspace_path": null,
+                    "project_id": project_id,
+                    "skip_default_members": true,
+                }),
+            )
+            .await;
+            let session_id = response_data(&session)["id"].as_str().unwrap();
+            let added = api_json(
+                &app,
+                Method::POST,
+                format!("/api/chat/sessions/{session_id}/agents"),
+                json!({
+                    "agent_id": agent.id,
+                    "workspace_path": null,
+                    "allowed_skill_ids": null,
+                }),
+            )
+            .await;
+            assert_eq!(response_data(&added)["member_name"], member_name);
+        }
+    }
+
     #[tokio::test]
     async fn a_new_project_chat_has_only_the_agents_added_to_it() {
         let (app, pool) = setup_app().await;

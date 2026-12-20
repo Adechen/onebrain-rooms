@@ -75,7 +75,6 @@ pub async fn create_session_agent(
         None => None,
     };
 
-    let project_name = session.title.as_deref().map(str::trim).unwrap_or("");
     let requested_member_name = payload
         .member_name
         .as_deref()
@@ -89,12 +88,6 @@ pub async fn create_session_agent(
     if member_name.is_empty() {
         return Err(ApiError::BadRequest(
             "Member name cannot be empty".to_string(),
-        ));
-    }
-    let agent_name = member_name.as_str();
-    if !project_name.is_empty() && project_name.to_lowercase() == agent_name.to_lowercase() {
-        return Err(ApiError::BadRequest(
-            "AI member name cannot match the project name.".to_string(),
         ));
     }
 
@@ -137,7 +130,7 @@ pub async fn create_session_agent(
         })));
     }
 
-    if session_has_duplicate_member_name(&deployment.db().pool, session.id, None, agent_name)
+    if session_has_duplicate_member_name(&deployment.db().pool, session.id, None, &member_name)
         .await?
     {
         return Err(ApiError::BadRequest(
