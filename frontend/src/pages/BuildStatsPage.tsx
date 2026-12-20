@@ -556,7 +556,7 @@ export function BuildStatsPage() {
           }
           retryLabel={t('buildStats.error.retry')}
           action={
-            <div className="flex rounded-sm border border-[var(--hairline)] text-[11px]">
+            <div className="flex shrink-0 rounded-sm border border-[var(--hairline)] text-[11px]">
               {(['sessions', 'members'] as const).map((view) => (
                 <button
                   key={view}

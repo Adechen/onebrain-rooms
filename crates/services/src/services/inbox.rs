@@ -700,8 +700,7 @@ fn trim_required(value: String, field_name: &'static str) -> Result<String, &'st
 fn append_unread_scope(builder: &mut QueryBuilder<'_, Sqlite>, scope: &InboxScope) {
     builder.push(" WHERE read_at IS NULL AND archived_at IS NULL");
     if let Some(project_id) = scope.project_id {
-        builder.push(" AND project_id = ");
-        builder.push_bind(project_id);
+        InboxItem::push_project_scope(builder, project_id);
     }
     if let Some(session_id) = scope.session_id {
         builder.push(" AND session_id = ");
@@ -958,6 +957,49 @@ mod tests {
                 .read_at
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn items_of_no_project_show_in_every_project() {
+        let pool = setup_pool().await;
+        let service = InboxService::new();
+        let project_id = Uuid::new_v4();
+        for (key, item_project) in [
+            ("token_alert", None),
+            ("own", Some(project_id)),
+            ("other", Some(Uuid::new_v4())),
+        ] {
+            let mut item = item(project_id, project_id, key, InboxItemSeverity::Warning);
+            item.project_id = item_project;
+            item.session_id = None;
+            service.upsert_item(&pool, item).await.expect("insert");
+        }
+        let scope = || InboxScope {
+            project_id: Some(project_id),
+            session_id: None,
+        };
+
+        let mut keys: Vec<_> = service
+            .list_items(
+                &pool,
+                InboxItemListFilter {
+                    project_id: Some(project_id),
+                    ..InboxItemListFilter::default()
+                },
+            )
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|item| item.dedupe_key)
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["own", "token_alert"]);
+        let summary = service.summary(&pool, scope()).await.expect("summary");
+        assert_eq!(summary.unread_count, 2);
+        assert_eq!(summary.unread_by_kind[0].count, 2);
+        assert_eq!(service.mark_all_read(&pool, scope()).await.unwrap(), 2);
+        let left = service.summary(&pool, InboxScope::default()).await.unwrap();
+        assert_eq!(left.unread_count, 1);
     }
 
     #[tokio::test]

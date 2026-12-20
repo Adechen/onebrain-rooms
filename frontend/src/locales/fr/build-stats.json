@@ -39,7 +39,7 @@
   "buildStats.pricing.save": "Enregistrer",
   "buildStats.pricing.saved": "Prix enregistré",
   "buildStats.pricing.saving": "Enregistrement...",
-  "buildStats.sessionTokens": "Utilisation des tokens par session",
+  "buildStats.sessionTokens": "Utilisation des tokens par session (depuis le début)",
   "buildStats.sessionTokens.showMore": "Afficher {count} sessions de plus",
   "buildStats.subtitle": "Utilisation des tokens, activité de livraison, coût par session et dépenses de modèles pour le projet actuel.",
   "buildStats.timeRange.30d": "1 mois",

@@ -39,7 +39,7 @@
   "buildStats.pricing.save": "Save",
   "buildStats.pricing.saved": "Price saved",
   "buildStats.pricing.saving": "Saving...",
-  "buildStats.sessionTokens": "Per-Session Token Usage",
+  "buildStats.sessionTokens": "Per-Session Token Usage (all time)",
   "buildStats.sessionTokens.showMore": "Show {count} more",
   "buildStats.subtitle": "Token usage, delivery activity, session cost, and model spend for the current project.",
   "buildStats.timeRange.30d": "1 Month",

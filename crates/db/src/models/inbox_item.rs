@@ -195,6 +195,14 @@ impl InboxItem {
         .await
     }
 
+    /// Limit to `project_id` and the items of no project, such as the daily
+    /// token alert or a chat not filed yet: those belong to every project.
+    pub fn push_project_scope(builder: &mut QueryBuilder<'_, Sqlite>, project_id: Uuid) {
+        builder.push(" AND (project_id IS NULL OR project_id = ");
+        builder.push_bind(project_id);
+        builder.push(")");
+    }
+
     pub async fn list(
         pool: &SqlitePool,
         filter: &InboxItemListFilter,
@@ -204,8 +212,7 @@ impl InboxItem {
         builder.push(" FROM inbox_items WHERE 1 = 1");
 
         if let Some(project_id) = filter.project_id {
-            builder.push(" AND project_id = ");
-            builder.push_bind(project_id);
+            Self::push_project_scope(&mut builder, project_id);
         }
         if let Some(session_id) = filter.session_id {
             builder.push(" AND session_id = ");
@@ -269,8 +276,7 @@ impl InboxItem {
              WHERE read_at IS NULL AND archived_at IS NULL",
         );
         if let Some(project_id) = project_id {
-            builder.push(" AND project_id = ");
-            builder.push_bind(project_id);
+            Self::push_project_scope(&mut builder, project_id);
         }
         if let Some(session_id) = session_id {
             builder.push(" AND session_id = ");

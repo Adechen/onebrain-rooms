@@ -28,8 +28,8 @@ export function DailyTokenAlertSettings() {
 
   return (
     <div className="settings-list-group rounded-lg border">
-      <div className="settings-preference-row flex items-center justify-between gap-4 px-4 py-3.5">
-        <div className="min-w-0">
+      <div className="settings-preference-row flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+        <div className="min-w-0 flex-1 basis-48">
           <p id="daily-token-alert-label" className="settings-row-title">{t('tokenAlert.title')}</p>
           <p id="daily-token-alert-description" className="settings-row-description mt-1 leading-snug">
             {t('tokenAlert.description')}
@@ -50,7 +50,7 @@ export function DailyTokenAlertSettings() {
         </select>
       </div>
       {failed && (
-        <p role="alert" className="px-4 pb-3 text-xs text-red-600">{t('tokenAlert.saveFailed')}</p>
+        <p role="alert" className="px-4 pb-3 text-xs text-[var(--danger)]">{t('tokenAlert.saveFailed')}</p>
       )}
     </div>
   );
