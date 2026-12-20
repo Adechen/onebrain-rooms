@@ -71,6 +71,10 @@ pub fn to_markdown(data: &[u8]) -> Result<String, WebArchiveError> {
         out.push_str("\n\n---\n\n(More frames of this page were left out.)");
     }
     out.push('\n');
+    // Addresses and the marks left in place of logins can make it longer.
+    if out.len() > MAX_TEXT {
+        return Err(WebArchiveError::TooLarge);
+    }
     Ok(out)
 }
 
@@ -173,11 +177,18 @@ impl Reader<'_> {
 /// of the chat reads this text.
 fn safe_address(address: &str) -> Option<String> {
     /// Query names that only say which page it is. Any other may sign someone
-    /// in (`ticket`, `code`, a signature…), so it is dropped.
-    const PAGE_PARAMETERS: [&str; 14] = [
-        "id", "v", "p", "page", "q", "query", "search", "lang", "hl", "list", "tab", "category",
-        "sort", "game",
+    /// in (`ticket`, `code`, a signature…), so it is dropped. Free text such as
+    /// a search is dropped too: it can hold anything, even another address.
+    const PAGE_PARAMETERS: [&str; 11] = [
+        "id", "v", "p", "page", "lang", "hl", "list", "tab", "category", "sort", "game",
     ];
+    /// A number, a word or an id, up to a UUID's length or a little more.
+    fn names_a_page(value: &str) -> bool {
+        (1..=40).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    }
     if address.len() > MAX_FIELD {
         return None;
     }
@@ -190,7 +201,7 @@ fn safe_address(address: &str) -> Option<String> {
     url.set_fragment(None);
     let kept: Vec<(String, String)> = url
         .query_pairs()
-        .filter(|(name, value)| PAGE_PARAMETERS.contains(&name.as_ref()) && value.len() <= 64)
+        .filter(|(name, value)| PAGE_PARAMETERS.contains(&name.as_ref()) && names_a_page(value))
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect();
     url.set_query(None);
@@ -204,11 +215,14 @@ fn safe_address(address: &str) -> Option<String> {
 static ADDRESS_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\bhttps?://[!#-;=?-~]+").expect("valid address regex"));
 
-/// `access_token=…` anywhere, and any secret-like name inside an address.
+/// `access_token=…` anywhere, and any secret-like name inside an address. The
+/// marks around the name may be percent-encoded, once or more (`%3D`, `%253D`).
 static LOGIN_PARAMETER_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(concat!(
-        r"(?i)([\w.\-]*(?:token|secret|password|passwd|ticket|jwt)[\w.\-]*=",
-        r"|[?&#;][\w.\-]*(?:key|pass|pwd|auth|code|sig|session|sid|credential|otp)[\w.\-]*=)",
+        r"(?i)((?:[\w.\-]*(?:token|secret|password|passwd|ticket|jwt)[\w.\-]*",
+        r"|(?:[?&#;]|%(?:25)*(?:3F|26|23|3B))",
+        r"[\w.\-]*(?:key|pass|pwd|auth|code|sig|session|sid|credential|otp)[\w.\-]*)",
+        r"(?:=|%(?:25)*3D))",
         r"[^\s&#]+",
     ))
     .expect("valid login parameter regex")
@@ -822,6 +836,12 @@ mod tests {
                 format!("https://me:SECRET@a.b/?code=SECRET&ticket=SECRET&state=SECRET&id={long}"),
                 Some("https://a.b/"),
             ),
+            // Hidden, encoded, in the value of a harmless-looking parameter.
+            (
+                "https://a.b/?q=access_token%3DSECRET&id=access_token%3DSECRET&page=a%253DSECRET&v=7"
+                    .to_string(),
+                Some("https://a.b/?v=7"),
+            ),
             ("file:///Users/me/page.html".to_string(), None),
             ("javascript:alert(1)".to_string(), None),
             ("#top".to_string(), None),
@@ -845,7 +865,10 @@ mod tests {
                 <p>#access_token=SECRET4&refresh_token=SECRET5 then /cb?sid=SECRET6 end</p>
                 <p>https://me:SECRET7@a.b/p 與 https://a.b/頁?ticket=SECRET8 完</p>
                 <img alt="https://a.b/i?sig=SECRET9"><a href="https://a.b/l?ticket=SECRET10">link</a>
-                <pre>{jwt}</pre><p>access_<b>token</b>=SECRET11 last</p>"##
+                <pre>{jwt}</pre><p>access_<b>token</b>=SECRET11 last</p>
+                <p>https://a.b/?q=access_token%3DSECRET13 and https://a.b/r/access_token%3DSECRET14</p>
+                <p>/cb%3Fcode%3DSECRET15 or id_token%253DSECRET16 done</p>
+                <a href="https://a.b/s?q=access_token%3DSECRET17">search</a>"##
             ),
             vec![frame(
                 "see https://a.b/f#id_token=SECRET12 ok",
@@ -864,6 +887,9 @@ mod tests {
             "link (https://a.b/l)",
             " last",
             "see https://a.b/f ok",
+            "https://a.b/ and https://a.b/r/",
+            " done",
+            "search (https://a.b/s)",
         ] {
             assert!(text.contains(kept), "{kept}: {text}");
         }
@@ -994,6 +1020,9 @@ mod tests {
             to_markdown(&with_frames(&half, vec![frame(&half, "text/plain")])),
             Err(WebArchiveError::TooLarge)
         );
+        // Also when only the marks put in place of logins make it too long.
+        let logins = "token=x ".repeat(MAX_TEXT / 16);
+        assert_eq!(to_markdown(&page(&logins)), Err(WebArchiveError::TooLarge));
         // Pages without text still count as work.
         let script = format!("<script>{}</script>", "a".repeat(MAX_DECODED / 2));
         assert_eq!(
