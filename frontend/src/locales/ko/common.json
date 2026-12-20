@@ -19,7 +19,7 @@
   "voice.useKeyboard": "여기서는 음성 입력을 사용할 수 없습니다. 키보드의 받아쓰기를 사용하세요. 휴대폰은 마이크 키, Mac은 받아쓰기 단축키입니다.",
   "agent.contextUsage": "마지막 실행 후 컨텍스트: {used} / {window} ({percent}%)",
   "tokenAlert.title": "일일 토큰 사용량 알림",
-  "tokenAlert.description": "모든 멤버의 합계가 이 수를 넘으면 하루에 한 번 알립니다(캐시 입력 제외). 멤버는 멈추지 않습니다.",
+  "tokenAlert.description": "모든 멤버의 합계가 이 수를 넘으면 하루에 한 번 알립니다(캐시 입력 제외). 멤버는 멈추지 않습니다. 수를 바꾸면 같은 날 다시 알릴 수 있습니다.",
   "tokenAlert.off": "끄기",
   "tokenAlert.saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
   "agent.stopRequested": "에이전트 중지를 요청했습니다",

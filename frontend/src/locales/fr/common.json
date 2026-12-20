@@ -19,7 +19,7 @@
   "voice.useKeyboard": "La saisie vocale n’est pas disponible ici. Utilisez la dictée du clavier : la touche micro sur un téléphone, ou le raccourci de dictée sur Mac.",
   "agent.contextUsage": "Contexte après la dernière exécution : {used} / {window} ({percent} %)",
   "tokenAlert.title": "Alerte quotidienne de tokens",
-  "tokenAlert.description": "Un avis par jour lorsque tous les membres réunis dépassent ce nombre, entrée en cache non comprise. Personne n’est arrêté.",
+  "tokenAlert.description": "Un avis par jour lorsque tous les membres réunis dépassent ce nombre, entrée en cache non comprise. Personne n’est arrêté. Si vous changez ce nombre, un autre avis peut arriver le même jour.",
   "tokenAlert.off": "Désactivée",
   "tokenAlert.saveFailed": "Enregistrement impossible. Réessayez.",
   "agent.stopRequested": "Arrêt de l’agent demandé",

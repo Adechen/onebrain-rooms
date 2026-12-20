@@ -19,7 +19,7 @@
   "voice.useKeyboard": "La entrada de voz no está disponible aquí. Usa el dictado del teclado: la tecla del micrófono en el móvil o el atajo de dictado en Mac.",
   "agent.contextUsage": "Contexto tras la última ejecución: {used} / {window} ({percent} %)",
   "tokenAlert.title": "Aviso diario de tokens",
-  "tokenAlert.description": "Un aviso al día cuando todos los miembros juntos superan esta cifra, sin contar la entrada en caché. Nadie se detiene.",
+  "tokenAlert.description": "Un aviso al día cuando todos los miembros juntos superan esta cifra, sin contar la entrada en caché. Nadie se detiene. Si cambias la cifra, puede llegar otro aviso el mismo día.",
   "tokenAlert.off": "Desactivado",
   "tokenAlert.saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
   "agent.stopRequested": "Se solicitó detener el agente",

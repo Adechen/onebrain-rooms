@@ -19,7 +19,7 @@
   "voice.useKeyboard": "這裡不能直接語音輸入，請改用鍵盤的聽寫：手機按鍵盤上的麥克風，Mac 用聽寫快速鍵。",
   "agent.contextUsage": "上次執行後的上下文：{used} / {window}（{percent}%）",
   "tokenAlert.title": "每日 Token 用量提醒",
-  "tokenAlert.description": "所有成員今天合計超過這個數量時通知你一次（不含快取輸入）。成員不會因此停止。",
+  "tokenAlert.description": "所有成員今天合計超過這個數量時通知你一次（不含快取輸入）。成員不會因此停止。更改數量後，同一天可能會再通知一次。",
   "tokenAlert.off": "關閉",
   "tokenAlert.saveFailed": "儲存失敗，請重試。",
   "agent.stopRequested": "已請求停止 Agent",

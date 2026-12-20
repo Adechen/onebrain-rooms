@@ -56,15 +56,16 @@ pub(super) enum Progress {
 }
 
 /// Follow one run until it ends, reporting each change through `report`. For
-/// [`Progress::Silent`], `report` returns false when the run is not expected
-/// to progress (it waits for an approval); the clock then starts over.
+/// [`Progress::Silent`], `report` returns how long the run has really been
+/// expected to progress when that is shorter, as after waiting for an
+/// approval; the clock then goes on from there. `None` leaves it as it is.
 pub(super) async fn watch_progress<F, R>(
     mut receiver: broadcast::Receiver<LogMsg>,
     remind_after: &[Duration],
     mut report: F,
 ) where
     F: FnMut(Progress) -> R,
-    R: Future<Output = bool>,
+    R: Future<Output = Option<Duration>>,
 {
     let mut last_progress = Instant::now();
     let mut reminded = 0;
@@ -78,10 +79,13 @@ pub(super) async fn watch_progress<F, R>(
         };
         match received {
             None => {
-                if report(Progress::Silent(next.unwrap_or_default())).await {
-                    reminded += 1;
-                } else {
-                    last_progress = Instant::now();
+                match report(Progress::Silent(next.unwrap_or_default())).await {
+                    None => reminded += 1,
+                    Some(running_for) => {
+                        let now = Instant::now();
+                        last_progress = now.checked_sub(running_for).unwrap_or(now);
+                        reminded = 0;
+                    }
                 }
             }
             Some(Ok(LogMsg::Finished) | Err(RecvError::Closed)) => {
@@ -142,16 +146,28 @@ async fn clear_reminders(pool: &sqlx::SqlitePool, run_id: Uuid) {
     }
 }
 
-/// Remind the user about `watch`. False when the member is not running, such
-/// as while it waits for an approval.
-async fn remind(pool: &sqlx::SqlitePool, watch: &StallWatch, silent_for: Duration) -> bool {
-    match ChatSessionAgent::find_by_id(pool, watch.session_agent_id).await {
-        Ok(Some(member)) if member.state == ChatSessionAgentState::Running => {}
-        Ok(_) => return false,
+/// Remind the user about `watch`, unless the member has not been running for
+/// all of `silent_for`: it waits for an approval, or waited for one until
+/// recently. Then returns how long it has been running.
+async fn remind(
+    pool: &sqlx::SqlitePool,
+    watch: &StallWatch,
+    silent_for: Duration,
+) -> Option<Duration> {
+    let running_for = match ChatSessionAgent::find_by_id(pool, watch.session_agent_id).await {
+        // Set whenever the state changes, so also when an approval is settled.
+        Ok(Some(member)) if member.state == ChatSessionAgentState::Running => {
+            (Utc::now() - member.updated_at).to_std().unwrap_or_default()
+        }
+        Ok(_) => Duration::ZERO,
         Err(error) => {
             tracing::warn!(run_id = %watch.run_id, %error, "failed to check a silent member");
-            return false;
+            Duration::ZERO
         }
+    };
+    if running_for < silent_for {
+        clear_reminders(pool, watch.run_id).await;
+        return Some(running_for);
     }
     let project_id = ChatSession::find_by_id(pool, watch.session_id)
         .await
@@ -179,7 +195,7 @@ async fn remind(pool: &sqlx::SqlitePool, watch: &StallWatch, silent_for: Duratio
             },
         )
         .await;
-    true
+    None
 }
 
 impl ChatRunner {
@@ -198,7 +214,7 @@ impl ChatRunner {
                         Progress::Silent(silent_for) => remind(pool, watch, silent_for).await,
                         Progress::Resumed | Progress::Ended => {
                             clear_reminders(pool, watch.run_id).await;
-                            true
+                            None
                         }
                     }
                 }
@@ -250,9 +266,9 @@ mod tests {
         Duration::from_secs(count * 60)
     }
 
-    /// Runs a watch on a paused clock; `expects_progress` answers `Silent`.
+    /// Runs a watch on a paused clock; `running_for` answers every report.
     fn start_watch(
-        expects_progress: bool,
+        running_for: Option<Duration>,
     ) -> (
         broadcast::Sender<LogMsg>,
         Arc<StdMutex<Vec<Progress>>>,
@@ -264,7 +280,7 @@ mod tests {
         let watch = tokio::spawn(async move {
             watch_progress(receiver, &REMIND_AFTER, |progress| {
                 log.lock().unwrap().push(progress);
-                async move { expects_progress }
+                async move { running_for }
             })
             .await;
         });
@@ -273,7 +289,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn heartbeats_do_not_hide_a_stuck_command() {
-        let (sender, seen, watch) = start_watch(true);
+        let (sender, seen, watch) = start_watch(None);
         tokio::task::yield_now().await;
         for _ in 0..62 {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -295,7 +311,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn progress_restarts_the_clock_and_takes_the_reminder_back() {
-        let (sender, seen, watch) = start_watch(true);
+        let (sender, seen, watch) = start_watch(None);
         tokio::task::yield_now().await;
         tokio::time::sleep(minutes(9)).await;
         sender.send(stdout("working")).unwrap();
@@ -318,10 +334,29 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn waiting_for_an_approval_starts_the_clock_over() {
-        let (sender, seen, watch) = start_watch(false);
+        let (sender, seen, watch) = start_watch(Some(Duration::ZERO));
         tokio::task::yield_now().await;
         tokio::time::sleep(minutes(25)).await;
         // Asked again after another 10 minutes, never the 30-minute one.
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                Progress::Silent(minutes(10)),
+                Progress::Silent(minutes(10))
+            ]
+        );
+        drop(sender);
+        watch.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_clock_goes_on_from_when_the_approval_was_settled() {
+        let (sender, seen, watch) = start_watch(Some(minutes(1)));
+        tokio::task::yield_now().await;
+        tokio::time::sleep(minutes(18)).await;
+        assert_eq!(*seen.lock().unwrap(), [Progress::Silent(minutes(10))]);
+        // Settled at 9 minutes, so 10 minutes of silence end at 19.
+        tokio::time::sleep(minutes(1) + Duration::from_secs(1)).await;
         assert_eq!(
             *seen.lock().unwrap(),
             [
@@ -349,8 +384,9 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO chat_session_agents (id, session_id, agent_id, state, allowed_skill_ids) \
-             VALUES (?1, ?2, ?3, 'running', '[]')",
+            "INSERT INTO chat_session_agents \
+             (id, session_id, agent_id, state, allowed_skill_ids, updated_at) \
+             VALUES (?1, ?2, ?3, 'running', '[]', datetime('now', 'subsec', '-1 hour'))",
         )
         .bind(member_id)
         .bind(session_id)
@@ -374,8 +410,8 @@ mod tests {
             .unwrap()
         };
 
-        assert!(remind(&pool, &watch, minutes(10)).await);
-        assert!(remind(&pool, &watch, minutes(30)).await);
+        assert_eq!(remind(&pool, &watch, minutes(10)).await, None);
+        assert_eq!(remind(&pool, &watch, minutes(30)).await, None);
         assert_eq!(
             unread().await,
             [(
@@ -391,7 +427,18 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(!remind(&pool, &watch, minutes(10)).await);
+        assert_eq!(
+            remind(&pool, &watch, minutes(10)).await,
+            Some(Duration::ZERO)
+        );
+        assert!(unread().await.is_empty());
+
+        // Approved a moment ago: the silence before that does not count.
+        ChatSessionAgent::update_state(&pool, member_id, ChatSessionAgentState::Running)
+            .await
+            .unwrap();
+        let running_for = remind(&pool, &watch, minutes(10)).await.unwrap();
+        assert!(running_for < minutes(1));
         assert!(unread().await.is_empty());
     }
 }

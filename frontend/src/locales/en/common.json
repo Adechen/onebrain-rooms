@@ -19,7 +19,7 @@
   "voice.useKeyboard": "Voice input is not available here. Use your keyboard's dictation instead: the microphone key on a phone, or the dictation shortcut on a Mac.",
   "agent.contextUsage": "Context after the last run: {used} / {window} ({percent}%)",
   "tokenAlert.title": "Daily token alert",
-  "tokenAlert.description": "Get one notice a day when all members together use more than this, cached input not counted. Nobody is stopped.",
+  "tokenAlert.description": "Get one notice a day when all members together use more than this, cached input not counted. Nobody is stopped. Choosing another number can notify you again the same day.",
   "tokenAlert.off": "Off",
   "tokenAlert.saveFailed": "Could not save. Please try again.",
   "agent.stopRequested": "Agent stop requested",

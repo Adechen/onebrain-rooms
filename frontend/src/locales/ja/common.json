@@ -19,7 +19,7 @@
   "voice.useKeyboard": "ここでは音声入力を使えません。キーボードの音声入力をお使いください。スマートフォンではマイクキー、Mac では音声入力のショートカットです。",
   "agent.contextUsage": "前回の実行後のコンテキスト：{used} / {window}（{percent}%）",
   "tokenAlert.title": "1 日のトークン使用量の通知",
-  "tokenAlert.description": "全メンバーの合計がこの数を超えると 1 日 1 回通知します（キャッシュ入力は除く）。メンバーは停止しません。",
+  "tokenAlert.description": "全メンバーの合計がこの数を超えると 1 日 1 回通知します（キャッシュ入力は除く）。メンバーは停止しません。数を変更すると、同じ日にもう一度通知することがあります。",
   "tokenAlert.off": "オフ",
   "tokenAlert.saveFailed": "保存できませんでした。もう一度お試しください。",
   "agent.stopRequested": "エージェント停止をリクエストしました",

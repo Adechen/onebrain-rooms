@@ -1776,6 +1776,12 @@ fn handle_server_notification(
             );
         }
         ServerNotification::TurnCompleted(TurnCompletedNotification { turn, .. }) => {
+            if !state.turn_started {
+                // An error, so that release builds log it too.
+                tracing::error!(
+                    "Codex completed a turn without `turn/started`; its token usage is not recorded"
+                );
+            }
             if matches!(turn.status, TurnStatus::Failed) {
                 let error_message = turn
                     .error

@@ -699,12 +699,15 @@ fn real_usage_records_from_candidates(
     let mut codex_totals: HashMap<String, TokenBreakdown> = HashMap::new();
 
     for mut candidate in candidates {
-        if let (Some(member), Some(total)) = (&candidate.codex_member, &candidate.snapshot)
-            && let Some(previous) = codex_totals.insert(member.clone(), total.clone())
-            // A smaller total is a new thread.
-            && total.input_tokens >= previous.input_tokens
-            && total.output_tokens >= previous.output_tokens
-        {
+        if let (Some(member), Some(total), Some(last)) = (
+            &candidate.codex_member,
+            &candidate.snapshot,
+            &candidate.delta,
+        ) {
+            let previous = codex_totals
+                .insert(member.clone(), total.clone())
+                .filter(|previous| codex_thread_goes_on(previous, total, last))
+                .unwrap_or_default();
             candidate.delta = Some(total.saturating_delta(&previous));
         }
         if candidate.usage_scope == "thread_total_snapshot" {
@@ -732,6 +735,24 @@ fn real_usage_records_from_candidates(
     }
 
     records
+}
+
+/// Whether `total` still counts the thread that had reached `previous`.
+///
+/// The recorded thread id cannot tell: it differs in every run, even when the
+/// thread goes on. But a thread that goes on grows by at least the run's last
+/// request, or not at all when the run only repeated the earlier usage. A new
+/// thread whose first run used more than `previous` and `last` together looks
+/// the same, and is then counted too low.
+fn codex_thread_goes_on(
+    previous: &TokenBreakdown,
+    total: &TokenBreakdown,
+    last: &TokenBreakdown,
+) -> bool {
+    let prompt = |usage: &TokenBreakdown| usage.input_tokens + usage.cache_read_tokens;
+    total == previous
+        || (prompt(total) >= prompt(previous) + prompt(last)
+            && total.output_tokens >= previous.output_tokens + last.output_tokens)
 }
 
 fn parse_message_usage_candidate(
@@ -1884,8 +1905,30 @@ mod tests {
             .iter()
             .map(|r| (r.input_tokens, r.cache_read_tokens, r.output_tokens))
             .collect();
-        // Nothing before the first run to compare with, so its last request.
-        assert_eq!(numbers, [(20, 80, 5), (200, 900, 20), (300, 600, 30)]);
+        // The first run began the thread, so all of its total.
+        assert_eq!(numbers, [(300, 700, 50), (200, 900, 20), (300, 600, 30)]);
+
+        // After a context reset: a new thread, though its total is higher.
+        let records = real_usage_records_from_rows(
+            vec![
+                run("r1", [100, 80, 5], [1000, 700, 50]),
+                run("r2", [900, 400, 40], [1500, 600, 80]),
+                // A run that only repeated the earlier usage used nothing.
+                run("r3", [900, 400, 40], [1500, 600, 80]),
+                // And one whose total is lower.
+                run("r4", [200, 100, 10], [400, 100, 20]),
+            ],
+            None,
+            None,
+        );
+        let numbers: Vec<_> = records
+            .iter()
+            .map(|r| (r.input_tokens, r.cache_read_tokens, r.output_tokens))
+            .collect();
+        assert_eq!(
+            numbers,
+            [(300, 700, 50), (900, 600, 80), (0, 0, 0), (300, 100, 20)]
+        );
     }
 
     #[test]
