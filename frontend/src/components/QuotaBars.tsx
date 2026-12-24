@@ -99,12 +99,24 @@ export function QuotaBars({ quota, zh, locale, nowSeconds }: { quota: RuntimeQuo
         const used = window!.resets_at && window!.resets_at < now ? 0 : window!.used_percent;
         const level = used >= 90 ? 'high' : used >= 80 ? 'mid' : undefined;
         return (
-          <span key={label} className="ui-quota-row" data-level={level} data-source={quota.source}>
+          // The percentage is what has been used; Codex CLI shows what is left.
+          // Say which, and give the other in the tooltip.
+          <span
+            key={label}
+            className="ui-quota-row"
+            data-level={level}
+            data-source={quota.source}
+            title={zh
+              ? cn(`剩余 ${Math.max(0, 100 - Math.round(used))}%`, `剩餘 ${Math.max(0, 100 - Math.round(used))}%`)
+              : `${Math.max(0, 100 - Math.round(used))}% left`}
+          >
             <span className="ui-quota-label">{label}</span>
             <span className="ui-quota-track" data-source={quota.source}>
               <span style={{ width: `${Math.min(100, used)}%` }} />
             </span>
-            <span className="ui-quota-value">{Math.round(used)}%</span>
+            <span className="ui-quota-value">
+              {zh ? cn(`已用 ${Math.round(used)}%`, `已用 ${Math.round(used)}%`) : `${Math.round(used)}% used`}
+            </span>
             <span className="ui-quota-reset">{resetText(window!.resets_at)}</span>
           </span>
         );

@@ -38,7 +38,7 @@ export function PaperChatHeader({ filesOpen, filesAvailable, onToggleFiles, scre
   const quotaLabel = topCooldownMin !== null
     ? (zh ? (locale === 'zh-TW' ? `${topQuota?.runner} 冷卻 ${topCooldownMin}m` : `${topQuota?.runner} 冷却 ${topCooldownMin}m`) : `${topQuota?.runner} ${topCooldownMin}m`)
     : topQuota
-      ? `${topQuota.runner} ${Math.round(topPercent)}%`
+      ? (zh ? `${topQuota.runner} 已用 ${Math.round(topPercent)}%` : `${topQuota.runner} ${Math.round(topPercent)}% used`)
       : (zh ? (locale === 'zh-TW' ? '額度' : '额度') : 'Quotas');
   const tool = (label: string, onClick: () => void, icon: React.ReactNode) => (
     <button type="button" className="paper-icon-button" aria-label={label} title={label} onClick={onClick}>{icon}</button>

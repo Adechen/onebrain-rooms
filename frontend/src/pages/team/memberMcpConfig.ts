@@ -91,6 +91,25 @@ export const configuredMemberMcpCatalogServerKeys = (
 };
 
 /**
+ * Whether a server that will run still holds `placeholder` where the user's
+ * own key belongs. A switched-off server keeps its entry, placeholder and
+ * all, but needs no key until it is switched back on. JSON that does not
+ * parse is checked as text, so the hint does not vanish while it is edited.
+ */
+export const memberMcpNeedsKey = (json: string, placeholder: string): boolean => {
+  try {
+    const servers = memberServers(parseMemberMcpDocument(json));
+    if (!servers) return json.includes(placeholder);
+    return Object.values(servers).some(
+      (server) =>
+        serverSwitchedOn(server) && JSON.stringify(server).includes(placeholder),
+    );
+  } catch {
+    return json.includes(placeholder);
+  }
+};
+
+/**
  * Switch a built-in server on or off. Off keeps the entry, with the key the
  * user typed into it, and only marks it `disabled`; on clears that mark, or
  * adds the catalog entry when the member has none yet.

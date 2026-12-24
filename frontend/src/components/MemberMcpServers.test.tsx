@@ -40,6 +40,17 @@ assert.doesNotMatch(translated, /Browser automation|serverDesc/);
 
 // A server that still has the sample key says so.
 assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }), /needsKey/);
+// Switched off, it keeps the sample key but needs none until switched back on.
+assert.doesNotMatch(
+  render({ json: '{"mcpServers":{"exa":{"disabled":true,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }),
+  /needsKey/,
+);
+assert.doesNotMatch(
+  render({ json: '{"mcpServers":{"exa":{"enabled":false,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }),
+  /needsKey/,
+);
+// Half-typed JSON is checked as text, so the hint stays while it is edited.
+assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"', error: 'invalid' }), /needsKey/);
 
 // Broken JSON locks the switches, so a click cannot replace what was typed.
 const broken = render({ json: '{', error: 'invalid' });

@@ -29,6 +29,9 @@ assert.match(exactMarkup, /data-level="mid"/);
 assert.match(exactMarkup, /data-level="high"/);
 assert.match(exactMarkup, /82%/);
 assert.match(exactMarkup, /94%/);
+// Used, not left: Codex CLI shows what is left, so say which and give the other.
+assert.match(exactMarkup, /82% used/);
+assert.match(exactMarkup, /title="18% left"/);
 
 const learnedQuota: RuntimeQuota = {
   scope_key: 'KIMI_CODE::kimi-k2',

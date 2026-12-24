@@ -1,5 +1,6 @@
 import {
   configuredMemberMcpCatalogServerKeys,
+  memberMcpNeedsKey,
   toggleMemberMcpCatalogServer,
 } from '@/pages/team/memberMcpConfig';
 import type { JsonValue, McpConfig } from '@/types';
@@ -56,7 +57,7 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
           </span>
         </label>
       ))}
-      {json.includes(KEY_PLACEHOLDER) && (
+      {memberMcpNeedsKey(json, KEY_PLACEHOLDER) && (
         <p className="ui-mcp-note">{t('teamPage.mcp.needsKey', { placeholder: KEY_PLACEHOLDER })}</p>
       )}
       <details>
