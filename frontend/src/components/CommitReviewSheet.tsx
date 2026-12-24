@@ -64,13 +64,13 @@ export function CommitReviewSheet({
     if (!onMac || !selectedProjectId) return;
     let open = true;
     projectApi
-      .getBuildSettings(selectedProjectId)
+      .getBuildSettings(selectedProjectId, sessionId)
       .then((settings) => open && setCanPackage(!!settings?.command))
       .catch(() => undefined);
     return () => {
       open = false;
     };
-  }, [onMac, selectedProjectId]);
+  }, [onMac, selectedProjectId, sessionId]);
 
   const run = async (action: () => Promise<void>) => {
     if (busyRef.current) return;

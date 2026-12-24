@@ -152,28 +152,27 @@ pub fn detect_build(workspace: &Path) -> Option<(String, Vec<String>)> {
     let manager = ["pnpm", "yarn"]
         .into_iter()
         .find(|name| manager.starts_with(&format!("{name}@")));
-    let runner = match manager {
-        // Tauri's `beforeBuildCommand` calls the manager by name, so
-        // `corepack pnpm` alone is not enough where the terminal has no
-        // `pnpm`: put Corepack's own shim for it first on PATH, in a folder
-        // of the user's.
-        Some(name) if cfg!(unix) => format!(
-            "mkdir -p \"$HOME/.cache/onebrain/corepack\" && \
-             corepack enable {name} --install-directory \"$HOME/.cache/onebrain/corepack\" && \
-             PATH=\"$HOME/.cache/onebrain/corepack:$PATH\" {name}"
-        ),
-        Some(name) => format!("corepack {name}"),
-        None => "npx --no".to_string(),
-    };
     let (bundles, products) = if cfg!(target_os = "macos") {
         (" --bundles app", "src-tauri/target/release/bundle/macos")
     } else {
         ("", "src-tauri/target/release/bundle")
     };
-    Some((
-        format!("{runner} tauri build{bundles}"),
-        vec![products.to_string()],
-    ))
+    let command = match manager {
+        // Tauri's `beforeBuildCommand` calls the manager by name, so where
+        // the terminal has none, Corepack's own shim for it goes first on
+        // PATH, from a folder of the user's. A manager already on PATH is
+        // used as it is, which also serves a Node without Corepack. In
+        // `sh`, so a fish or tcsh login shell reads it the same way.
+        Some(name) if cfg!(unix) => format!(
+            "sh -c 'command -v {name} >/dev/null 2>&1 || {{ \
+             D=\"$HOME/.cache/onebrain/corepack\" && mkdir -p \"$D\" && \
+             corepack enable {name} --install-directory \"$D\" && export PATH=\"$D:$PATH\"; }} && \
+             exec {name} tauri build{bundles}'"
+        ),
+        Some(name) => format!("corepack {name} tauri build{bundles}"),
+        None => format!("npx --no tauri build{bundles}"),
+    };
+    Some((command, vec![products.to_string()]))
 }
 
 /// The project's saved build settings, or, when none are saved, the ones
@@ -699,10 +698,15 @@ mod tests {
         std::fs::write(root.path().join("node_modules/.bin/tauri"), "").unwrap();
         let (command, products) = detect_build(root.path()).unwrap();
         // `pnpm` itself must be on PATH: Tauri's own hooks call it by name.
-        assert!(command.contains("corepack enable pnpm --install-directory"));
-        assert!(command.contains("PATH=\"$HOME/.cache/onebrain/corepack:$PATH\" pnpm tauri build"));
+        if cfg!(unix) {
+            assert!(command.starts_with("sh -c 'command -v pnpm "));
+            assert!(command.contains("corepack enable pnpm --install-directory"));
+            assert!(command.contains("exec pnpm tauri build"));
+        } else {
+            assert!(command.starts_with("corepack pnpm tauri build"));
+        }
         if cfg!(target_os = "macos") {
-            assert!(command.ends_with("pnpm tauri build --bundles app"));
+            assert!(command.contains("pnpm tauri build --bundles app"));
             assert_eq!(products, ["src-tauri/target/release/bundle/macos"]);
         }
         assert!(validate_settings(&command, &products).is_ok());
@@ -714,6 +718,56 @@ mod tests {
                 .0
                 .starts_with("npx --no tauri build")
         );
+    }
+
+    /// The detected command, run by any login shell, uses a `pnpm` already
+    /// on PATH and needs no Corepack for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_manager_already_on_path_is_used_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tauri_workspace("pnpm@10.13.1");
+        let bin = tempfile::tempdir().unwrap();
+        let log = bin.path().join("args");
+        let pnpm = bin.path().join("pnpm");
+        std::fs::write(
+            &pnpm,
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (command, _) = detect_build(root.path()).unwrap();
+
+        // No corepack on this PATH: only the fake pnpm and the system. The
+        // login shell runs it, whichever that is.
+        let shells: Vec<&str> = [
+            "/bin/sh",
+            "/bin/zsh",
+            "/bin/bash",
+            "/bin/tcsh",
+            "/opt/homebrew/bin/fish",
+            "/usr/bin/fish",
+        ]
+        .into_iter()
+        .filter(|shell| Path::new(shell).exists())
+        .collect();
+        assert!(!shells.is_empty());
+        for shell in shells {
+            let _ = std::fs::remove_file(&log);
+            let status = std::process::Command::new(shell)
+                .arg("-c")
+                .arg(&command)
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+                .env("HOME", root.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{shell}");
+            let args = std::fs::read_to_string(&log).unwrap();
+            assert!(args.starts_with("tauri build"), "{shell}: {args}");
+        }
+        assert!(!root.path().join(".cache/onebrain/corepack").exists());
     }
 
     #[test]
@@ -886,17 +940,17 @@ mod tests {
                     .command
             }
         };
-        assert!(command_for(None).await.contains("corepack enable pnpm "));
+        assert!(command_for(None).await.contains("pnpm tauri build"));
         assert!(
             command_for(Some(session_id))
                 .await
-                .contains("corepack enable yarn ")
+                .contains("yarn tauri build")
         );
         // A chat of another project does not lend its workspace.
         assert!(
             command_for(Some(stray_session))
                 .await
-                .contains("corepack enable pnpm ")
+                .contains("pnpm tauri build")
         );
     }
 
