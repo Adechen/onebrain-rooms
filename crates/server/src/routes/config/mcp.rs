@@ -54,6 +54,37 @@ mod member_mcp_catalog_tests {
             "Playwright"
         );
     }
+
+    #[test]
+    fn catalog_offers_the_users_own_chrome_and_anytype() {
+        let catalog = serde_json::to_value(member_mcp_catalog_with(None)).expect("serialize MCP catalog");
+        let servers = &catalog["preconfigured"];
+
+        // The open Chrome with its sign-ins, not a fresh profile.
+        let chrome: Vec<&str> = servers["chrome"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(chrome.contains(&"--autoConnect"));
+        assert!(!chrome.contains(&"--isolated"));
+
+        // The key stays a placeholder the user replaces, inside valid JSON.
+        assert_eq!(servers["anytype"]["command"], "npx");
+        let headers: Value = serde_json::from_str(
+            servers["anytype"]["env"]["OPENAPI_MCP_HEADERS"]
+                .as_str()
+                .unwrap(),
+        )
+        .expect("headers are JSON");
+        assert_eq!(headers["Authorization"], "Bearer YOUR_API_KEY");
+        assert!(headers["Anytype-Version"].is_string());
+
+        for key in ["chrome", "anytype"] {
+            assert!(servers["meta"][key]["name"].is_string(), "{key}");
+        }
+    }
 }
 
 #[cfg(test)]

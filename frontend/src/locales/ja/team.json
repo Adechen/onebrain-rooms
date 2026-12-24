@@ -83,6 +83,8 @@
   "teamPage.mcp.serverDesc.exa": "Exa AI でウェブ検索とコードの文脈を取得します。ご自身の EXA_API_KEY が必要です。",
   "teamPage.mcp.serverDesc.chrome_devtools": "Chrome DevTools でブラウザの自動操作、デバッグ、性能分析を行います。",
   "teamPage.mcp.serverDesc.dev_manager": "複数の開発サーバーを同時に起動・管理し、ポートを自動で割り当てます。",
+  "teamPage.mcp.serverDesc.chrome": "いま開いている Chrome（ログイン済みのサイトを含む）を直接操作します。Chrome 144 以上が必要で、chrome://inspect/#remote-debugging でリモートデバッグを有効にしてください。メンバーはこのブラウザであなたができることをすべて行えるため、信頼できるメンバーにだけ有効にしてください。",
+  "teamPage.mcp.serverDesc.anytype": "Anytype のスペース、オブジェクト、リストを読み書きします。Anytype アプリを起動したまま、詳細設定の YOUR_API_KEY をご自身の API キーに置き換えてください（npx -y @anyproto/anytype-mcp get-key で取得できます）。",
   "teamPage.mcp.serverDesc.codegraph": "コードのナレッジグラフ。定義、呼び出し元、影響範囲を一度に調べます。.codegraph/ インデックスがあるワークスペースでのみ起動します。",
   "teamPage.mcp.title": "MCP 設定",
   "teamPage.notice.mainAgentChanged": "{name} をメイン Agent に設定しました",

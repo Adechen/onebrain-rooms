@@ -83,6 +83,8 @@
   "teamPage.mcp.serverDesc.exa": "透過 Exa AI 搜尋網頁與程式碼脈絡。需要在進階設定填入你自己的 EXA_API_KEY。",
   "teamPage.mcp.serverDesc.chrome_devtools": "透過 Chrome 開發者工具進行瀏覽器自動化、除錯與效能分析。",
   "teamPage.mcp.serverDesc.dev_manager": "同時啟動並管理多個開發伺服器，自動分配連接埠。",
+  "teamPage.mcp.serverDesc.chrome": "直接操作你目前開著的 Chrome（含已登入的網站）。需要 Chrome 144 以上，並在 chrome://inspect/#remote-debugging 開啟遠端偵錯。成員能看到、做到你在這個瀏覽器能做的一切，請只開給信任的成員。",
+  "teamPage.mcp.serverDesc.anytype": "讀取和編輯你的 Anytype 空間、物件與清單。需要開著 Anytype App，並在進階設定把 YOUR_API_KEY 換成你的 API 金鑰（可用 npx -y @anyproto/anytype-mcp get-key 取得）。",
   "teamPage.mcp.serverDesc.codegraph": "程式碼知識圖譜，一次查詢定義、呼叫端與影響範圍。只在已建立 .codegraph/ 索引的工作區啟動。",
   "teamPage.mcp.title": "MCP 設定",
   "teamPage.notice.mainAgentChanged": "{name} 已設為主 Agent",

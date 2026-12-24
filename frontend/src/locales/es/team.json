@@ -83,6 +83,8 @@
   "teamPage.mcp.serverDesc.exa": "Búsqueda web y de contexto de código con Exa AI. Necesita tu propia EXA_API_KEY.",
   "teamPage.mcp.serverDesc.chrome_devtools": "Automatización del navegador, depuración y análisis de rendimiento con Chrome DevTools.",
   "teamPage.mcp.serverDesc.dev_manager": "Inicia y gestiona varios servidores de desarrollo en paralelo y asigna los puertos automáticamente.",
+  "teamPage.mcp.serverDesc.chrome": "Trabaja en la ventana de Chrome que ya tienes abierta, con tus sesiones iniciadas. Necesita Chrome 144+ y la depuración remota activada en chrome://inspect/#remote-debugging. Los miembros pueden ver y hacer todo lo que tú puedes en ese navegador: actívalo solo para miembros de confianza.",
+  "teamPage.mcp.serverDesc.anytype": "Lee y edita tus espacios, objetos y listas de Anytype. Necesita la app de Anytype abierta y tu propia clave API en lugar de YOUR_API_KEY (consíguela con: npx -y @anyproto/anytype-mcp get-key).",
   "teamPage.mcp.serverDesc.codegraph": "Grafo de conocimiento del código: definiciones, llamadas e impacto en una sola consulta. Solo se inicia en un espacio de trabajo con un índice .codegraph/.",
   "teamPage.mcp.title": "Configuración MCP",
   "teamPage.notice.mainAgentChanged": "{name} ahora es el agente principal",

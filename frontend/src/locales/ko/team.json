@@ -83,6 +83,8 @@
   "teamPage.mcp.serverDesc.exa": "Exa AI로 웹 검색과 코드 컨텍스트를 가져옵니다. 본인의 EXA_API_KEY가 필요합니다.",
   "teamPage.mcp.serverDesc.chrome_devtools": "Chrome DevTools로 브라우저 자동화, 디버깅, 성능 분석을 합니다.",
   "teamPage.mcp.serverDesc.dev_manager": "여러 개발 서버를 동시에 실행하고 관리하며 포트를 자동으로 할당합니다.",
+  "teamPage.mcp.serverDesc.chrome": "지금 열려 있는 Chrome(로그인된 사이트 포함)을 직접 조작합니다. Chrome 144 이상이 필요하며 chrome://inspect/#remote-debugging 에서 원격 디버깅을 켜야 합니다. 멤버가 이 브라우저에서 당신이 할 수 있는 모든 일을 할 수 있으니 믿을 수 있는 멤버에게만 켜세요.",
+  "teamPage.mcp.serverDesc.anytype": "Anytype 스페이스, 오브젝트, 목록을 읽고 편집합니다. Anytype 앱을 켜 두고 고급 설정에서 YOUR_API_KEY를 본인의 API 키로 바꾸세요(npx -y @anyproto/anytype-mcp get-key 로 받을 수 있습니다).",
   "teamPage.mcp.serverDesc.codegraph": "코드 지식 그래프로 정의, 호출자, 영향 범위를 한 번에 조회합니다. .codegraph/ 인덱스가 있는 워크스페이스에서만 시작됩니다.",
   "teamPage.mcp.title": "MCP 구성",
   "teamPage.notice.mainAgentChanged": "{name}이(가) 메인 Agent로 설정되었습니다",

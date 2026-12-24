@@ -31,6 +31,15 @@
       "--no-usage-statistics"
     ]
   },
+  "chrome": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "chrome-devtools-mcp@latest",
+      "--autoConnect",
+      "--no-usage-statistics"
+    ]
+  },
   "dev_manager": {
     "command": "npx",
     "args": [
@@ -38,6 +47,16 @@
       "dev-manager-mcp",
       "stdio"
     ]
+  },
+  "anytype": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@anyproto/anytype-mcp"
+    ],
+    "env": {
+      "OPENAPI_MCP_HEADERS": "{\"Authorization\":\"Bearer YOUR_API_KEY\", \"Anytype-Version\":\"2025-11-08\"}"
+    }
   },
   "meta": {
     "context7": {
@@ -69,6 +88,17 @@
       "description": "Launch and manage multiple dev servers in parallel with automatic port allocation",
       "url": "https://github.com/BloopAI/dev-manager-mcp",
       "icon": "mcp/dev_manager_logo.svg"
+    },
+    "chrome": {
+      "name": "Chrome (your browser)",
+      "description": "Work in the Chrome window you already have open, with your sign-ins. Needs Chrome 144+ and remote debugging turned on at chrome://inspect/#remote-debugging",
+      "url": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "icon": "mcp/chrome_devtools_logo.svg"
+    },
+    "anytype": {
+      "name": "Anytype",
+      "description": "Read and edit your Anytype spaces, objects and lists. Needs the Anytype app open and your own API key in place of YOUR_API_KEY",
+      "url": "https://github.com/anyproto/anytype-mcp"
     }
   }
 }
