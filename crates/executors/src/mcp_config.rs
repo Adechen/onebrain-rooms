@@ -144,10 +144,21 @@ impl MemberMcpConfig {
             .filter(|server| server_enabled(server))
     }
 
-    /// This config without headers that still hold the placeholder key older
-    /// catalogs filled in. A service that also works without a key, such as
-    /// Context7, refuses a wrong one.
+    /// This config, for one run, without the placeholder key the catalog fills
+    /// in. Headers that still hold it go: a service that also works without a
+    /// key, such as Context7, refuses a wrong one. A server whose environment
+    /// still holds it is left out: it starts only to fail every call (Exa,
+    /// Anytype), while its tools crowd every prompt. The saved config is kept.
     pub fn without_placeholder_headers(mut self) -> Self {
+        self.mcp_servers.retain(|_, server| {
+            !server
+                .get("env")
+                .and_then(Value::as_object)
+                .is_some_and(|env| {
+                    env.values()
+                        .any(|value| value.as_str().is_some_and(|v| v.contains(PLACEHOLDER_KEY)))
+                })
+        });
         for server in self.mcp_servers.values_mut() {
             if let Some(headers) = server.get_mut("headers").and_then(Value::as_object_mut) {
                 headers.retain(|_, value| value.as_str() != Some(PLACEHOLDER_KEY));
@@ -847,6 +858,31 @@ mod tests {
             run.mcp_servers["own"]["headers"]["CONTEXT7_API_KEY"],
             "ctx7sk-real"
         );
+    }
+
+    #[test]
+    fn servers_still_waiting_for_a_key_do_not_start() {
+        let mut servers = serde_json::Map::new();
+        for key in ["anytype", "exa", "chrome"] {
+            servers.insert(key.to_string(), PRECONFIGURED_MCP_SERVERS[key].clone());
+        }
+        servers.insert(
+            "anytype_mine".to_string(),
+            serde_json::json!({
+                "command": "npx",
+                "args": ["-y", "@anyproto/anytype-mcp"],
+                "env": { "OPENAPI_MCP_HEADERS": "{\"Authorization\":\"Bearer real-key\"}" }
+            }),
+        );
+        let config: MemberMcpConfig =
+            serde_json::from_value(serde_json::json!({ "mcpServers": servers })).unwrap();
+        let run = config.clone().without_placeholder_headers();
+        assert_eq!(
+            run.mcp_servers.keys().collect::<Vec<_>>(),
+            ["anytype_mine", "chrome"]
+        );
+        // Only the run changes; the member keeps the server and its placeholder.
+        assert!(config.mcp_servers.contains_key("anytype"));
     }
 
     #[test]

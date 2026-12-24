@@ -37,7 +37,8 @@
       "-y",
       "chrome-devtools-mcp@latest",
       "--autoConnect",
-      "--no-usage-statistics"
+      "--no-usage-statistics",
+      "--no-performance-crux"
     ]
   },
   "dev_manager": {

@@ -69,6 +69,10 @@ mod member_mcp_catalog_tests {
             .collect();
         assert!(chrome.contains(&"--autoConnect"));
         assert!(!chrome.contains(&"--isolated"));
+        // Pages of a signed-in browser stay private: no usage reports, and no
+        // page addresses sent to Google's CrUX by the performance tools.
+        assert!(chrome.contains(&"--no-usage-statistics"));
+        assert!(chrome.contains(&"--no-performance-crux"));
 
         // The key stays a placeholder the user replaces, inside valid JSON.
         assert_eq!(servers["anytype"]["command"], "npx");
