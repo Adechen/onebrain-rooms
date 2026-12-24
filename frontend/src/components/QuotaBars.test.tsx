@@ -55,6 +55,7 @@ const learnedMarkup = renderToStaticMarkup(
 assert.match(learnedMarkup, /自学习 · 已学 3 次/);
 assert.match(learnedMarkup, /data-source="learned"/);
 assert.match(learnedMarkup, /65%/);
+assert.match(learnedMarkup, /title="剩余 35%"/);
 
 const cooldownOnlyQuota: RuntimeQuota = {
   scope_key: 'GEMINI',
@@ -84,7 +85,9 @@ const twExactMarkup = renderToStaticMarkup(
 assert.match(twExactMarkup, /5 小時/);
 assert.match(twExactMarkup, /本週/);
 assert.match(twExactMarkup, /1 小時後重置/);
-assert.doesNotMatch(twExactMarkup, /小时|本周|后重置/);
+assert.doesNotMatch(twExactMarkup, /小时|本周|后重置|剩余/);
+assert.match(twExactMarkup, /已用 82%/);
+assert.match(twExactMarkup, /title="剩餘 18%"/);
 
 const twDaysMarkup = renderToStaticMarkup(
   <QuotaBars

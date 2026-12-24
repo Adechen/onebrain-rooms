@@ -115,7 +115,7 @@ export function QuotaBars({ quota, zh, locale, nowSeconds }: { quota: RuntimeQuo
               <span style={{ width: `${Math.min(100, used)}%` }} />
             </span>
             <span className="ui-quota-value">
-              {zh ? cn(`已用 ${Math.round(used)}%`, `已用 ${Math.round(used)}%`) : `${Math.round(used)}% used`}
+              {zh ? `已用 ${Math.round(used)}%` : `${Math.round(used)}% used`}
             </span>
             <span className="ui-quota-reset">{resetText(window!.resets_at)}</span>
           </span>
