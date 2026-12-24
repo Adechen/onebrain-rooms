@@ -36,3 +36,4 @@ Rehearse a report before the real meeting.
 - The boss reads only the report; the manager reads the report and its data; the presenter reads everything. Optional calibration notes go in `rehearsal/persona_boss.md` and `rehearsal/persona_manager.md`; background material goes in `rehearsal/background/`.
 - The presenter never invents numbers; unsupported answers are marked `NEEDS DATA`.
 - Members can share one AI runtime; personas are approximations, not predictions.
+- The host can add extra personas (finance, a customer, another department) as sub-agents on runtimes that have them, so the group does not need more members.

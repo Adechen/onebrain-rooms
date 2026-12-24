@@ -20,3 +20,4 @@ Répétez un rapport avant la vraie réunion.
 - La direction lit uniquement le rapport ; le manager lit le rapport et ses données ; le remplaçant lit tout. Les notes de calibrage vont dans `rehearsal/persona_boss.md` et `rehearsal/persona_manager.md`, le contexte dans `rehearsal/background/`.
 - Le remplaçant n'invente jamais de chiffres ; les réponses non étayées sont marquées `NEEDS DATA`.
 - Plusieurs membres peuvent partager la même IA ; les personas sont des approximations, pas des prédictions.
+- Sur les environnements qui les prennent en charge, l'hôte peut ajouter des personas supplémentaires (finance, client, autre service) sous forme de sous-agents, sans ajouter de membres.

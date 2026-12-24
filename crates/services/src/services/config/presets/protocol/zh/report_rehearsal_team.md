@@ -20,3 +20,4 @@ workflow_steps:
 - 老板只看报告本体；主管看报告和数据；代言人看全部资料。人设校正资料放在 `rehearsal/persona_boss.md`、`rehearsal/persona_manager.md`，背景资料放在 `rehearsal/background/`。
 - 代言人不编造数字，资料不足时标记 `NEEDS DATA`。
 - 多个成员可以共用同一个 AI；人设只是近似，不是预测。
+- 主持人可在支持子代理的 AI 上，以子代理加入额外角色（财务、客户、其他部门），不必增加成员。

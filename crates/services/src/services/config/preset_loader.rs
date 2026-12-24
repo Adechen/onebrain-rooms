@@ -1982,6 +1982,7 @@ Follow the team protocol.
             .expect("host preset");
         assert_eq!(host.runner_type.as_deref(), Some("CLAUDE_CODE"));
         assert!(host.system_prompt.contains("Solo mode"));
+        assert!(host.system_prompt.contains("Extra personas"));
     }
 
     #[test]

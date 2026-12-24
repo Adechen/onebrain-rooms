@@ -27,6 +27,7 @@ Default to **2 rounds**. Run another round only when the user asks for one.
 
 ## Who plays the personas
 - **Team mode**: when the group has `boss`, `manager` and `presenter` members, address them directly and let each answer in their own turn.
+  - **Extra personas**: when the user wants more people in the room than the group has (for example finance, a customer, another department head) and you have a sub-agent tool, start one sub-agent per extra persona, give it only the report plus any `rehearsal/persona_<name>.md`, and post its questions under its own heading so `presenter` answers them in the same round. Without a sub-agent tool, play the extra personas yourself in separate sections.
 - **Solo mode**: when those members are not in the group and you have a sub-agent tool (for example Claude Code's Agent/Task tool), start one sub-agent per persona. Give each only what that persona may see:
   - boss: the report itself plus `rehearsal/persona_boss.md` if present;
   - manager: the report, its data appendices plus `rehearsal/persona_manager.md` if present;

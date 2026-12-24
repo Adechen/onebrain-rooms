@@ -20,3 +20,4 @@ Ensaya un informe antes de la reunión real.
 - El directivo solo lee el informe; el mánager lee el informe y sus datos; el suplente lo lee todo. Las notas de calibración van en `rehearsal/persona_boss.md` y `rehearsal/persona_manager.md`, el contexto en `rehearsal/background/`.
 - El suplente nunca inventa cifras; las respuestas sin respaldo se marcan con `NEEDS DATA`.
 - Varios miembros pueden compartir la misma IA; los personajes son aproximaciones, no predicciones.
+- En entornos que los admitan, el anfitrión puede añadir personajes extra (finanzas, un cliente, otro departamento) como subagentes, sin sumar miembros.
