@@ -5,7 +5,7 @@ pub mod review;
 pub mod session;
 pub mod slash_commands;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     env,
     path::{Path, PathBuf},
     sync::Arc,
@@ -847,55 +847,113 @@ impl Codex {
     }
 }
 
-/// Whether a Codex MCP server is reached over HTTP rather than started as a
-/// local program.
-fn codex_mcp_server_is_remote(server: &Value) -> bool {
-    server.get("url").is_some()
+fn read_toml_table(path: &Path) -> Option<toml::Table> {
+    std::fs::read_to_string(path).ok()?.parse().ok()
 }
 
-fn read_codex_mcp_servers(path: &Path) -> Option<toml::Table> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let table: toml::Table = text.parse().ok()?;
-    match table.get("mcp_servers") {
-        Some(toml::Value::Table(servers)) => Some(servers.clone()),
-        _ => None,
+fn codex_mcp_server_names(table: &toml::Table) -> impl Iterator<Item = &String> {
+    table
+        .get("mcp_servers")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|servers| servers.keys())
+}
+
+/// The keys Codex looks a directory up by in `[projects]`: its canonical
+/// path first, then the path as given when that differs.
+fn codex_trust_keys(path: &Path) -> Vec<String> {
+    let given = path.to_string_lossy().to_string();
+    let canonical = std::fs::canonicalize(path)
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| given.clone());
+    if canonical == given {
+        vec![canonical]
+    } else {
+        vec![canonical, given]
     }
 }
 
-/// The MCP servers Codex loads from its own config files, by name, with
-/// whether each is remote: the user's `config.toml` in `codex_home`, and the
-/// `.codex/config.toml` files of the workspace when the user's config trusts
-/// it, since Codex reads a project's config only then. Codex merges the
-/// servers of a run into these rather than replacing them.
-fn native_codex_mcp_servers(codex_home: &Path, current_dir: &Path) -> BTreeMap<String, bool> {
-    let mut native = BTreeMap::new();
-    let user_config = codex_home.join("config.toml");
-    let user_table: Option<toml::Table> = std::fs::read_to_string(&user_config)
-        .ok()
-        .and_then(|text| text.parse().ok());
-    let mut files = vec![user_config];
-    let trusted_root = user_table.as_ref().and_then(|table| {
-        let projects = table.get("projects")?.as_table()?;
-        current_dir.ancestors().find(|dir| {
-            projects
-                .get(dir.to_string_lossy().as_ref())
-                .and_then(|project| project.get("trust_level"))
-                .and_then(toml::Value::as_str)
-                == Some("trusted")
-        })
-    });
-    if let Some(root) = trusted_root {
-        for dir in current_dir.ancestors() {
-            files.push(dir.join(".codex").join("config.toml"));
-            if dir == root {
-                break;
+/// The repository a directory belongs to, as Codex decides trust by it: the
+/// nearest directory with `.git`, or for a linked worktree the main
+/// checkout its `.git` file points to.
+fn codex_trust_repo_root(dir: &Path) -> Option<PathBuf> {
+    let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() {
+        return Some(root.to_path_buf());
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let git_dir = text.trim().strip_prefix("gitdir:")?.trim();
+    if git_dir.is_empty() {
+        return None;
+    }
+    let git_dir = root.join(git_dir);
+    let worktrees = git_dir.parent()?;
+    if worktrees.file_name() != Some(std::ffi::OsStr::new("worktrees")) {
+        return None;
+    }
+    worktrees.parent()?.parent().map(Path::to_path_buf)
+}
+
+/// The names of the MCP servers Codex 0.147 loads from its own config files:
+/// the user's `config.toml` in `codex_home`, and each `.codex/config.toml`
+/// from the project root down to `current_dir` whose directory is trusted.
+/// Like Codex, a directory's own `[projects]` entry decides, then the project
+/// root's, then the repository's, so an untrusted folder inside a trusted
+/// project stays untrusted. Codex merges the servers of a run into these
+/// rather than replacing them.
+fn native_codex_mcp_servers(codex_home: &Path, current_dir: &Path) -> BTreeSet<String> {
+    let mut native = BTreeSet::new();
+    let Some(user) = read_toml_table(&codex_home.join("config.toml")) else {
+        return native;
+    };
+    native.extend(codex_mcp_server_names(&user).cloned());
+
+    let trust: HashMap<&str, &str> = user
+        .get("projects")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, project)| Some((key.as_str(), project.get("trust_level")?.as_str()?)))
+        .collect();
+    let markers: Vec<&str> = match user.get("project_root_markers") {
+        Some(toml::Value::Array(markers)) => {
+            markers.iter().filter_map(toml::Value::as_str).collect()
+        }
+        _ => vec![".git"],
+    };
+    let project_root = if markers.is_empty() {
+        current_dir.to_path_buf()
+    } else {
+        current_dir
+            .ancestors()
+            .find(|dir| markers.iter().any(|marker| dir.join(marker).exists()))
+            .unwrap_or(current_dir)
+            .to_path_buf()
+    };
+    let repo_root = codex_trust_repo_root(current_dir);
+    let fallback_keys: Vec<String> = codex_trust_keys(&project_root)
+        .into_iter()
+        .chain(repo_root.iter().flat_map(|root| codex_trust_keys(root)))
+        .collect();
+    let codex_home = std::fs::canonicalize(codex_home).unwrap_or_else(|_| codex_home.to_path_buf());
+
+    for dir in current_dir.ancestors() {
+        let dot_codex = dir.join(".codex");
+        let is_codex_home = std::fs::canonicalize(&dot_codex).is_ok_and(|path| path == codex_home);
+        if dot_codex.is_dir() && !is_codex_home {
+            let level = codex_trust_keys(dir)
+                .iter()
+                .chain(&fallback_keys)
+                .find_map(|key| trust.get(key.as_str()).copied());
+            if level == Some("trusted")
+                && let Some(project) = read_toml_table(&dot_codex.join("config.toml"))
+            {
+                native.extend(codex_mcp_server_names(&project).cloned());
             }
         }
-    }
-    for file in files {
-        for (name, server) in read_codex_mcp_servers(&file).unwrap_or_default() {
-            let remote = server.get("url").is_some();
-            native.insert(name, remote);
+        if dir == project_root {
+            break;
         }
     }
     native
@@ -903,21 +961,19 @@ fn native_codex_mcp_servers(codex_home: &Path, current_dir: &Path) -> BTreeMap<S
 
 /// Keep Codex to the servers of this run. A server of the user's own Codex
 /// config that the run does not have is switched off; Codex keeps the rest
-/// of its entry. A run server that shares a name with one of those but not
-/// its kind, one local and one remote, takes a new name: merged, the two
-/// would hold a command and an address at once, and Codex refuses to start.
-fn isolate_from_native_mcp_servers(servers: Value, native: &BTreeMap<String, bool>) -> Value {
+/// of its entry. A run server that shares a name with one of those takes a
+/// new name, and the user's one is switched off: Codex merges tables key by
+/// key, so under the same name the run's server would pick up the user's
+/// headers, environment or address.
+fn isolate_from_native_mcp_servers(servers: Value, native: &BTreeSet<String>) -> Value {
     let Value::Object(servers) = servers else {
         return servers;
     };
     let mut taken: BTreeSet<String> = servers.keys().cloned().collect();
-    taken.extend(native.keys().cloned());
+    taken.extend(native.iter().cloned());
     let mut isolated = Map::new();
     for (name, server) in servers {
-        let clashes = native
-            .get(&name)
-            .is_some_and(|remote| *remote != codex_mcp_server_is_remote(&server));
-        let name = if clashes {
+        let name = if native.contains(&name) {
             let base = format!("onebrain_{name}");
             let mut candidate = base.clone();
             let mut n = 2;
@@ -932,10 +988,8 @@ fn isolate_from_native_mcp_servers(servers: Value, native: &BTreeMap<String, boo
         };
         isolated.insert(name, server);
     }
-    for name in native.keys() {
-        isolated
-            .entry(name.clone())
-            .or_insert_with(|| serde_json::json!({ "enabled": false }));
+    for name in native {
+        isolated.insert(name.clone(), serde_json::json!({ "enabled": false }));
     }
     Value::Object(isolated)
 }
@@ -1057,7 +1111,7 @@ fn codex_config_has_provider(path: &Path, env: &ExecutionEnv) -> bool {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::{BTreeMap, HashMap},
+        collections::{BTreeSet, HashMap},
         fs,
         path::{Path, PathBuf},
         time::Duration,
@@ -1131,74 +1185,155 @@ mod tests {
     }
 
     #[test]
-    fn a_run_server_unlike_the_users_own_of_that_name_is_renamed() {
-        let native = BTreeMap::from([
-            ("anytype".to_string(), true),
-            ("codegraph".to_string(), false),
-            ("notion".to_string(), true),
-            ("onebrain_anytype".to_string(), false),
+    fn every_run_server_named_like_the_users_own_is_renamed() {
+        let native = BTreeSet::from([
+            "anytype".to_string(),
+            "codegraph".to_string(),
+            "notion".to_string(),
+            "onebrain_anytype".to_string(),
         ]);
         let servers = json!({
             "anytype": {"command": "npx", "args": ["-y", "@anyproto/anytype-mcp"]},
             "codegraph": {"command": "codegraph", "args": ["serve", "--mcp"]},
+            "docs": {"url": "https://example.test/mcp"},
         });
 
         let isolated = isolate_from_native_mcp_servers(servers, &native);
 
+        // Same kind or not, a shared name would merge the user's headers or
+        // environment into the run's server.
         assert_eq!(
             isolated,
             json!({
                 "onebrain_anytype_2": {"command": "npx", "args": ["-y", "@anyproto/anytype-mcp"]},
-                "codegraph": {"command": "codegraph", "args": ["serve", "--mcp"]},
+                "onebrain_codegraph": {"command": "codegraph", "args": ["serve", "--mcp"]},
+                "docs": {"url": "https://example.test/mcp"},
                 "anytype": {"enabled": false},
+                "codegraph": {"enabled": false},
                 "notion": {"enabled": false},
                 "onebrain_anytype": {"enabled": false},
             })
         );
     }
 
-    #[test]
-    fn only_a_trusted_projects_codex_config_counts() {
-        let root = TempDir::new().expect("create root");
-        let home = root.path().join("home");
-        let project = root.path().join("project");
-        let nested = project.join("app");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(nested.join(".codex")).unwrap();
-        fs::create_dir_all(project.join(".codex")).unwrap();
+    fn write_codex_config(dir: &Path, server: &str) {
+        fs::create_dir_all(dir.join(".codex")).unwrap();
         fs::write(
-            project.join(".codex/config.toml"),
-            "[mcp_servers.docs]\nurl = \"https://example.test/mcp\"\n",
+            dir.join(".codex/config.toml"),
+            format!("[mcp_servers.{server}]\ncommand = \"{server}\"\n"),
         )
         .unwrap();
-        fs::write(
-            nested.join(".codex/config.toml"),
-            "[mcp_servers.tool]\ncommand = \"tool\"\n",
-        )
-        .unwrap();
-        let user = "[mcp_servers.anytype]\nurl = \"http://127.0.0.1:31009/mcp\"\n";
-        fs::write(home.join("config.toml"), user).unwrap();
+    }
 
+    fn write_user_config(home: &Path, trust: &[(&Path, &str)]) {
+        fs::create_dir_all(home).unwrap();
+        let mut text = "[mcp_servers.user]\nurl = \"http://127.0.0.1:1/mcp\"\n".to_string();
+        for (dir, level) in trust {
+            text.push_str(&format!(
+                "[projects.{:?}]\ntrust_level = \"{level}\"\n",
+                dir.to_string_lossy()
+            ));
+        }
+        fs::write(home.join("config.toml"), text).unwrap();
+    }
+
+    fn names(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// A Git project `project/` with a `.codex` config in it and in `app/`.
+    fn project_with_nested_configs(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = root.join("home");
+        let project = root.join("project");
+        let app = project.join("app");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        write_codex_config(&project, "root_server");
+        write_codex_config(&app, "app_server");
+        (home, project, app)
+    }
+
+    #[test]
+    fn an_untrusted_projects_codex_config_is_not_read() {
+        let root = TempDir::new().unwrap();
+        let (home, _project, app) = project_with_nested_configs(root.path());
+        write_user_config(&home, &[]);
+        assert_eq!(native_codex_mcp_servers(&home, &app), names(&["user"]));
+    }
+
+    #[test]
+    fn a_trusted_project_root_covers_the_folders_in_it() {
+        let root = TempDir::new().unwrap();
+        let (home, project, app) = project_with_nested_configs(root.path());
+        write_user_config(&home, &[(&project, "trusted")]);
         assert_eq!(
-            native_codex_mcp_servers(&home, &nested),
-            BTreeMap::from([("anytype".to_string(), true)])
+            native_codex_mcp_servers(&home, &app),
+            names(&["app_server", "root_server", "user"])
+        );
+    }
+
+    #[test]
+    fn an_untrusted_folder_in_a_trusted_project_stays_untrusted() {
+        let root = TempDir::new().unwrap();
+        let (home, project, app) = project_with_nested_configs(root.path());
+        write_user_config(&home, &[(&project, "trusted"), (&app, "untrusted")]);
+        assert_eq!(
+            native_codex_mcp_servers(&home, &app),
+            names(&["root_server", "user"])
+        );
+    }
+
+    #[test]
+    fn a_folder_trusted_on_its_own_is_read_without_its_parent() {
+        let root = TempDir::new().unwrap();
+        let (home, project, app) = project_with_nested_configs(root.path());
+        write_user_config(&home, &[(&project, "untrusted"), (&app, "trusted")]);
+        assert_eq!(
+            native_codex_mcp_servers(&home, &app),
+            names(&["app_server", "user"])
         );
 
+        write_user_config(&home, &[(&project, "trusted"), (&app, "trusted")]);
+        assert_eq!(
+            native_codex_mcp_servers(&home, &app),
+            names(&["app_server", "root_server", "user"])
+        );
+    }
+
+    #[test]
+    fn a_nested_repository_is_its_own_project() {
+        let root = TempDir::new().unwrap();
+        let (home, project, app) = project_with_nested_configs(root.path());
+        fs::create_dir_all(app.join(".git")).unwrap();
+        // The outer repository's trust does not reach into the inner one, and
+        // the inner one's configs stop at its own root.
+        write_user_config(&home, &[(&project, "trusted")]);
+        assert_eq!(native_codex_mcp_servers(&home, &app), names(&["user"]));
+
+        write_user_config(&home, &[(&app, "trusted")]);
+        assert_eq!(
+            native_codex_mcp_servers(&home, &app),
+            names(&["app_server", "user"])
+        );
+    }
+
+    #[test]
+    fn a_worktree_is_trusted_through_its_main_checkout() {
+        let root = TempDir::new().unwrap();
+        let home = root.path().join("home");
+        let main = root.path().join("main");
+        let worktree = root.path().join("wt");
+        fs::create_dir_all(main.join(".git/worktrees/wt")).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
         fs::write(
-            home.join("config.toml"),
-            format!(
-                "{user}[projects.{:?}]\ntrust_level = \"trusted\"\n",
-                project.to_string_lossy()
-            ),
+            worktree.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/wt").display()),
         )
         .unwrap();
+        write_codex_config(&worktree, "wt_server");
+        write_user_config(&home, &[(&main, "trusted")]);
         assert_eq!(
-            native_codex_mcp_servers(&home, &nested),
-            BTreeMap::from([
-                ("anytype".to_string(), true),
-                ("docs".to_string(), true),
-                ("tool".to_string(), false),
-            ])
+            native_codex_mcp_servers(&home, &worktree),
+            names(&["user", "wt_server"])
         );
     }
 
