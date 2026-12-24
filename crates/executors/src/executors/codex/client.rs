@@ -18,13 +18,13 @@ use codex_app_server_protocol::{
     GetAuthStatusResponse, GrantedPermissionProfile, InitializeCapabilities, InitializeParams,
     InitializeResponse, JSONRPCError, JSONRPCErrorError, JSONRPCNotification, JSONRPCRequest,
     JSONRPCResponse, ListMcpServerStatusParams, ListMcpServerStatusResponse,
-    McpServerElicitationAction, McpServerElicitationRequestResponse, PermissionGrantScope,
-    PermissionsRequestApprovalResponse, RequestId, ReviewStartParams, ReviewStartResponse,
-    ReviewTarget, ServerNotification, ServerRequest, ThreadCompactStartParams,
-    ThreadCompactStartResponse, ThreadItem, ThreadResumeParams, ThreadResumeResponse,
-    ThreadStartParams, ThreadStartResponse, ToolRequestUserInputAnswer,
-    ToolRequestUserInputResponse, TurnCompletedNotification, TurnStartParams, TurnStartResponse,
-    TurnStatus, UserInput,
+    McpServerElicitationAction, McpServerElicitationRequest, McpServerElicitationRequestParams,
+    McpServerElicitationRequestResponse, PermissionGrantScope, PermissionsRequestApprovalResponse,
+    RequestId, ReviewStartParams, ReviewStartResponse, ReviewTarget, ServerNotification,
+    ServerRequest, ThreadCompactStartParams, ThreadCompactStartResponse, ThreadItem,
+    ThreadResumeParams, ThreadResumeResponse, ThreadStartParams, ThreadStartResponse,
+    ToolRequestUserInputAnswer, ToolRequestUserInputResponse, TurnCompletedNotification,
+    TurnStartParams, TurnStartResponse, TurnStatus, UserInput,
 };
 use codex_protocol::protocol::ReviewDecision;
 use serde::{Serialize, de::DeserializeOwned};
@@ -394,12 +394,45 @@ impl AppServerClient {
                 let response = ToolRequestUserInputResponse { answers };
                 send_server_response(peer, request_id, response).await
             }
-            ServerRequest::McpServerElicitationRequest { request_id, .. } => {
-                let response = McpServerElicitationRequestResponse {
-                    action: McpServerElicitationAction::Decline,
-                    content: None,
-                    meta: None,
+            ServerRequest::McpServerElicitationRequest { request_id, params } => {
+                // Codex asks before an MCP tool runs through this request. It
+                // goes through the same approval as a command; any other
+                // elicitation wants a form filled in or a page opened, which
+                // no member can do, so it is declined.
+                let Some((input, allow_session)) = mcp_tool_approval_input(&params) else {
+                    let response = McpServerElicitationRequestResponse {
+                        action: McpServerElicitationAction::Decline,
+                        content: None,
+                        meta: None,
+                    };
+                    return send_server_response(peer, request_id, response).await;
                 };
+                let call_id = format!(
+                    "mcp:{}:{}",
+                    params.server_name,
+                    serde_json::to_string(&request_id).unwrap_or_default()
+                );
+                let (status, for_session) = self
+                    .request_tool_approval("mcp", input, &call_id, allow_session)
+                    .await
+                    .map_err(|err| {
+                        tracing::error!(
+                            "Codex MCP tool approval failed for server={}: {err}",
+                            params.server_name
+                        );
+                        err
+                    })?;
+                self.log_writer
+                    .log_raw(
+                        &Approval::approval_response(
+                            call_id,
+                            "codex.mcp_tool_call".to_string(),
+                            status.clone(),
+                        )
+                        .raw(),
+                    )
+                    .await?;
+                let response = mcp_tool_approval_response(&status, for_session);
                 send_server_response(peer, request_id, response).await
             }
             ServerRequest::PermissionsRequestApproval { request_id, .. } => {
@@ -1303,6 +1336,67 @@ fn offers_session_approval(params: &CommandExecutionRequestApprovalParams) -> bo
             })
 }
 
+/// The approval card input for an MCP tool call Codex wants to make, and
+/// whether it may be allowed for the rest of the session. `None` for any
+/// other elicitation: one with fields to fill in, a page to open, or no
+/// tool-call marker.
+fn mcp_tool_approval_input(params: &McpServerElicitationRequestParams) -> Option<(Value, bool)> {
+    let McpServerElicitationRequest::Form {
+        meta: Some(meta),
+        message,
+        requested_schema,
+    } = &params.request
+    else {
+        return None;
+    };
+    if meta.get("codex_approval_kind").and_then(Value::as_str) != Some("mcp_tool_call")
+        || !requested_schema.properties.is_empty()
+    {
+        return None;
+    }
+    let allow_session = match meta.get("persist") {
+        Some(Value::String(mode)) => mode == "session",
+        Some(Value::Array(modes)) => modes.iter().any(|mode| mode.as_str() == Some("session")),
+        _ => false,
+    };
+    let mut input = Map::new();
+    input.insert(
+        "requestType".to_string(),
+        Value::String("mcpToolCall".to_string()),
+    );
+    input.insert(
+        "server".to_string(),
+        Value::String(params.server_name.clone()),
+    );
+    for (from, to) in [
+        ("tool_name", "tool"),
+        ("tool_title", "title"),
+        ("tool_params", "arguments"),
+    ] {
+        if let Some(value) = meta.get(from) {
+            input.insert(to.to_string(), value.clone());
+        }
+    }
+    input.insert("message".to_string(), Value::String(message.clone()));
+    Some((Value::Object(input), allow_session))
+}
+
+fn mcp_tool_approval_response(
+    status: &ApprovalStatus,
+    for_session: bool,
+) -> McpServerElicitationRequestResponse {
+    let approved = matches!(status, ApprovalStatus::Approved);
+    McpServerElicitationRequestResponse {
+        action: if approved {
+            McpServerElicitationAction::Accept
+        } else {
+            McpServerElicitationAction::Decline
+        },
+        content: None,
+        meta: (approved && for_session).then(|| serde_json::json!({ "persist": "session" })),
+    }
+}
+
 fn codex_approval_from_option(option_id: &str) -> (ApprovalStatus, bool) {
     match option_id {
         APPROVE_FOR_SESSION_OPTION_ID => (ApprovalStatus::Approved, true),
@@ -1323,7 +1417,8 @@ mod tests {
 
     use super::{
         AppServerClient, LogWriter, codex_approval_from_option, codex_approval_options,
-        lift_command, offers_session_approval, redact_sensitive_raw_log,
+        lift_command, mcp_tool_approval_input, mcp_tool_approval_response, offers_session_approval,
+        redact_sensitive_raw_log,
     };
     use crate::{env::RepoContext, executors::opencode::ProcessOutputRedactor};
 
@@ -1473,6 +1568,90 @@ mod tests {
             client.request_tool_approval("bash", input, "b", true).await,
             Ok((ApprovalStatus::Approved, true))
         ));
+    }
+
+    fn elicitation(
+        request: serde_json::Value,
+    ) -> codex_app_server_protocol::McpServerElicitationRequestParams {
+        let mut params = serde_json::json!({
+            "threadId": "t",
+            "turnId": null,
+            "serverName": "anytype",
+        });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(request.as_object().unwrap().clone());
+        serde_json::from_value(params).expect("elicitation params")
+    }
+
+    #[test]
+    fn mcp_tool_call_approval_goes_to_the_approval_card() {
+        let params = elicitation(serde_json::json!({
+            "mode": "form",
+            "_meta": {
+                "codex_approval_kind": "mcp_tool_call",
+                "persist": ["session", "always"],
+                "tool_name": "API-list-spaces",
+                "tool_params": {"limit": 5},
+            },
+            "message": "Allow Anytype to run API-list-spaces?",
+            "requestedSchema": {"type": "object", "properties": {}},
+        }));
+        let (input, allow_session) = mcp_tool_approval_input(&params).expect("tool approval");
+        assert!(allow_session);
+        assert_eq!(input["server"], "anytype");
+        assert_eq!(input["tool"], "API-list-spaces");
+        assert_eq!(input["arguments"]["limit"], 5);
+    }
+
+    #[test]
+    fn other_elicitations_are_not_treated_as_tool_approvals() {
+        let unmarked = elicitation(serde_json::json!({
+            "mode": "form",
+            "_meta": null,
+            "message": "Allow?",
+            "requestedSchema": {"type": "object", "properties": {}},
+        }));
+        assert!(mcp_tool_approval_input(&unmarked).is_none());
+
+        let asks_for_data = elicitation(serde_json::json!({
+            "mode": "form",
+            "_meta": {"codex_approval_kind": "mcp_tool_call"},
+            "message": "Your password?",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"password": {"type": "string"}},
+            },
+        }));
+        assert!(mcp_tool_approval_input(&asks_for_data).is_none());
+
+        let opens_a_page = elicitation(serde_json::json!({
+            "mode": "url",
+            "_meta": {"codex_approval_kind": "mcp_tool_call"},
+            "message": "Sign in",
+            "url": "https://example.com",
+            "elicitationId": "e",
+        }));
+        assert!(mcp_tool_approval_input(&opens_a_page).is_none());
+    }
+
+    #[test]
+    fn mcp_tool_approval_answers_codex_in_its_own_terms() {
+        use codex_app_server_protocol::McpServerElicitationAction;
+        let once = mcp_tool_approval_response(&ApprovalStatus::Approved, false);
+        assert!(matches!(once.action, McpServerElicitationAction::Accept));
+        assert!(once.meta.is_none());
+
+        let session = mcp_tool_approval_response(&ApprovalStatus::Approved, true);
+        assert_eq!(
+            session.meta,
+            Some(serde_json::json!({"persist": "session"}))
+        );
+
+        let denied = mcp_tool_approval_response(&ApprovalStatus::Denied { reason: None }, true);
+        assert!(matches!(denied.action, McpServerElicitationAction::Decline));
+        assert!(denied.meta.is_none());
     }
 
     #[test]

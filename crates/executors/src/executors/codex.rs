@@ -5,7 +5,7 @@ pub mod review;
 pub mod session;
 pub mod slash_commands;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::{Path, PathBuf},
     sync::Arc,
@@ -231,8 +231,8 @@ impl StandardCodingAgentExecutor for Codex {
     async fn prepare_mcp_for_run(
         &mut self,
         canonical: &MemberMcpConfig,
-        _context: &McpRunContext,
-        _env: &mut ExecutionEnv,
+        context: &McpRunContext,
+        env: &mut ExecutionEnv,
     ) -> Result<PreparedMcpRun, ExecutorError> {
         self.runtime_mcp_snapshot = None;
         if self.cmd.base_command_override.is_some() {
@@ -241,7 +241,18 @@ impl StandardCodingAgentExecutor for Codex {
                     .to_string(),
             ));
         }
-        let mcp_servers = build_codex_mcp_servers(canonical)?;
+        let codex_home = env
+            .clone()
+            .with_profile(&self.cmd)
+            .get("CODEX_HOME")
+            .filter(|home| !home.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(codex_home);
+        let native = codex_home
+            .map(|home| native_codex_mcp_servers(&home, context.current_dir()))
+            .unwrap_or_default();
+        let mcp_servers =
+            isolate_from_native_mcp_servers(build_codex_mcp_servers(canonical)?, &native);
         let output_redactor = ProcessOutputRedactor::from_config(&serde_json::json!({
             "mcp_servers": mcp_servers
         }));
@@ -836,6 +847,99 @@ impl Codex {
     }
 }
 
+/// Whether a Codex MCP server is reached over HTTP rather than started as a
+/// local program.
+fn codex_mcp_server_is_remote(server: &Value) -> bool {
+    server.get("url").is_some()
+}
+
+fn read_codex_mcp_servers(path: &Path) -> Option<toml::Table> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = text.parse().ok()?;
+    match table.get("mcp_servers") {
+        Some(toml::Value::Table(servers)) => Some(servers.clone()),
+        _ => None,
+    }
+}
+
+/// The MCP servers Codex loads from its own config files, by name, with
+/// whether each is remote: the user's `config.toml` in `codex_home`, and the
+/// `.codex/config.toml` files of the workspace when the user's config trusts
+/// it, since Codex reads a project's config only then. Codex merges the
+/// servers of a run into these rather than replacing them.
+fn native_codex_mcp_servers(codex_home: &Path, current_dir: &Path) -> BTreeMap<String, bool> {
+    let mut native = BTreeMap::new();
+    let user_config = codex_home.join("config.toml");
+    let user_table: Option<toml::Table> = std::fs::read_to_string(&user_config)
+        .ok()
+        .and_then(|text| text.parse().ok());
+    let mut files = vec![user_config];
+    let trusted_root = user_table.as_ref().and_then(|table| {
+        let projects = table.get("projects")?.as_table()?;
+        current_dir.ancestors().find(|dir| {
+            projects
+                .get(dir.to_string_lossy().as_ref())
+                .and_then(|project| project.get("trust_level"))
+                .and_then(toml::Value::as_str)
+                == Some("trusted")
+        })
+    });
+    if let Some(root) = trusted_root {
+        for dir in current_dir.ancestors() {
+            files.push(dir.join(".codex").join("config.toml"));
+            if dir == root {
+                break;
+            }
+        }
+    }
+    for file in files {
+        for (name, server) in read_codex_mcp_servers(&file).unwrap_or_default() {
+            let remote = server.get("url").is_some();
+            native.insert(name, remote);
+        }
+    }
+    native
+}
+
+/// Keep Codex to the servers of this run. A server of the user's own Codex
+/// config that the run does not have is switched off; Codex keeps the rest
+/// of its entry. A run server that shares a name with one of those but not
+/// its kind, one local and one remote, takes a new name: merged, the two
+/// would hold a command and an address at once, and Codex refuses to start.
+fn isolate_from_native_mcp_servers(servers: Value, native: &BTreeMap<String, bool>) -> Value {
+    let Value::Object(servers) = servers else {
+        return servers;
+    };
+    let mut taken: BTreeSet<String> = servers.keys().cloned().collect();
+    taken.extend(native.keys().cloned());
+    let mut isolated = Map::new();
+    for (name, server) in servers {
+        let clashes = native
+            .get(&name)
+            .is_some_and(|remote| *remote != codex_mcp_server_is_remote(&server));
+        let name = if clashes {
+            let base = format!("onebrain_{name}");
+            let mut candidate = base.clone();
+            let mut n = 2;
+            while taken.contains(&candidate) {
+                candidate = format!("{base}_{n}");
+                n += 1;
+            }
+            taken.insert(candidate.clone());
+            candidate
+        } else {
+            name
+        };
+        isolated.insert(name, server);
+    }
+    for name in native.keys() {
+        isolated
+            .entry(name.clone())
+            .or_insert_with(|| serde_json::json!({ "enabled": false }));
+    }
+    Value::Object(isolated)
+}
+
 fn build_codex_mcp_servers(canonical: &MemberMcpConfig) -> Result<Value, ExecutorError> {
     canonical.validate("codex").map_err(|_| {
         ExecutorError::Configuration("Codex rejected invalid member MCP configuration".to_string())
@@ -953,7 +1057,7 @@ fn codex_config_has_provider(path: &Path, env: &ExecutionEnv) -> bool {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::HashMap,
+        collections::{BTreeMap, HashMap},
         fs,
         path::{Path, PathBuf},
         time::Duration,
@@ -963,7 +1067,10 @@ mod tests {
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use super::{CODEX_MODEL_FALLBACKS, Codex, build_codex_mcp_servers, codex_config_has_provider};
+    use super::{
+        CODEX_MODEL_FALLBACKS, Codex, build_codex_mcp_servers, codex_config_has_provider,
+        isolate_from_native_mcp_servers, native_codex_mcp_servers,
+    };
     use crate::{
         command::CmdOverrides,
         env::{ExecutionEnv, RepoContext},
@@ -1021,6 +1128,78 @@ mod tests {
         assert!(CODEX_MODEL_FALLBACKS.contains(&"gpt-5.6-sol"));
         assert!(CODEX_MODEL_FALLBACKS.contains(&"gpt-5.6-terra"));
         assert!(CODEX_MODEL_FALLBACKS.contains(&"gpt-5.6-luna"));
+    }
+
+    #[test]
+    fn a_run_server_unlike_the_users_own_of_that_name_is_renamed() {
+        let native = BTreeMap::from([
+            ("anytype".to_string(), true),
+            ("codegraph".to_string(), false),
+            ("notion".to_string(), true),
+            ("onebrain_anytype".to_string(), false),
+        ]);
+        let servers = json!({
+            "anytype": {"command": "npx", "args": ["-y", "@anyproto/anytype-mcp"]},
+            "codegraph": {"command": "codegraph", "args": ["serve", "--mcp"]},
+        });
+
+        let isolated = isolate_from_native_mcp_servers(servers, &native);
+
+        assert_eq!(
+            isolated,
+            json!({
+                "onebrain_anytype_2": {"command": "npx", "args": ["-y", "@anyproto/anytype-mcp"]},
+                "codegraph": {"command": "codegraph", "args": ["serve", "--mcp"]},
+                "anytype": {"enabled": false},
+                "notion": {"enabled": false},
+                "onebrain_anytype": {"enabled": false},
+            })
+        );
+    }
+
+    #[test]
+    fn only_a_trusted_projects_codex_config_counts() {
+        let root = TempDir::new().expect("create root");
+        let home = root.path().join("home");
+        let project = root.path().join("project");
+        let nested = project.join("app");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(nested.join(".codex")).unwrap();
+        fs::create_dir_all(project.join(".codex")).unwrap();
+        fs::write(
+            project.join(".codex/config.toml"),
+            "[mcp_servers.docs]\nurl = \"https://example.test/mcp\"\n",
+        )
+        .unwrap();
+        fs::write(
+            nested.join(".codex/config.toml"),
+            "[mcp_servers.tool]\ncommand = \"tool\"\n",
+        )
+        .unwrap();
+        let user = "[mcp_servers.anytype]\nurl = \"http://127.0.0.1:31009/mcp\"\n";
+        fs::write(home.join("config.toml"), user).unwrap();
+
+        assert_eq!(
+            native_codex_mcp_servers(&home, &nested),
+            BTreeMap::from([("anytype".to_string(), true)])
+        );
+
+        fs::write(
+            home.join("config.toml"),
+            format!(
+                "{user}[projects.{:?}]\ntrust_level = \"trusted\"\n",
+                project.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            native_codex_mcp_servers(&home, &nested),
+            BTreeMap::from([
+                ("anytype".to_string(), true),
+                ("docs".to_string(), true),
+                ("tool".to_string(), false),
+            ])
+        );
     }
 
     #[tokio::test]
@@ -1123,7 +1302,10 @@ mod tests {
         let params = serde_json::to_value(codex.build_thread_start_params(workspace.path()))
             .expect("serialize thread start params");
 
-        assert_eq!(params["config"]["mcp_servers"], json!({}));
+        // The user's own server is switched off; the untrusted project's is
+        // not read by Codex, so it is left alone.
+        let switched_off = json!({"global": {"enabled": false}});
+        assert_eq!(params["config"]["mcp_servers"], switched_off);
         let thread_params = codex.build_thread_start_params(workspace.path());
         let command_parts = codex
             .build_command_builder()
@@ -1161,7 +1343,10 @@ mod tests {
         let thread_request: serde_json::Value =
             serde_json::from_slice(&fs::read(&captured_thread).unwrap()).unwrap();
         assert_eq!(thread_request["method"], json!("thread/start"));
-        assert_eq!(thread_request["params"]["config"]["mcp_servers"], json!({}));
+        assert_eq!(
+            thread_request["params"]["config"]["mcp_servers"],
+            switched_off
+        );
         assert!(prepared.into_cleanup().is_none());
     }
 

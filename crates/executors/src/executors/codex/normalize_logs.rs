@@ -2374,6 +2374,7 @@ impl Approval {
         match tool_name.as_str() {
             "codex.exec_command" => "Exec Command".to_string(),
             "codex.apply_patch" => "Edit".to_string(),
+            "codex.mcp_tool_call" => "MCP Tool".to_string(),
             other => other.to_string(),
         }
     }
