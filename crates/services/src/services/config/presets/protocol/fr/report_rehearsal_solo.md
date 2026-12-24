@@ -1,0 +1,22 @@
+---
+id: report_rehearsal_solo
+name: Répétition de rapport (solo)
+description: Un seul hôte répète un rapport en faisant jouer la direction, le manager et le remplaçant par des sous-agents.
+workflow_steps:
+- title: Préparation
+  description: Confirmer le rapport, l'auditoire, la durée, l'objectif et les éventuelles notes de calibrage des personas.
+- title: Questions du tour 1
+  description: Des sous-agents jouent la direction et le manager, puis le remplaçant répond à partir des documents.
+- title: Test de résistance
+  description: Introduire un changement de conditions et vérifier si la conclusion tient toujours.
+- title: Relances du tour 2
+  description: Relancer uniquement les réponses faibles et ce que le test de résistance a cassé.
+- title: Bilan
+  description: Rédiger le bilan avec les questions ouvertes, les données manquantes, les objections, un aide-mémoire et les corrections du rapport.
+---
+
+Répétez un rapport avec un seul membre.
+- L'hôte lance un sous-agent par persona et ne lui donne que ce que cette persona peut voir : le rapport pour la direction, le rapport et ses données pour le manager, tout pour le remplaçant.
+- Les sous-agents exigent un environnement qui les prend en charge, comme Claude Code ; ailleurs, l'hôte joue lui-même les trois personas dans des sections séparées.
+- Un tour complet se déroule en un seul tour de l'hôte ; pour ajouter une condition ou un tour, demandez-le une fois terminé.
+- 2 tours par défaut ; le bilan est écrit dans `rehearsal/report_YYYYMMDD.md`.

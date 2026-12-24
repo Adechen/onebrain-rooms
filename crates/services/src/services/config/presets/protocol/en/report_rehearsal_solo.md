@@ -1,0 +1,29 @@
+---
+id: report_rehearsal_solo
+name: Report Rehearsal (Solo)
+description: One host rehearses a report by running the boss, manager and presenter as sub-agents.
+members:
+- preset_id: rehearsal_host
+  id: rehearsal_host
+  name: host
+lead_member_id: rehearsal_host
+workflow_steps:
+- title: Set up
+  description: Confirm the report, audience, time slot, goal and any persona calibration notes.
+- title: Round 1 questions
+  description: Sub-agents play the boss and manager, then the presenter answers from the material.
+- title: Stress test
+  description: Inject a change of conditions and check whether the conclusion still holds.
+- title: Round 2 follow-up
+  description: Follow up only on weak answers and on what the stress test broke.
+- title: Debrief
+  description: Write the debrief with open questions, missing data, objections, a cheat sheet and report fixes.
+tier: standard
+enabled: true
+---
+
+Rehearse a report with a single member.
+- The host starts one sub-agent per persona and gives each only what that persona may see: the boss gets the report, the manager the report and its data, the presenter everything.
+- Sub-agents need a runtime that has them, such as Claude Code; on other runtimes the host plays the three personas itself in separate sections.
+- A whole round runs in one host turn; to add a condition or another round, ask the host after it finishes.
+- 2 rounds by default; the debrief goes to `rehearsal/report_YYYYMMDD.md`.

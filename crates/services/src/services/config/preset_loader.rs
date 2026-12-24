@@ -457,6 +457,22 @@ const ROLE_PRESET_MARKDOWN: &[(&str, &str)] = &[
         include_str!("presets/roles/recruitment-specialist.md"),
     ),
     (
+        "rehearsal_executive.md",
+        include_str!("presets/roles/rehearsal_executive.md"),
+    ),
+    (
+        "rehearsal_host.md",
+        include_str!("presets/roles/rehearsal_host.md"),
+    ),
+    (
+        "rehearsal_manager.md",
+        include_str!("presets/roles/rehearsal_manager.md"),
+    ),
+    (
+        "rehearsal_presenter.md",
+        include_str!("presets/roles/rehearsal_presenter.md"),
+    ),
+    (
         "reddit-community-builder.md",
         include_str!("presets/roles/reddit-community-builder.md"),
     ),
@@ -1398,7 +1414,7 @@ mod tests {
     fn load_builtin_presets_reads_all_builtin_preset_markdown_files() {
         let presets = PresetLoader::load_builtin_presets();
 
-        assert_eq!(presets.members.len(), 169); // 22 original + 147 new
+        assert_eq!(presets.members.len(), 173); // 22 original + 147 new + 4 rehearsal
         let embedded_team_files = PresetLoader::embedded_team_preset_markdown_files()
             .expect("embedded team markdown files should load");
         let english_team_file_count = embedded_team_files
@@ -1920,10 +1936,59 @@ Follow the team protocol.
     }
 
     #[test]
-    fn load_builtin_presets_parses_eleven_english_team_templates_with_tiers() {
+    fn report_rehearsal_teams_are_led_by_the_host_in_every_locale() {
+        for locale in super::TEAM_TEMPLATE_LOCALES {
+            let presets = PresetLoader::load_builtin_presets_for_locale(Some(locale));
+            let team = |id: &str| {
+                presets
+                    .teams
+                    .iter()
+                    .find(|team| team.id == id)
+                    .unwrap_or_else(|| panic!("{id} missing for {locale}"))
+            };
+            let member_names = |id: &str| {
+                team(id)
+                    .members
+                    .iter()
+                    .map(|member| member.name.as_str())
+                    .collect::<Vec<_>>()
+            };
+
+            assert_eq!(
+                member_names("report_rehearsal_team"),
+                vec!["host", "boss", "manager", "presenter"],
+                "{locale}"
+            );
+            assert_eq!(
+                member_names("report_rehearsal_solo"),
+                vec!["host"],
+                "{locale}"
+            );
+            for id in ["report_rehearsal_team", "report_rehearsal_solo"] {
+                assert_eq!(
+                    team(id).lead_member_id.as_deref(),
+                    Some("rehearsal_host"),
+                    "{locale}"
+                );
+                assert_eq!(team(id).workflow_steps.len(), 5, "{locale}");
+            }
+        }
+
+        let presets = PresetLoader::load_builtin_presets();
+        let host = presets
+            .members
+            .iter()
+            .find(|member| member.id == "rehearsal_host")
+            .expect("host preset");
+        assert_eq!(host.runner_type.as_deref(), Some("CLAUDE_CODE"));
+        assert!(host.system_prompt.contains("Solo mode"));
+    }
+
+    #[test]
+    fn load_builtin_presets_parses_thirteen_english_team_templates_with_tiers() {
         let presets = PresetLoader::load_builtin_presets_for_locale(Some("en-US"));
 
-        assert_eq!(presets.teams.len(), 11);
+        assert_eq!(presets.teams.len(), 13);
         let advanced = presets
             .teams
             .iter()
@@ -2232,7 +2297,7 @@ Follow the team protocol.
             );
         }
 
-        assert_eq!(seen.len(), 169);
+        assert_eq!(seen.len(), 173);
     }
 
     #[test]
