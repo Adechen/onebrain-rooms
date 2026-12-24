@@ -18,5 +18,5 @@ workflow_steps:
 Ensaya un informe con un solo miembro.
 - El anfitrión lanza un subagente por personaje y le da solo lo que ese personaje puede ver: el informe al directivo, el informe y sus datos al mánager, todo al suplente.
 - Los subagentes requieren un entorno que los admita, como Claude Code; en otros, el anfitrión interpreta los tres personajes en secciones separadas.
-- Una ronda completa ocurre en un solo turno del anfitrión; para añadir una condición u otra ronda, pídelo cuando termine.
+- El anfitrión se detiene tras la ronda 1 y propone una condición para la prueba de estrés; responde para continuar o da la tuya. Pídele que lo haga todo seguido para saltarte la pausa.
 - 2 rondas por defecto; el resumen se escribe en `rehearsal/report_YYYYMMDD.md`.

@@ -25,5 +25,5 @@ enabled: true
 Rehearse a report with a single member.
 - The host starts one sub-agent per persona and gives each only what that persona may see: the boss gets the report, the manager the report and its data, the presenter everything.
 - Sub-agents need a runtime that has them, such as Claude Code; on other runtimes the host plays the three personas itself in separate sections.
-- A whole round runs in one host turn; to add a condition or another round, ask the host after it finishes.
+- The host stops after round 1 and proposes a stress-test condition; reply to continue or give your own. Ask it to run everything at once to skip the pause.
 - 2 rounds by default; the debrief goes to `rehearsal/report_YYYYMMDD.md`.

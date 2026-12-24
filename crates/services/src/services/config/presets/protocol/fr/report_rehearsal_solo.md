@@ -18,5 +18,5 @@ workflow_steps:
 Répétez un rapport avec un seul membre.
 - L'hôte lance un sous-agent par persona et ne lui donne que ce que cette persona peut voir : le rapport pour la direction, le rapport et ses données pour le manager, tout pour le remplaçant.
 - Les sous-agents exigent un environnement qui les prend en charge, comme Claude Code ; ailleurs, l'hôte joue lui-même les trois personas dans des sections séparées.
-- Un tour complet se déroule en un seul tour de l'hôte ; pour ajouter une condition ou un tour, demandez-le une fois terminé.
+- L'hôte s'arrête après le tour 1 et propose une condition de test de résistance ; répondez pour continuer ou donnez la vôtre. Demandez-lui de tout enchaîner pour éviter la pause.
 - 2 tours par défaut ; le bilan est écrit dans `rehearsal/report_YYYYMMDD.md`.

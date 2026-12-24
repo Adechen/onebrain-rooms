@@ -1981,7 +1981,12 @@ Follow the team protocol.
             .find(|member| member.id == "rehearsal_host")
             .expect("host preset");
         assert_eq!(host.runner_type.as_deref(), Some("CLAUDE_CODE"));
-        assert!(host.system_prompt.contains("Solo mode"));
+        assert!(host.system_prompt.contains("**Sub-agent**"));
+        assert!(
+            host.system_prompt
+                .contains("Do not create, edit or delete any file")
+        );
+        assert!(host.system_prompt.contains("and **stop**"));
         assert!(host.system_prompt.contains("Extra personas"));
     }
 
