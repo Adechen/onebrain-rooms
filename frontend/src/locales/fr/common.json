@@ -632,6 +632,7 @@
   "build.panel.running": "Empaquetage…",
   "build.panel.settings": "Réglages du build",
   "build.panel.noCommand": "Définissez d'abord une commande de build.",
+  "build.panel.detected": "Déduit des fichiers de ce projet. Modifiez-le dans Réglages s'il se construit autrement.",
   "build.panel.command": "Commande de build",
   "build.panel.commandPlaceholder": "ex. pnpm tauri build --bundles app",
   "build.panel.artifacts": "Chemins des produits, un par ligne, relatifs à l'espace de travail",

@@ -632,6 +632,7 @@
   "build.panel.running": "打包中…",
   "build.panel.settings": "打包设置",
   "build.panel.noCommand": "请先设置打包命令。",
+  "build.panel.detected": "根据这个项目的文件自动判断，无需设置。打包方式不同时，再到“设置”修改。",
   "build.panel.command": "打包命令",
   "build.panel.commandPlaceholder": "例如：pnpm tauri build --bundles app",
   "build.panel.artifacts": "产物路径，每行一个，相对于工作目录",

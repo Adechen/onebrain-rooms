@@ -632,6 +632,7 @@
   "build.panel.running": "Empaquetando…",
   "build.panel.settings": "Ajustes de compilación",
   "build.panel.noCommand": "Primero define un comando de compilación.",
+  "build.panel.detected": "Deducido de los archivos de este proyecto. Cámbialo en Ajustes si se compila de otra forma.",
   "build.panel.command": "Comando de compilación",
   "build.panel.commandPlaceholder": "p. ej. pnpm tauri build --bundles app",
   "build.panel.artifacts": "Rutas de los productos, una por línea, relativas al espacio de trabajo",

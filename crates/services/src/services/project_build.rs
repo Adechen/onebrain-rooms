@@ -127,6 +127,64 @@ pub fn cancel(project_id: Uuid, build_id: Uuid) -> bool {
         .is_some()
 }
 
+/// The build command a workspace needs no setting for, and where it leaves
+/// its products. Only a Tauri app for now: its command follows from the
+/// project's own files, with the package manager it names, run through
+/// Corepack since a terminal often has no `pnpm` or `yarn` of its own.
+pub fn detect_build(workspace: &Path) -> Option<(String, Vec<String>)> {
+    let tauri = workspace.join("src-tauri");
+    if !tauri.join("tauri.conf.json").is_file() && !tauri.join("Tauri.toml").is_file() {
+        return None;
+    }
+    let package: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(workspace.join("package.json")).ok()?)
+            .ok()?;
+    let manager = package
+        .get("packageManager")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let runner = if manager.starts_with("pnpm@") {
+        "corepack pnpm"
+    } else if manager.starts_with("yarn@") {
+        "corepack yarn"
+    } else {
+        "npx"
+    };
+    let (bundles, products) = if cfg!(target_os = "macos") {
+        (" --bundles app", "src-tauri/target/release/bundle/macos")
+    } else {
+        ("", "src-tauri/target/release/bundle")
+    };
+    Some((
+        format!("{runner} tauri build{bundles}"),
+        vec![products.to_string()],
+    ))
+}
+
+/// The project's saved build settings, or, when none are saved, the ones
+/// `detect_build` finds in `workspace`, marked `detected`.
+pub async fn settings_for(
+    pool: &SqlitePool,
+    project_id: Uuid,
+    workspace: Option<&str>,
+) -> Result<Option<ProjectBuildSettings>, sqlx::Error> {
+    let saved = ProjectBuildSettings::find(pool, project_id)
+        .await?
+        .filter(|settings| !settings.command.trim().is_empty());
+    if saved.is_some() {
+        return Ok(saved);
+    }
+    Ok(workspace
+        .and_then(|workspace| detect_build(Path::new(workspace)))
+        .map(|(command, artifact_paths)| ProjectBuildSettings {
+            project_id,
+            command,
+            artifact_paths: sqlx::types::Json(artifact_paths),
+            updated_at: String::new(),
+            detected: true,
+        }))
+}
+
 /// Start the project's build command. The chat it was started from, when it
 /// belongs to the project, gets the result and supplies the workspace.
 pub async fn start(
@@ -135,10 +193,6 @@ pub async fn start(
     project_id: Uuid,
     session_id: Option<Uuid>,
 ) -> Result<ProjectBuild, ProjectBuildError> {
-    let settings = ProjectBuildSettings::find(pool, project_id)
-        .await?
-        .filter(|settings| !settings.command.trim().is_empty())
-        .ok_or(ProjectBuildError::NotConfigured)?;
     let project = Project::find_by_id(pool, project_id)
         .await?
         .ok_or(sqlx::Error::RowNotFound)?;
@@ -154,6 +208,9 @@ pub async fn start(
         .or(project.default_workspace_path.clone())
         .filter(|path| !path.trim().is_empty() && Path::new(path).is_dir())
         .ok_or(ProjectBuildError::NoWorkspace)?;
+    let settings = settings_for(pool, project_id, Some(&workspace))
+        .await?
+        .ok_or(ProjectBuildError::NotConfigured)?;
 
     let cancel = CancellationToken::new();
     // Claim the project, under the id the record will have, before anything
@@ -596,6 +653,36 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tauri_app_is_built_with_the_package_manager_it_names() {
+        let root = tempfile::TempDir::new().unwrap();
+        assert!(detect_build(root.path()).is_none());
+
+        std::fs::create_dir_all(root.path().join("src-tauri")).unwrap();
+        std::fs::write(root.path().join("src-tauri/tauri.conf.json"), "{}").unwrap();
+        std::fs::write(
+            root.path().join("package.json"),
+            r#"{"packageManager": "pnpm@10.13.1"}"#,
+        )
+        .unwrap();
+        let (command, products) = detect_build(root.path()).unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(command, "corepack pnpm tauri build --bundles app");
+            assert_eq!(products, ["src-tauri/target/release/bundle/macos"]);
+        } else {
+            assert_eq!(command, "corepack pnpm tauri build");
+        }
+        assert!(validate_settings(&command, &products).is_ok());
+
+        std::fs::write(root.path().join("package.json"), "{}").unwrap();
+        assert!(
+            detect_build(root.path())
+                .unwrap()
+                .0
+                .starts_with("npx tauri build")
+        );
+    }
 
     #[test]
     fn artifact_paths_must_stay_inside_the_workspace() {

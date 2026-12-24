@@ -632,6 +632,7 @@
   "build.panel.running": "Packaging…",
   "build.panel.settings": "Build settings",
   "build.panel.noCommand": "Set a build command first.",
+  "build.panel.detected": "Worked out from this project's files. Change it in Settings if it builds differently.",
   "build.panel.command": "Build command",
   "build.panel.commandPlaceholder": "e.g. pnpm tauri build --bundles app",
   "build.panel.artifacts": "Product paths, one per line, relative to the workspace",

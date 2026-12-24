@@ -1491,7 +1491,11 @@ export type ProjectBuildSettings = { project_id: string, command: string,
 /**
  * Paths relative to the workspace where the build leaves its products.
  */
-artifact_paths: string[], updated_at: string, };
+artifact_paths: string[], updated_at: string,
+/**
+ * Not saved: worked out from the workspace because none was saved.
+ */
+detected: boolean, };
 
 export type UpdateProjectBuildSettings = { command: string, artifact_paths: Array<string>, };
 

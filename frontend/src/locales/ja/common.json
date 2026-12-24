@@ -632,6 +632,7 @@
   "build.panel.running": "パッケージ中…",
   "build.panel.settings": "ビルド設定",
   "build.panel.noCommand": "先にビルドコマンドを設定してください。",
+  "build.panel.detected": "このプロジェクトのファイルから自動で判断しました。ビルド方法が違う場合は「設定」で変更してください。",
   "build.panel.command": "ビルドコマンド",
   "build.panel.commandPlaceholder": "例：pnpm tauri build --bundles app",
   "build.panel.artifacts": "成果物のパス（1 行に 1 つ、ワークスペースからの相対パス）",

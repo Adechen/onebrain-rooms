@@ -57,8 +57,15 @@ pub async fn get_build_settings(
     State(deployment): State<DeploymentImpl>,
     Path(project_id): Path<Uuid>,
 ) -> Result<ResponseJson<ApiResponse<Option<ProjectBuildSettings>>>, ApiError> {
-    ensure_project_exists(&deployment, project_id).await?;
-    let settings = ProjectBuildSettings::find(&deployment.db().pool, project_id).await?;
+    let project = Project::find_by_id(&deployment.db().pool, project_id)
+        .await?
+        .ok_or(ApiError::Project(ProjectError::ProjectNotFound))?;
+    let settings = project_build::settings_for(
+        &deployment.db().pool,
+        project_id,
+        project.default_workspace_path.as_deref(),
+    )
+    .await?;
     Ok(ResponseJson(ApiResponse::success(settings)))
 }
 

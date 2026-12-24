@@ -13,6 +13,10 @@ pub struct ProjectBuildSettings {
     #[ts(type = "string[]")]
     pub artifact_paths: Json<Vec<String>>,
     pub updated_at: String,
+    /// Not saved: worked out from the workspace because none was saved.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub detected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

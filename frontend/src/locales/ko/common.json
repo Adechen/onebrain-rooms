@@ -632,6 +632,7 @@
   "build.panel.running": "패키지 중…",
   "build.panel.settings": "빌드 설정",
   "build.panel.noCommand": "먼저 빌드 명령을 설정하세요.",
+  "build.panel.detected": "이 프로젝트의 파일에서 자동으로 판단했습니다. 빌드 방법이 다르면 '설정'에서 바꾸세요.",
   "build.panel.command": "빌드 명령",
   "build.panel.commandPlaceholder": "예: pnpm tauri build --bundles app",
   "build.panel.artifacts": "결과물 경로(한 줄에 하나, 작업 공간 기준 상대 경로)",

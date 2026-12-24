@@ -31,6 +31,8 @@ export function ProjectBuildSheet({
   const [command, setCommand] = useState('');
   const [artifactText, setArtifactText] = useState('');
   const [savedCommand, setSavedCommand] = useState('');
+  // The command was worked out from the project's files, not saved.
+  const [detected, setDetected] = useState(false);
   const [builds, setBuilds] = useState<ProjectBuild[]>([]);
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -61,6 +63,7 @@ export function ProjectBuildSheet({
     setCommand('');
     setArtifactText('');
     setSavedCommand('');
+    setDetected(false);
     setBusy(false);
     if (projectId) {
       void (async () => {
@@ -69,6 +72,7 @@ export function ProjectBuildSheet({
           if (!current()) return;
           setCommand(settings?.command ?? '');
           setSavedCommand(settings?.command ?? '');
+          setDetected(!!settings?.detected);
           setArtifactText((settings?.artifact_paths ?? []).join('\n'));
           setSettingsOpen(!settings?.command);
         } catch (error) {
@@ -101,6 +105,7 @@ export function ProjectBuildSheet({
       });
       if (!current()) return;
       setSavedCommand(settings.command);
+      setDetected(false);
       setSettingsOpen(false);
       showToast(t('build.panel.saved'), 'success');
     } catch (error) {
@@ -195,6 +200,7 @@ export function ProjectBuildSheet({
               </button>
             </div>
             {savedCommand && !settingsOpen && <code className="ui-build-command">{savedCommand}</code>}
+            {detected && !settingsOpen && <p className="ui-sheet-hint">{t('build.panel.detected')}</p>}
             {!savedCommand && !settingsOpen && (
               <p className="ui-sheet-hint">{t('build.panel.noCommand')}</p>
             )}
