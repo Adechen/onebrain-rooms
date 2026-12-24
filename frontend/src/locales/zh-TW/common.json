@@ -643,6 +643,8 @@
   "build.panel.log": "輸出",
   "build.panel.dirty": "打包時有未提交的變更",
   "build.panel.empty": "還沒有打包紀錄。",
+  "build.panel.showAll": "顯示全部 {count} 筆",
+  "build.panel.showFewer": "收起",
   "build.status.running": "執行中",
   "build.status.succeeded": "完成",
   "build.status.failed": "失敗",

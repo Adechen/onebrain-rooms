@@ -137,6 +137,21 @@ impl ProjectBuild {
         .await
     }
 
+    /// Drop the project's finished builds beyond the newest `keep`, so the
+    /// record does not grow with every build. Running ones always stay.
+    pub async fn prune(pool: &SqlitePool, project_id: Uuid, keep: i64) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "DELETE FROM project_builds WHERE project_id = ?1 AND status != 'running' \
+             AND id NOT IN (SELECT id FROM project_builds WHERE project_id = ?1 \
+             ORDER BY started_at DESC, rowid DESC LIMIT ?2)",
+        )
+        .bind(project_id)
+        .bind(keep)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     pub async fn list_running(pool: &SqlitePool) -> Result<Vec<Self>, sqlx::Error> {
         sqlx::query_as::<_, Self>(&format!("{SELECT_BUILD} WHERE status = 'running'"))
             .fetch_all(pool)
@@ -237,6 +252,53 @@ mod tests {
             .unwrap();
         assert_eq!(settings.command, "make app");
         assert!(settings.artifact_paths.0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_builds_are_kept() {
+        let (pool, project_id) = setup_pool().await;
+        let mut ids = Vec::new();
+        for n in 0..5 {
+            let build = ProjectBuild::create_running(
+                &pool,
+                NewProjectBuild {
+                    id: Uuid::new_v4(),
+                    project_id,
+                    session_id: None,
+                    command: "make",
+                    workspace_path: "/repo",
+                    commit_sha: None,
+                    dirty: false,
+                },
+            )
+            .await
+            .unwrap();
+            // The oldest stays running: a build in progress is never dropped.
+            if n > 0 {
+                ProjectBuild::finish(
+                    &pool,
+                    build.id,
+                    ProjectBuildStatus::Succeeded,
+                    Some(0),
+                    "",
+                    &[],
+                )
+                .await
+                .unwrap();
+            }
+            ids.push(build.id);
+        }
+
+        assert_eq!(ProjectBuild::prune(&pool, project_id, 2).await.unwrap(), 2);
+        let left: Vec<Uuid> = ProjectBuild::list_recent(&pool, project_id, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|build| build.id)
+            .collect();
+        assert_eq!(left.len(), 3);
+        assert!(left.contains(&ids[0]));
+        assert!(left.contains(&ids[4]) && left.contains(&ids[3]));
     }
 
     #[tokio::test]

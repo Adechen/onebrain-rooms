@@ -643,6 +643,8 @@
   "build.panel.log": "出力",
   "build.panel.dirty": "未コミットの変更を含むビルド",
   "build.panel.empty": "まだビルドはありません。",
+  "build.panel.showAll": "すべて表示（{count} 件）",
+  "build.panel.showFewer": "折りたたむ",
   "build.status.running": "実行中",
   "build.status.succeeded": "完了",
   "build.status.failed": "失敗",

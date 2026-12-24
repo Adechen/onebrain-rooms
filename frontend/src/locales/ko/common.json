@@ -643,6 +643,8 @@
   "build.panel.log": "출력",
   "build.panel.dirty": "커밋하지 않은 변경 사항이 포함된 빌드",
   "build.panel.empty": "아직 빌드가 없습니다.",
+  "build.panel.showAll": "모두 보기 ({count}개)",
+  "build.panel.showFewer": "접기",
   "build.status.running": "실행 중",
   "build.status.succeeded": "완료",
   "build.status.failed": "실패",

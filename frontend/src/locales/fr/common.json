@@ -643,6 +643,8 @@
   "build.panel.log": "Sortie",
   "build.panel.dirty": "Construit avec des modifications non validées",
   "build.panel.empty": "Aucun build pour l'instant.",
+  "build.panel.showAll": "Tout afficher ({count})",
+  "build.panel.showFewer": "Afficher moins",
   "build.status.running": "En cours",
   "build.status.succeeded": "Construit",
   "build.status.failed": "Échec",

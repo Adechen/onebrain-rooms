@@ -643,6 +643,8 @@
   "build.panel.log": "Output",
   "build.panel.dirty": "Built with uncommitted changes",
   "build.panel.empty": "No builds yet.",
+  "build.panel.showAll": "Show all {count}",
+  "build.panel.showFewer": "Show fewer",
   "build.status.running": "Running",
   "build.status.succeeded": "Built",
   "build.status.failed": "Failed",

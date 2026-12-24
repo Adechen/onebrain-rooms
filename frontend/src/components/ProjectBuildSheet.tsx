@@ -19,6 +19,9 @@ const POLL_MS = 3000;
  * that runs it on this Mac, and the record of recent runs. Nothing runs
  * until the button is pressed; the result is also posted in this chat.
  */
+/** Builds listed before "show all"; the server keeps the newest 20. */
+const BUILDS_SHOWN = 3;
+
 export function ProjectBuildSheet({
   sessionId,
   onClose,
@@ -36,6 +39,8 @@ export function ProjectBuildSheet({
   const [builds, setBuilds] = useState<ProjectBuild[]>([]);
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Only the newest few builds show until asked for the rest.
+  const [showAllBuilds, setShowAllBuilds] = useState(false);
   const [, setTick] = useState(0);
   // Which answers may still update the panel (see BuildRequestGate).
   const gateRef = useRef(new BuildRequestGate());
@@ -64,6 +69,7 @@ export function ProjectBuildSheet({
     setArtifactText('');
     setSavedCommand('');
     setDetected(false);
+    setShowAllBuilds(false);
     setBusy(false);
     if (projectId) {
       void (async () => {
@@ -238,7 +244,7 @@ export function ProjectBuildSheet({
             )}
 
             <ol className="ui-build-list">
-              {builds.map((build) => (
+              {(showAllBuilds ? builds : builds.slice(0, BUILDS_SHOWN)).map((build) => (
                 <li key={build.id} data-status={build.status}>
                   <span className="ui-audit-meta">
                     <time dateTime={build.started_at}>{time(build.started_at)}</time>
@@ -272,6 +278,18 @@ export function ProjectBuildSheet({
                 </li>
               ))}
             </ol>
+            {builds.length > BUILDS_SHOWN && (
+              <button
+                type="button"
+                className="ui-sheet-done"
+                aria-expanded={showAllBuilds}
+                onClick={() => setShowAllBuilds((open) => !open)}
+              >
+                {showAllBuilds
+                  ? t('build.panel.showFewer')
+                  : t('build.panel.showAll', { count: builds.length })}
+              </button>
+            )}
             {builds.length === 0 && <p className="ui-sheet-hint">{t('build.panel.empty')}</p>}
           </>
         )}

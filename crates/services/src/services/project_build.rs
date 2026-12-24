@@ -35,6 +35,8 @@ use uuid::Uuid;
 
 use crate::services::{chat, chat_runner::ChatRunner};
 
+/// Builds kept per project; older ones are dropped as new ones finish.
+const BUILDS_KEPT: i64 = 20;
 /// Lines of output kept for the record.
 const LOG_TAIL_LINES: usize = 200;
 /// Characters kept from one output line.
@@ -115,7 +117,7 @@ pub async fn reconcile_interrupted(pool: &SqlitePool) -> Result<(), sqlx::Error>
 
 pub async fn list(pool: &SqlitePool, project_id: Uuid) -> Result<Vec<ProjectBuild>, sqlx::Error> {
     reconcile_interrupted(pool).await?;
-    ProjectBuild::list_recent(pool, project_id, 20).await
+    ProjectBuild::list_recent(pool, project_id, BUILDS_KEPT).await
 }
 
 /// Ask a running build to stop. Returns whether it was running.
@@ -297,6 +299,9 @@ pub async fn start(
         ACTIVE.remove_if(&started.project_id, |_, active| {
             active.build_id == started.id
         });
+        if let Err(err) = ProjectBuild::prune(&pool, started.project_id, BUILDS_KEPT).await {
+            tracing::warn!(build_id = %started.id, "failed to drop old builds: {err}");
+        }
         match finished {
             Ok(Some(build)) => report(&pool, &runner, &build, outcome.elapsed).await,
             Ok(None) => {}

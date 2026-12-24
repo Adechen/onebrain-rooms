@@ -643,6 +643,8 @@
   "build.panel.log": "Salida",
   "build.panel.dirty": "Compilado con cambios sin confirmar",
   "build.panel.empty": "Aún no hay compilaciones.",
+  "build.panel.showAll": "Mostrar las {count}",
+  "build.panel.showFewer": "Mostrar menos",
   "build.status.running": "En curso",
   "build.status.succeeded": "Compilado",
   "build.status.failed": "Fallido",
