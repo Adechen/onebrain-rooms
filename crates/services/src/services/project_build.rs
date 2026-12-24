@@ -130,7 +130,8 @@ pub fn cancel(project_id: Uuid, build_id: Uuid) -> bool {
 /// The build command a workspace needs no setting for, and where it leaves
 /// its products. Only a Tauri app for now: its command follows from the
 /// project's own files, with the package manager it names, run through
-/// Corepack since a terminal often has no `pnpm` or `yarn` of its own.
+/// Corepack since a terminal often has no `pnpm` or `yarn` of its own. A
+/// project whose dependencies are not installed gets no command.
 pub fn detect_build(workspace: &Path) -> Option<(String, Vec<String>)> {
     let tauri = workspace.join("src-tauri");
     if !tauri.join("tauri.conf.json").is_file() && !tauri.join("Tauri.toml").is_file() {
@@ -143,12 +144,17 @@ pub fn detect_build(workspace: &Path) -> Option<(String, Vec<String>)> {
         .get("packageManager")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
+    // Only the CLI the project installed: `npx tauri` would fetch whatever
+    // package the registry has under that name, not `@tauri-apps/cli`.
+    if !workspace.join("node_modules/.bin/tauri").exists() {
+        return None;
+    }
     let runner = if manager.starts_with("pnpm@") {
         "corepack pnpm"
     } else if manager.starts_with("yarn@") {
         "corepack yarn"
     } else {
-        "npx"
+        "npx --no"
     };
     let (bundles, products) = if cfg!(target_os = "macos") {
         (" --bundles app", "src-tauri/target/release/bundle/macos")
@@ -185,14 +191,14 @@ pub async fn settings_for(
         }))
 }
 
-/// Start the project's build command. The chat it was started from, when it
-/// belongs to the project, gets the result and supplies the workspace.
-pub async fn start(
+/// Where a build started from `session_id` runs: the chat, when it belongs
+/// to the project, and the workspace it names, else the project's. The
+/// panel shows the command for the same place a build would run in.
+pub async fn build_target(
     pool: &SqlitePool,
-    runner: ChatRunner,
     project_id: Uuid,
     session_id: Option<Uuid>,
-) -> Result<ProjectBuild, ProjectBuildError> {
+) -> Result<(Option<ChatSession>, Option<String>), sqlx::Error> {
     let project = Project::find_by_id(pool, project_id)
         .await?
         .ok_or(sqlx::Error::RowNotFound)?;
@@ -205,9 +211,21 @@ pub async fn start(
     let workspace = session
         .as_ref()
         .and_then(|session| session.default_workspace_path.clone())
-        .or(project.default_workspace_path.clone())
-        .filter(|path| !path.trim().is_empty() && Path::new(path).is_dir())
-        .ok_or(ProjectBuildError::NoWorkspace)?;
+        .or(project.default_workspace_path)
+        .filter(|path| !path.trim().is_empty() && Path::new(path).is_dir());
+    Ok((session, workspace))
+}
+
+/// Start the project's build command. The chat it was started from, when it
+/// belongs to the project, gets the result and supplies the workspace.
+pub async fn start(
+    pool: &SqlitePool,
+    runner: ChatRunner,
+    project_id: Uuid,
+    session_id: Option<Uuid>,
+) -> Result<ProjectBuild, ProjectBuildError> {
+    let (session, workspace) = build_target(pool, project_id, session_id).await?;
+    let workspace = workspace.ok_or(ProjectBuildError::NoWorkspace)?;
     let settings = settings_for(pool, project_id, Some(&workspace))
         .await?
         .ok_or(ProjectBuildError::NotConfigured)?;
@@ -666,6 +684,10 @@ mod tests {
             r#"{"packageManager": "pnpm@10.13.1"}"#,
         )
         .unwrap();
+        // Dependencies not installed: nothing that could fetch a CLI runs.
+        assert!(detect_build(root.path()).is_none());
+        std::fs::create_dir_all(root.path().join("node_modules/.bin")).unwrap();
+        std::fs::write(root.path().join("node_modules/.bin/tauri"), "").unwrap();
         let (command, products) = detect_build(root.path()).unwrap();
         if cfg!(target_os = "macos") {
             assert_eq!(command, "corepack pnpm tauri build --bundles app");
@@ -680,7 +702,7 @@ mod tests {
             detect_build(root.path())
                 .unwrap()
                 .0
-                .starts_with("npx tauri build")
+                .starts_with("npx --no tauri build")
         );
     }
 
@@ -778,6 +800,93 @@ mod tests {
                     size_bytes: 2,
                 },
             ]
+        );
+    }
+
+    fn tauri_workspace(manager: &str) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("src-tauri")).unwrap();
+        std::fs::write(root.path().join("src-tauri/tauri.conf.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.path().join("node_modules/.bin")).unwrap();
+        std::fs::write(root.path().join("node_modules/.bin/tauri"), "").unwrap();
+        std::fs::write(
+            root.path().join("package.json"),
+            format!(r#"{{"packageManager": "{manager}"}}"#),
+        )
+        .unwrap();
+        root
+    }
+
+    #[tokio::test]
+    async fn the_panel_shows_the_command_for_the_workspace_a_build_runs_in() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let project_dir = tauri_workspace("pnpm@10.13.1");
+        let chat_dir = tauri_workspace("yarn@4.0.0");
+        let project_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name, default_workspace_path) VALUES (?1, 'P', ?2)")
+            .bind(project_id)
+            .bind(project_dir.path().to_string_lossy().into_owned())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let session_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO chat_sessions (id, title, status, project_id, default_workspace_path) \
+             VALUES (?1, 't', 'active', ?2, ?3)",
+        )
+        .bind(session_id)
+        .bind(project_id)
+        .bind(chat_dir.path().to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let other_project = Uuid::new_v4();
+        let stray_session = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (?1, 'Q')")
+            .bind(other_project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_sessions (id, title, status, project_id, default_workspace_path) \
+             VALUES (?1, 't', 'active', ?2, ?3)",
+        )
+        .bind(stray_session)
+        .bind(other_project)
+        .bind(chat_dir.path().to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let command_for = |session: Option<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                let (_, workspace) = build_target(&pool, project_id, session).await.unwrap();
+                settings_for(&pool, project_id, workspace.as_deref())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .command
+            }
+        };
+        assert!(command_for(None).await.starts_with("corepack pnpm "));
+        assert!(
+            command_for(Some(session_id))
+                .await
+                .starts_with("corepack yarn ")
+        );
+        // A chat of another project does not lend its workspace.
+        assert!(
+            command_for(Some(stray_session))
+                .await
+                .starts_with("corepack pnpm ")
         );
     }
 

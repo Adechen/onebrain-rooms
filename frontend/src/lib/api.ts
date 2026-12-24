@@ -2634,9 +2634,13 @@ export const projectApi = {
   },
   getBuildSettings: async (
     projectId: string,
+    sessionId?: string,
   ): Promise<ProjectBuildSettings | null> => {
+    // The chat decides the workspace a build runs in, so the command shown
+    // is the one that would run.
+    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
     const r = await makeRequest(
-      `/api/projects/${encodeURIComponent(projectId)}/build-settings`,
+      `/api/projects/${encodeURIComponent(projectId)}/build-settings${query}`,
       { cache: "no-store" },
     );
     return handleApiResponse<ProjectBuildSettings | null>(r);

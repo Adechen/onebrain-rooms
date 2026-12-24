@@ -68,7 +68,7 @@ export function ProjectBuildSheet({
     if (projectId) {
       void (async () => {
         try {
-          const settings = await projectApi.getBuildSettings(projectId);
+          const settings = await projectApi.getBuildSettings(projectId, sessionId);
           if (!current()) return;
           setCommand(settings?.command ?? '');
           setSavedCommand(settings?.command ?? '');
@@ -82,7 +82,7 @@ export function ProjectBuildSheet({
       void loadBuilds();
     }
     return () => gateRef.current.reset();
-  }, [fail, loadBuilds, projectId]);
+  }, [fail, loadBuilds, projectId, sessionId]);
 
   const running = hasRunningBuild(builds);
   useEffect(() => {

@@ -2,7 +2,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::Json as ResponseJson,
     routing::{get, post},
 };
@@ -53,19 +53,22 @@ async fn ensure_project_exists(
         .ok_or(ApiError::Project(ProjectError::ProjectNotFound))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct BuildSettingsQuery {
+    pub session_id: Option<Uuid>,
+}
+
+/// The saved settings, or the ones detected in the workspace a build
+/// started from `session_id` would run in.
 pub async fn get_build_settings(
     State(deployment): State<DeploymentImpl>,
     Path(project_id): Path<Uuid>,
+    Query(query): Query<BuildSettingsQuery>,
 ) -> Result<ResponseJson<ApiResponse<Option<ProjectBuildSettings>>>, ApiError> {
-    let project = Project::find_by_id(&deployment.db().pool, project_id)
-        .await?
-        .ok_or(ApiError::Project(ProjectError::ProjectNotFound))?;
-    let settings = project_build::settings_for(
-        &deployment.db().pool,
-        project_id,
-        project.default_workspace_path.as_deref(),
-    )
-    .await?;
+    ensure_project_exists(&deployment, project_id).await?;
+    let pool = &deployment.db().pool;
+    let (_, workspace) = project_build::build_target(pool, project_id, query.session_id).await?;
+    let settings = project_build::settings_for(pool, project_id, workspace.as_deref()).await?;
     Ok(ResponseJson(ApiResponse::success(settings)))
 }
 
