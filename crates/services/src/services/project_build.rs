@@ -149,12 +149,21 @@ pub fn detect_build(workspace: &Path) -> Option<(String, Vec<String>)> {
     if !workspace.join("node_modules/.bin/tauri").exists() {
         return None;
     }
-    let runner = if manager.starts_with("pnpm@") {
-        "corepack pnpm"
-    } else if manager.starts_with("yarn@") {
-        "corepack yarn"
-    } else {
-        "npx --no"
+    let manager = ["pnpm", "yarn"]
+        .into_iter()
+        .find(|name| manager.starts_with(&format!("{name}@")));
+    let runner = match manager {
+        // Tauri's `beforeBuildCommand` calls the manager by name, so
+        // `corepack pnpm` alone is not enough where the terminal has no
+        // `pnpm`: put Corepack's own shim for it first on PATH, in a folder
+        // of the user's.
+        Some(name) if cfg!(unix) => format!(
+            "mkdir -p \"$HOME/.cache/onebrain/corepack\" && \
+             corepack enable {name} --install-directory \"$HOME/.cache/onebrain/corepack\" && \
+             PATH=\"$HOME/.cache/onebrain/corepack:$PATH\" {name}"
+        ),
+        Some(name) => format!("corepack {name}"),
+        None => "npx --no".to_string(),
     };
     let (bundles, products) = if cfg!(target_os = "macos") {
         (" --bundles app", "src-tauri/target/release/bundle/macos")
@@ -689,11 +698,12 @@ mod tests {
         std::fs::create_dir_all(root.path().join("node_modules/.bin")).unwrap();
         std::fs::write(root.path().join("node_modules/.bin/tauri"), "").unwrap();
         let (command, products) = detect_build(root.path()).unwrap();
+        // `pnpm` itself must be on PATH: Tauri's own hooks call it by name.
+        assert!(command.contains("corepack enable pnpm --install-directory"));
+        assert!(command.contains("PATH=\"$HOME/.cache/onebrain/corepack:$PATH\" pnpm tauri build"));
         if cfg!(target_os = "macos") {
-            assert_eq!(command, "corepack pnpm tauri build --bundles app");
+            assert!(command.ends_with("pnpm tauri build --bundles app"));
             assert_eq!(products, ["src-tauri/target/release/bundle/macos"]);
-        } else {
-            assert_eq!(command, "corepack pnpm tauri build");
         }
         assert!(validate_settings(&command, &products).is_ok());
 
@@ -876,17 +886,17 @@ mod tests {
                     .command
             }
         };
-        assert!(command_for(None).await.starts_with("corepack pnpm "));
+        assert!(command_for(None).await.contains("corepack enable pnpm "));
         assert!(
             command_for(Some(session_id))
                 .await
-                .starts_with("corepack yarn ")
+                .contains("corepack enable yarn ")
         );
         // A chat of another project does not lend its workspace.
         assert!(
             command_for(Some(stray_session))
                 .await
-                .starts_with("corepack pnpm ")
+                .contains("corepack enable pnpm ")
         );
     }
 
