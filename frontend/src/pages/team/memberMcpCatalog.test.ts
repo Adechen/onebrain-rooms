@@ -35,9 +35,44 @@ assert.deepEqual(configuredMemberMcpCatalogServerKeys(catalog, added), [
   "playwright",
 ]);
 
-const removed = toggleMemberMcpCatalogServer(catalog, added, "playwright");
-assert.deepEqual(JSON.parse(removed), { mcpServers: {} });
-assert.deepEqual(configuredMemberMcpCatalogServerKeys(catalog, removed), []);
+// Off keeps what the user typed into the entry, such as a key.
+const withKey = JSON.stringify({
+  mcpServers: {
+    playwright: {
+      command: "npx",
+      args: ["@playwright/mcp@latest"],
+      env: { API_KEY: "typed-by-user" },
+    },
+  },
+});
+const switchedOff = toggleMemberMcpCatalogServer(catalog, withKey, "playwright");
+assert.deepEqual(JSON.parse(switchedOff), {
+  mcpServers: {
+    playwright: {
+      command: "npx",
+      args: ["@playwright/mcp@latest"],
+      env: { API_KEY: "typed-by-user" },
+      disabled: true,
+    },
+  },
+});
+assert.deepEqual(configuredMemberMcpCatalogServerKeys(catalog, switchedOff), []);
+
+const switchedOn = toggleMemberMcpCatalogServer(catalog, switchedOff, "playwright");
+assert.deepEqual(JSON.parse(switchedOn), JSON.parse(withKey));
+assert.deepEqual(configuredMemberMcpCatalogServerKeys(catalog, switchedOn), [
+  "playwright",
+]);
+
+// `"enabled": false` written by hand also reads as off, and on clears it.
+const handOff = JSON.stringify({
+  mcpServers: { playwright: { command: "npx", enabled: false } },
+});
+assert.deepEqual(configuredMemberMcpCatalogServerKeys(catalog, handOff), []);
+assert.deepEqual(
+  JSON.parse(toggleMemberMcpCatalogServer(catalog, handOff, "playwright")),
+  { mcpServers: { playwright: { command: "npx" } } },
+);
 
 assert.throws(
   () => toggleMemberMcpCatalogServer(catalog, empty, "unknown"),

@@ -55,33 +55,69 @@ export const parseMemberMcpServers = (
   );
 };
 
+const isServerObject = (
+  value: JsonValue | undefined,
+): value is Record<string, JsonValue> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The same rule the backend uses: a server runs unless it is switched off. */
+const serverSwitchedOn = (server: JsonValue | undefined): boolean =>
+  !isServerObject(server) ||
+  (server.enabled !== false && server.disabled !== true);
+
+const memberServers = (
+  document: JsonValue,
+): Record<string, JsonValue> | null => {
+  if (!isServerObject(document)) return null;
+  const servers = document.mcpServers;
+  return isServerObject(servers) ? servers : null;
+};
+
 export const configuredMemberMcpCatalogServerKeys = (
   catalog: McpConfig | null,
   json: string,
 ): string[] => {
   if (!catalog) return [];
   try {
+    const document = parseMemberMcpDocument(json);
+    const servers = memberServers(document);
     return McpConfigStrategyGeneral.configuredServerKeys(
       catalog,
-      parseMemberMcpDocument(json),
-    );
+      document,
+    ).filter((key) => serverSwitchedOn(servers?.[key]));
   } catch {
     return [];
   }
 };
 
+/**
+ * Switch a built-in server on or off. Off keeps the entry, with the key the
+ * user typed into it, and only marks it `disabled`; on clears that mark, or
+ * adds the catalog entry when the member has none yet.
+ */
 export const toggleMemberMcpCatalogServer = (
   catalog: McpConfig,
   json: string,
   serverKey: string,
 ): string => {
   const current = parseMemberMcpDocument(json);
-  const selected = McpConfigStrategyGeneral.hasPreconfiguredInConfig(
+  const present = McpConfigStrategyGeneral.hasPreconfiguredInConfig(
     catalog,
     current,
     serverKey,
   );
-  const updated = selected
+  const updated = JSON.parse(JSON.stringify(current)) as JsonValue;
+  const entry = memberServers(updated)?.[serverKey];
+  if (present && isServerObject(entry)) {
+    if (serverSwitchedOn(entry)) {
+      entry.disabled = true;
+    } else {
+      delete entry.disabled;
+      delete entry.enabled;
+    }
+    return JSON.stringify(updated, null, 2);
+  }
+  const next = present
     ? McpConfigStrategyGeneral.removePreconfiguredFromConfig(
         catalog,
         current,
@@ -92,7 +128,7 @@ export const toggleMemberMcpCatalogServer = (
         current,
         serverKey,
       );
-  return JSON.stringify(updated, null, 2);
+  return JSON.stringify(next, null, 2);
 };
 
 /**

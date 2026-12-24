@@ -148,16 +148,21 @@ impl MemberMcpConfig {
     /// in. Headers that still hold it go: a service that also works without a
     /// key, such as Context7, refuses a wrong one. A server whose environment
     /// still holds it is left out: it starts only to fail every call (Exa,
-    /// Anytype), while its tools crowd every prompt. The saved config is kept.
+    /// Anytype), while its tools crowd every prompt. So is a server switched
+    /// off with `disabled` or `enabled: false`: the switch keeps its entry,
+    /// and the key in it, and not every agent reads those fields. The saved
+    /// config is kept.
     pub fn without_placeholder_headers(mut self) -> Self {
         self.mcp_servers.retain(|_, server| {
-            !server
-                .get("env")
-                .and_then(Value::as_object)
-                .is_some_and(|env| {
-                    env.values()
-                        .any(|value| value.as_str().is_some_and(|v| v.contains(PLACEHOLDER_KEY)))
-                })
+            server_enabled(server)
+                && !server
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .is_some_and(|env| {
+                        env.values().any(|value| {
+                            value.as_str().is_some_and(|v| v.contains(PLACEHOLDER_KEY))
+                        })
+                    })
         });
         for server in self.mcp_servers.values_mut() {
             if let Some(headers) = server.get_mut("headers").and_then(Value::as_object_mut) {
@@ -883,6 +888,29 @@ mod tests {
         );
         // Only the run changes; the member keeps the server and its placeholder.
         assert!(config.mcp_servers.contains_key("anytype"));
+    }
+
+    #[test]
+    fn switched_off_servers_keep_their_key_but_do_not_start() {
+        let config: MemberMcpConfig = serde_json::from_value(serde_json::json!({
+            "mcpServers": {
+                "anytype": {
+                    "command": "npx",
+                    "env": { "OPENAPI_MCP_HEADERS": "{\"Authorization\":\"Bearer real-key\"}" },
+                    "disabled": true
+                },
+                "old": { "command": "npx", "enabled": false },
+                "on": { "command": "npx", "disabled": false }
+            }
+        }))
+        .unwrap();
+        let run = config.clone().without_placeholder_headers();
+        assert_eq!(run.mcp_servers.keys().collect::<Vec<_>>(), ["on"]);
+        assert!(
+            config.mcp_servers["anytype"]["env"]["OPENAPI_MCP_HEADERS"]
+                .as_str()
+                .is_some_and(|v| v.contains("real-key"))
+        );
     }
 
     #[test]
