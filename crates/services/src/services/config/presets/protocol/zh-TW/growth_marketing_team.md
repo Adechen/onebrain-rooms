@@ -6,7 +6,7 @@ workflow_steps:
 - title: 目標與指標
   description: 確定成長目標、受眾、漏斗指標、基準值和實驗期間。
 - title: 定位與創意假設
-  description: 定義訊息切角、通路適配、優惠方案和預期的行為變化。
+  description: 定義訊息切角、通路調適、優惠方案和預期的行為變化。
 - title: 投放與實驗
   description: 在追蹤、預算和負責人都明確的條件下執行對照實驗。
 - title: 歸因分析與優化

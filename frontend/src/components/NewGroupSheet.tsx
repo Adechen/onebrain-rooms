@@ -269,6 +269,9 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners, initialTem
                   </ul>
                 )}
                 {template.workflow_steps.length > 0 && (
+                  <p className="ui-sheet-label">{say('流程', '流程', 'Steps')}</p>
+                )}
+                {template.workflow_steps.length > 0 && (
                   <ol className="ui-template-steps">
                     {template.workflow_steps.map(step => <li key={step.title}>{step.title}</li>)}
                   </ol>

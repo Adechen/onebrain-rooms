@@ -1021,7 +1021,7 @@ export const getMemberRoleKey = (
   const normalized = (source || member.id || "agent")
     .trim()
     .replace(/[\s-]+/g, "_")
-    .replace(/[^a-zA-Z0-9_]/g, "")
+    .replace(/[^\p{L}\p{N}_]/gu, "")
     .toLowerCase();
 
   return normalized || "agent";
@@ -1774,7 +1774,7 @@ function AgentAvatarGroup({ template }: { template: TeamPresetSummary }) {
       {initials.map((label, index) => (
         <span
           key={`${label}-${index}`}
-          className={`${index > 0 ? "-ml-1.5" : ""} flex h-5 w-5 items-center justify-center rounded-full bg-[var(--team-template-avatar-surface)] font-mono text-[10px] font-medium text-[var(--team-template-muted)] shadow-[inset_0_0_0_1px_var(--team-template-inner-stroke)]`}
+          className={`${index > 0 ? "-ml-1.5" : ""} flex h-5 min-w-5 items-center justify-center rounded-full px-1 bg-[var(--team-template-avatar-surface)] font-mono text-[10px] font-medium text-[var(--team-template-muted)] shadow-[inset_0_0_0_1px_var(--team-template-inner-stroke)]`}
           style={{ zIndex: initials.length - index }}
         >
           {label}

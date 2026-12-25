@@ -2000,10 +2000,18 @@ Follow the team protocol.
             '团', '队', '计', '划', '审', '验', '证', '据', '设', '实', '运', '发',
         ];
         for team in PresetLoader::load_builtin_presets_for_locale(Some("zh-TW")).teams {
-            let shown = std::iter::once(team.name.as_str())
-                .chain(std::iter::once(team.description.as_str()))
-                .chain(team.workflow_steps.iter().map(|step| step.title.as_str()))
-                .collect::<String>();
+            let shown = [
+                team.name.as_str(),
+                team.description.as_str(),
+                team.team_protocol.as_str(),
+            ]
+            .into_iter()
+            .chain(
+                team.workflow_steps
+                    .iter()
+                    .flat_map(|step| [step.title.as_str(), step.description.as_str()]),
+            )
+            .collect::<String>();
             assert!(
                 !shown.chars().any(|ch| SIMPLIFIED.contains(&ch)),
                 "{} still shows Simplified Chinese: {shown}",

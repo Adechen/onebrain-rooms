@@ -596,7 +596,8 @@ check(
 check(
   'members with a generated id are labelled by name',
   getMemberRoleKey({ id: 'custom_my2g93dg_ao1uk1', name: 'antigravity' }) === 'antigravity' &&
-    getMemberRoleKey({ id: 'rehearsal_host', name: 'host' }) === 'rehearsal_host',
+    getMemberRoleKey({ id: 'rehearsal_host', name: 'host' }) === 'rehearsal_host' &&
+    getMemberRoleKey({ id: 'custom_x1', name: '財務長' }) === '財務長',
 );
 const createGroupButton = Array.from(rootElement.querySelectorAll('button')).find(
   (button) => button.textContent?.includes('Start a group from this template'),

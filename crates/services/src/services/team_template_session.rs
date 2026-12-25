@@ -16,7 +16,9 @@ use thiserror::Error;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::services::config::{ChatMemberPreset, ChatTeamPreset, ChatTeamTemplateTier};
+use crate::services::config::{
+    ChatMemberPreset, ChatTeamPreset, ChatTeamTemplateTier, ChatWorkflowStep,
+};
 
 /// The AI one template member runs on in the new chat.
 #[derive(Debug, Clone, Deserialize, Serialize, TS)]
@@ -144,6 +146,32 @@ pub async fn resolve_team_protocol(
         .and_then(|protocol| protocol.content_if_enabled().map(str::to_string)))
 }
 
+/// What a chat keeps from the template it was started from, beyond its
+/// members and protocol: enough to turn it back into a template.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TemplateSnapshot {
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    workflow_steps: Vec<ChatWorkflowStep>,
+}
+
+async fn template_snapshot(
+    pool: &SqlitePool,
+    session_id: Uuid,
+) -> Result<TemplateSnapshot, sqlx::Error> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT template_snapshot FROM chat_sessions WHERE id = ?1")
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    // A snapshot that no longer parses only costs the steps, not the draft.
+    Ok(raw
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
+}
+
 /// Credential fields MCP server entries carry: environment variables and
 /// HTTP headers, where keys and tokens live.
 const MCP_CREDENTIAL_FIELDS: [&str; 2] = ["env", "headers"];
@@ -225,13 +253,14 @@ pub async fn template_draft_from_session(
     let team_protocol = resolve_team_protocol(pool, session_id, session.project_id)
         .await?
         .unwrap_or_default();
+    let snapshot = template_snapshot(pool, session_id).await?;
     Ok(Some(ChatTeamPreset {
         id: String::new(),
         name: session.title.unwrap_or_default(),
-        description: String::new(),
+        description: snapshot.description,
         lead_member_id: lead_member_id.or_else(|| members.first().map(|m| m.id.clone())),
         members,
-        workflow_steps: Vec::new(),
+        workflow_steps: snapshot.workflow_steps,
         team_protocol,
         is_builtin: false,
         enabled: true,
@@ -325,8 +354,9 @@ pub async fn create_session_from_template(
 
     sqlx::query(
         r#"INSERT INTO chat_sessions
-               (id, title, status, default_workspace_path, project_id, worktree_mode, template_team_protocol)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"#,
+               (id, title, status, default_workspace_path, project_id, worktree_mode,
+                template_team_protocol, template_snapshot)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
     )
     .bind(session_id)
     .bind(&title)
@@ -337,6 +367,13 @@ pub async fn create_session_from_template(
     // An empty protocol is kept as '' so the chat does not pick up the
     // project's protocol instead.
     .bind(template.team_protocol.trim())
+    .bind(
+        serde_json::to_string(&TemplateSnapshot {
+            description: template.description.clone(),
+            workflow_steps: template.workflow_steps.clone(),
+        })
+        .unwrap_or_default(),
+    )
     .execute(&mut *tx)
     .await?;
 
@@ -811,6 +848,20 @@ mod tests {
             .unwrap();
         assert!(!draft.is_builtin);
         assert_eq!(draft.name, "報告預演團隊");
+        assert_eq!(draft.description, template.description);
+        assert_eq!(
+            draft
+                .workflow_steps
+                .iter()
+                .map(|step| step.title.as_str())
+                .collect::<Vec<_>>(),
+            template
+                .workflow_steps
+                .iter()
+                .map(|step| step.title.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(!draft.workflow_steps.is_empty());
         assert_eq!(draft.team_protocol, template.team_protocol.trim());
         assert_eq!(draft.members.len(), 4);
         let member = |name: &str| draft.members.iter().find(|m| m.name == name).unwrap();
