@@ -149,5 +149,6 @@
   "teamPage.mcp.sharedKey.replace": "更换",
   "teamPage.mcp.sharedKey.remove": "移除",
   "teamPage.mcp.sharedKey.placeholder": "粘贴 API Key",
-  "teamPage.mcp.sharedKey.error": "无法保存：{error}"
+  "teamPage.mcp.sharedKey.error": "无法保存：{error}",
+  "teamPage.mcp.sharedKey.cancel": "取消"
 }

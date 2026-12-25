@@ -153,20 +153,26 @@ impl MemberMcpConfig {
     /// and the key in it, and not every agent reads those fields. The saved
     /// config is kept.
     pub fn without_placeholder_headers(mut self) -> Self {
+        let has_placeholder =
+            |value: &Value| value.as_str().is_some_and(|v| v.contains(PLACEHOLDER_KEY));
+        // A server still waiting for its key in `env` or `args` would start
+        // with the placeholder as its key, so it is left out.
         self.mcp_servers.retain(|_, server| {
             server_enabled(server)
                 && !server
                     .get("env")
                     .and_then(Value::as_object)
-                    .is_some_and(|env| {
-                        env.values().any(|value| {
-                            value.as_str().is_some_and(|v| v.contains(PLACEHOLDER_KEY))
-                        })
-                    })
+                    .is_some_and(|env| env.values().any(has_placeholder))
+                && !server
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .is_some_and(|args| args.iter().any(has_placeholder))
         });
+        // A header waiting for its key, such as `Bearer YOUR_API_KEY`, is
+        // dropped: some servers work without one.
         for server in self.mcp_servers.values_mut() {
             if let Some(headers) = server.get_mut("headers").and_then(Value::as_object_mut) {
-                headers.retain(|_, value| value.as_str() != Some(PLACEHOLDER_KEY));
+                headers.retain(|_, value| !has_placeholder(value));
             }
         }
         self
@@ -888,6 +894,26 @@ mod tests {
         );
         // Only the run changes; the member keeps the server and its placeholder.
         assert!(config.mcp_servers.contains_key("anytype"));
+    }
+
+    #[test]
+    fn a_key_still_missing_inside_args_or_a_header_is_not_sent() {
+        let config: MemberMcpConfig = serde_json::from_value(serde_json::json!({
+            "mcpServers": {
+                "cli": { "command": "tool", "args": ["--token=YOUR_API_KEY"] },
+                "web": {
+                    "url": "https://example.test/mcp",
+                    "headers": { "Authorization": "Bearer YOUR_API_KEY", "X-Team": "a" }
+                }
+            }
+        }))
+        .unwrap();
+        let run = config.without_placeholder_headers();
+        assert_eq!(run.mcp_servers.keys().collect::<Vec<_>>(), ["web"]);
+        assert_eq!(
+            run.mcp_servers["web"]["headers"],
+            serde_json::json!({ "X-Team": "a" })
+        );
     }
 
     #[test]

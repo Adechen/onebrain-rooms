@@ -25,7 +25,11 @@ pub struct McpSecretValueRequest {
 }
 
 fn api_error(error: McpSecretsError) -> ApiError {
-    ApiError::BadRequest(error.to_string())
+    match error {
+        // The disk, not the request, is at fault.
+        McpSecretsError::Storage(message) => ApiError::Io(std::io::Error::other(message)),
+        _ => ApiError::BadRequest(error.to_string()),
+    }
 }
 
 pub fn router() -> Router<DeploymentImpl> {

@@ -585,8 +585,13 @@ impl ClaudeCode {
         let commit_reminder_prompt = env.commit_reminder_prompt.clone();
         let cancel_for_task = cancel.clone();
         let exit_signal_for_task = exit_signal_tx.clone();
+        // Shared MCP keys put into this run's servers never reach the log.
+        let output_redactor = env.extra_sensitive_values().iter().fold(
+            super::opencode::ProcessOutputRedactor::from_config(&serde_json::json!({})),
+            |redactor, secret| redactor.with_secret(secret),
+        );
         tokio::spawn(async move {
-            let log_writer = LogWriter::new(new_stdout);
+            let log_writer = LogWriter::new_with_redactor(new_stdout, output_redactor);
             let client = ClaudeAgentClient::new(
                 log_writer.clone(),
                 approvals_clone,

@@ -149,5 +149,6 @@
   "teamPage.mcp.sharedKey.replace": "변경",
   "teamPage.mcp.sharedKey.remove": "삭제",
   "teamPage.mcp.sharedKey.placeholder": "API 키 붙여넣기",
-  "teamPage.mcp.sharedKey.error": "저장할 수 없습니다: {error}"
+  "teamPage.mcp.sharedKey.error": "저장할 수 없습니다: {error}",
+  "teamPage.mcp.sharedKey.cancel": "취소"
 }

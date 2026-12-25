@@ -149,5 +149,6 @@
   "teamPage.mcp.sharedKey.replace": "変更",
   "teamPage.mcp.sharedKey.remove": "削除",
   "teamPage.mcp.sharedKey.placeholder": "API キーを貼り付け",
-  "teamPage.mcp.sharedKey.error": "保存できませんでした：{error}"
+  "teamPage.mcp.sharedKey.error": "保存できませんでした：{error}",
+  "teamPage.mcp.sharedKey.cancel": "キャンセル"
 }

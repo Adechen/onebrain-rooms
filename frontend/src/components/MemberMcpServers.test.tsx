@@ -69,10 +69,13 @@ assert.doesNotMatch(
   render({ json: '{"mcpServers":{"exa":{"disabled":true,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}', sharedKeyNames: [] }),
   /sharedKey/,
 );
+// Enter in the key field saves it rather than submitting the sheet's form.
+const sheetSource = readFileSync(new URL('./MemberMcpServers.tsx', import.meta.url), 'utf8');
+assert.match(sheetSource, /onKeyDown=\{event => \{[\s\S]*?event\.key !== 'Enter'[\s\S]*?event\.preventDefault\(\);[\s\S]*?save\(\);/);
 // Every language has the shared key text.
 for (const locale of ['en', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
   const texts = JSON.parse(readFileSync(new URL(`../locales/${locale}/team.json`, import.meta.url), 'utf8'));
-  for (const key of ['label', 'hint', 'saved', 'save', 'replace', 'remove', 'placeholder', 'error']) {
+  for (const key of ['label', 'hint', 'saved', 'save', 'replace', 'remove', 'placeholder', 'error', 'cancel']) {
     assert.ok(texts[`teamPage.mcp.sharedKey.${key}`], `no ${locale} text for sharedKey.${key}`);
   }
 }

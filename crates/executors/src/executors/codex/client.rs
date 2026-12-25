@@ -1171,7 +1171,7 @@ impl LogWriter {
         Self::new_with_redactor(writer, ProcessOutputRedactor::default())
     }
 
-    pub(super) fn new_with_redactor(
+    pub(in crate::executors) fn new_with_redactor(
         writer: impl AsyncWrite + Send + Unpin + 'static,
         output_redactor: ProcessOutputRedactor,
     ) -> Self {

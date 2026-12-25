@@ -48,6 +48,11 @@ function SharedKeyRow({ name, label, saved, disabled, onSaved, t }: {
     }
   };
 
+  const canSave = !disabled && !busy && !!value.trim();
+  const save = () => {
+    if (canSave) void run(() => saveMcpSecret(name, value), true);
+  };
+
   return (
     <div className="ui-mcp-key" aria-label={t('teamPage.mcp.sharedKey.label', { name: label })}>
       {saved && !replacing ? (
@@ -74,15 +79,27 @@ function SharedKeyRow({ name, label, saved, disabled, onSaved, t }: {
               value={value}
               disabled={disabled || busy}
               onChange={event => setValue(event.target.value)}
+              onKeyDown={event => {
+                // The sheet around is a form: Enter would close it unsaved.
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                save();
+              }}
             />
-            <button
-              type="button"
-              className="ui-failover-add"
-              disabled={disabled || busy || !value.trim()}
-              onClick={() => void run(() => saveMcpSecret(name, value), true)}
-            >
+            <button type="button" className="ui-failover-add" disabled={!canSave} onClick={save}>
               {t('teamPage.mcp.sharedKey.save')}
             </button>
+            {saved && (
+              <button
+                type="button"
+                className="ui-failover-add"
+                disabled={busy}
+                onClick={() => { setValue(''); setReplacing(false); setError(null); }}
+              >
+                {t('teamPage.mcp.sharedKey.cancel')}
+              </button>
+            )}
           </span>
         </>
       )}

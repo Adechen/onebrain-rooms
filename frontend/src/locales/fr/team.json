@@ -149,5 +149,6 @@
   "teamPage.mcp.sharedKey.replace": "Remplacer",
   "teamPage.mcp.sharedKey.remove": "Supprimer",
   "teamPage.mcp.sharedKey.placeholder": "Collez la clé API",
-  "teamPage.mcp.sharedKey.error": "Enregistrement impossible : {error}"
+  "teamPage.mcp.sharedKey.error": "Enregistrement impossible : {error}",
+  "teamPage.mcp.sharedKey.cancel": "Annuler"
 }

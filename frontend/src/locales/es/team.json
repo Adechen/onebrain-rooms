@@ -149,5 +149,6 @@
   "teamPage.mcp.sharedKey.replace": "Reemplazar",
   "teamPage.mcp.sharedKey.remove": "Quitar",
   "teamPage.mcp.sharedKey.placeholder": "Pega la clave de API",
-  "teamPage.mcp.sharedKey.error": "No se pudo guardar: {error}"
+  "teamPage.mcp.sharedKey.error": "No se pudo guardar: {error}",
+  "teamPage.mcp.sharedKey.cancel": "Cancelar"
 }
