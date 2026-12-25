@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Folder, LayoutTemplate, MessageCircle, MessagesSquare, X } from 'lucide-react';
 import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, filesystemApi, sessionAgentsApi, teamPresetsApi } from '@/lib/api';
 import { notifyChatInputPrefill } from '@/lib/chatInputPrefill';
-import { defaultTemplateRunners } from '@/lib/templateGroup';
+import { activeTemplateMembers, defaultTemplateRunners, sameRunners } from '@/lib/templateGroup';
 import type { ChatTeamPreset, TeamPresetSummary } from '../../../shared/types';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { AgentCharacterAvatar } from './AgentCharacterAvatar';
@@ -31,6 +31,7 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
   const [templates, setTemplates] = useState<TeamPresetSummary[] | null>(null);
   const [template, setTemplate] = useState<ChatTeamPreset | null>(null);
   const [memberRunners, setMemberRunners] = useState<Record<string, string>>({});
+  const templateRequest = useRef(0);
   const [groupName, setGroupName] = useState('');
   const tw = locale === 'zh-TW';
   const say = (traditional: string, simplified: string, english: string) => (zh ? (tw ? traditional : simplified) : english);
@@ -60,15 +61,31 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
   }, [kind, locale, templates, showToast]);
 
   const pickTemplate = async (id: string) => {
+    // Only the last template clicked wins, however the answers come back.
+    const request = ++templateRequest.current;
     try {
       const detail = await teamPresetsApi.get(id, locale);
+      if (request !== templateRequest.current) return;
       setTemplate(detail);
       setGroupName(detail.name);
-      setMemberRunners(defaultTemplateRunners(detail.members, runtimes ?? []));
+      setMemberRunners({});
     } catch (error) {
+      if (request !== templateRequest.current) return;
       showToast(error instanceof Error ? error.message : String(error));
     }
   };
+
+  // Give every member an AI once both the template and the installed AIs are
+  // known, whichever arrives last; choices already made are kept.
+  useEffect(() => {
+    if (!template || runtimes === null) return;
+    setMemberRunners(current => {
+      const next = defaultTemplateRunners(template.members, runtimes, current);
+      return sameRunners(current, next) ? current : next;
+    });
+  }, [template, runtimes]);
+
+  const templateMemberList = template ? activeTemplateMembers(template.members) : [];
 
   const choose = (next: Kind) => {
     setKind(next);
@@ -101,7 +118,7 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
     return names.slice(0, 3).join(zh ? '、' : ', ') + (names.length > 3 ? (zh ? ' 等' : ' and more') : '');
   })();
 
-  const templateMembers = template ? template.members.filter(member => memberRunners[member.id]) : [];
+  const templateMembers = templateMemberList.filter(member => memberRunners[member.id]);
   const canCreate = !busy && (kind === 'template'
     ? templateMembers.length > 0
     : selected.length > 0 && (kind !== 'project' || folder !== null));
@@ -221,7 +238,7 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
                   <p className="ui-sheet-hint">{say('沒有可用的 AI。先在終端機安裝並登入 Claude Code、Codex 或 Gemini CLI。', '没有可用的 AI。先在终端安装并登录 Claude Code、Codex 或 Gemini CLI。', 'No AI is ready. Install and sign in to Claude Code, Codex or Gemini CLI first.')}</p>
                 ) : (
                   <ul className="ui-template-members">
-                    {template.members.map(member => (
+                    {templateMemberList.map(member => (
                       <li key={member.id}>
                         <span>
                           <strong>@{member.name}</strong>
@@ -253,9 +270,16 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
                 <input className="ui-template-name" value={groupName} disabled={busy} onChange={event => setGroupName(event.target.value)} />
 
                 <p className="ui-sheet-label">{say('資料夾（選填）', '文件夹（选填）', 'Folder (optional)')}</p>
-                <button type="button" className="ui-folder" disabled={busy} onClick={() => void pickFolder()}>
-                  <Folder size={16} />{folder ?? say('選擇資料夾…', '选择文件夹…', 'Choose a folder…')}
-                </button>
+                <div className="ui-folder-row">
+                  <button type="button" className="ui-folder" disabled={busy} onClick={() => void pickFolder()}>
+                    <Folder size={16} />{folder ?? say('選擇資料夾…', '选择文件夹…', 'Choose a folder…')}
+                  </button>
+                  {folder && (
+                    <button type="button" className="ui-folder-clear" disabled={busy} aria-label={say('不指定資料夾', '不指定文件夹', 'No folder')} onClick={() => setFolder(null)}>
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
               </>
             )}
           </>

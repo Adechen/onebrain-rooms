@@ -69,17 +69,42 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the member keeps the runner the template set up for it.
+fn keeps_template_runner(member: &ChatMemberPreset, choice: &TemplateSessionMemberChoice) -> bool {
+    member
+        .runner_type
+        .as_deref()
+        .is_some_and(|runner| runner.trim() == choice.runner_type.trim())
+}
+
+/// The template's execution settings for the member. Settings that only mean
+/// something to the template's runner (effort, variant, ACP) are dropped when
+/// the member moves to another runner.
+fn member_execution_config(
+    member: &ChatMemberPreset,
+    choice: &TemplateSessionMemberChoice,
+    runner: BaseCodingAgent,
+    model_name: Option<String>,
+) -> MemberExecutionConfig {
+    let mut config = member.execution_config.clone().unwrap_or_default();
+    if !keeps_template_runner(member, choice) {
+        config.thinking_effort = None;
+        config.model_variant = None;
+        config.acp = None;
+    }
+    config.runner_type = Some(runner);
+    config.model_name = model_name;
+    config.mcp.get_or_insert_with(Default::default);
+    config.normalized()
+}
+
 /// The model to use: the one chosen, else the template's, but only while the
 /// member stays on the runner the template's model belongs to.
 fn member_model(member: &ChatMemberPreset, choice: &TemplateSessionMemberChoice) -> Option<String> {
     if let Some(model) = non_empty(choice.model_name.as_deref()) {
         return Some(model);
     }
-    let same_runner = member
-        .runner_type
-        .as_deref()
-        .is_some_and(|runner| runner.trim() == choice.runner_type.trim());
-    if !same_runner {
+    if !keeps_template_runner(member, choice) {
         return None;
     }
     non_empty(member.recommended_model.as_deref()).or_else(|| {
@@ -117,6 +142,15 @@ pub async fn resolve_team_protocol(
         .and_then(|protocol| protocol.content_if_enabled().map(str::to_string)))
 }
 
+struct ChosenMember<'a> {
+    member: &'a ChatMemberPreset,
+    /// The member's name as an @-mention handle.
+    handle: String,
+    runner: BaseCodingAgent,
+    model_name: Option<String>,
+    execution_config: MemberExecutionConfig,
+}
+
 pub async fn create_session_from_template(
     pool: &SqlitePool,
     template: &ChatTeamPreset,
@@ -133,7 +167,7 @@ pub async fn create_session_from_template(
         let member = template
             .members
             .iter()
-            .find(|member| member.id == choice.member_id)
+            .find(|member| member.id == choice.member_id && member.enabled)
             .ok_or_else(|| {
                 TemplateSessionError::Invalid(format!(
                     "The template has no member {}.",
@@ -142,15 +176,49 @@ pub async fn create_session_from_template(
             })?;
         if chosen
             .iter()
-            .any(|(existing, _, _): &(&ChatMemberPreset, _, _)| existing.id == member.id)
+            .any(|chosen: &ChosenMember| chosen.member.id == member.id)
         {
             return Err(TemplateSessionError::Invalid(format!(
                 "Member {} is listed twice.",
                 member.id
             )));
         }
+        let handle = utils::text::sanitize_member_handle(member.name.trim());
+        if handle.is_empty() {
+            return Err(TemplateSessionError::Invalid(format!(
+                "Member {} has no usable name.",
+                member.id
+            )));
+        }
+        if chosen
+            .iter()
+            .any(|chosen: &ChosenMember| chosen.handle == handle)
+        {
+            return Err(TemplateSessionError::Invalid(format!(
+                "Two members are both named @{handle}."
+            )));
+        }
         let runner = parse_runner(&choice.runner_type)?;
-        chosen.push((member, runner, member_model(member, choice)));
+        let model_name = member_model(member, choice);
+        chosen.push(ChosenMember {
+            member,
+            execution_config: member_execution_config(member, choice, runner, model_name.clone()),
+            handle,
+            runner,
+            model_name,
+        });
+    }
+
+    if let Some(project_id) = request.project_id {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?1")
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await?;
+        if exists.is_none() {
+            return Err(TemplateSessionError::Invalid(
+                "The project no longer exists.".to_string(),
+            ));
+        }
     }
 
     let title = non_empty(request.title.as_deref()).unwrap_or_else(|| template.name.clone());
@@ -178,12 +246,19 @@ pub async fn create_session_from_template(
     let lead_member_id = template
         .lead_member_id
         .as_deref()
-        .filter(|lead| chosen.iter().any(|(member, _, _)| member.id == *lead))
-        .or_else(|| chosen.first().map(|(member, _, _)| member.id.as_str()))
+        .filter(|lead| chosen.iter().any(|chosen| chosen.member.id == *lead))
+        .or_else(|| chosen.first().map(|chosen| chosen.member.id.as_str()))
         .map(str::to_string);
     let mut lead = None;
 
-    for (member, runner, model_name) in &chosen {
+    for ChosenMember {
+        member,
+        handle,
+        runner,
+        model_name,
+        execution_config,
+    } in chosen
+    {
         let agent_id = Uuid::new_v4();
         let runner_type = runner.to_string();
         let tools_enabled = if member.tools_enabled.is_null() {
@@ -197,20 +272,14 @@ pub async fn create_session_from_template(
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"#,
         )
         .bind(agent_id)
-        .bind(&member.name)
+        .bind(&handle)
         .bind(&runner_type)
         .bind(&member.system_prompt)
         .bind(sqlx::types::Json(tools_enabled))
-        .bind(model_name)
+        .bind(&model_name)
         .bind(session_id)
         .execute(&mut *tx)
         .await?;
-
-        let mut execution_config: MemberExecutionConfig =
-            member.execution_config.clone().unwrap_or_default();
-        execution_config.runner_type = Some(*runner);
-        execution_config.model_name = model_name.clone();
-        execution_config.mcp.get_or_insert_with(Default::default);
 
         let session_agent_id = Uuid::new_v4();
         sqlx::query(
@@ -222,10 +291,10 @@ pub async fn create_session_from_template(
         .bind(session_agent_id)
         .bind(session_id)
         .bind(agent_id)
-        .bind(&member.name)
+        .bind(&handle)
         .bind(&workspace_path)
         .bind(sqlx::types::Json(member.selected_skill_ids.clone()))
-        .bind(sqlx::types::Json(execution_config.normalized()))
+        .bind(sqlx::types::Json(execution_config))
         .execute(&mut *tx)
         .await?;
 
@@ -532,6 +601,102 @@ mod tests {
         assert_eq!(
             builtin_starter_prompt("rapid_bugfix_team", Some("en")),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_only_settings_are_dropped_when_the_member_moves_to_another_ai() {
+        let mut template = rehearsal();
+        let host = template
+            .members
+            .iter_mut()
+            .find(|member| member.id == "rehearsal_host")
+            .unwrap();
+        host.execution_config = Some(MemberExecutionConfig {
+            thinking_effort: Some("high".to_string()),
+            model_variant: Some("fast".to_string()),
+            acp: Some(Default::default()),
+            ..Default::default()
+        });
+        let host = host.clone();
+
+        let kept = member_execution_config(
+            &host,
+            &choice("rehearsal_host", "CLAUDE_CODE", None),
+            BaseCodingAgent::ClaudeCode,
+            None,
+        );
+        assert_eq!(kept.thinking_effort.as_deref(), Some("high"));
+        assert_eq!(kept.model_variant.as_deref(), Some("fast"));
+        assert!(kept.acp.is_some());
+
+        let moved = member_execution_config(
+            &host,
+            &choice("rehearsal_host", "CODEX", None),
+            BaseCodingAgent::Codex,
+            None,
+        );
+        assert_eq!(moved.runner_type, Some(BaseCodingAgent::Codex));
+        assert_eq!(moved.thinking_effort, None);
+        assert_eq!(moved.model_variant, None);
+        assert_eq!(moved.acp, None);
+        assert!(moved.mcp.is_some());
+    }
+
+    #[tokio::test]
+    async fn disabled_members_unknown_projects_and_bad_names_are_refused() {
+        let pool = pool().await;
+
+        let mut template = rehearsal();
+        template.members[1].enabled = false;
+        let disabled = template.members[1].id.clone();
+        let mut only_disabled = request(None);
+        only_disabled.members = vec![choice(&disabled, "CLAUDE_CODE", None)];
+        assert!(matches!(
+            create_session_from_template(&pool, &template, &only_disabled, None).await,
+            Err(TemplateSessionError::Invalid(_))
+        ));
+
+        assert!(matches!(
+            create_session_from_template(&pool, &rehearsal(), &request(Some(Uuid::new_v4())), None)
+                .await,
+            Err(TemplateSessionError::Invalid(_))
+        ));
+
+        let mut template = rehearsal();
+        template.members[0].name = " !! ".to_string();
+        assert!(matches!(
+            create_session_from_template(&pool, &template, &request(None), None).await,
+            Err(TemplateSessionError::Invalid(_))
+        ));
+
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sessions, 0);
+    }
+
+    #[tokio::test]
+    async fn member_names_are_stored_as_mention_handles() {
+        let pool = pool().await;
+        let mut template = rehearsal();
+        let host = template
+            .members
+            .iter_mut()
+            .find(|member| member.id == "rehearsal_host")
+            .unwrap();
+        host.name = "host @main".to_string();
+        let created = create_session_from_template(&pool, &template, &request(None), None)
+            .await
+            .unwrap();
+        let members = ChatSessionAgent::find_all_for_session(&pool, created.session.id)
+            .await
+            .unwrap();
+        assert!(
+            members
+                .iter()
+                .any(|member| member.member_name == "hostmain")
         );
     }
 }
