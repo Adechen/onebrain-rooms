@@ -32,7 +32,7 @@ target.addEventListener(NEW_GROUP_FROM_TEMPLATE_EVENT, event => {
 openNewGroupFromTemplate('report_rehearsal_team');
 assert.equal(asked, 'report_rehearsal_team');
 
-const draft = { id: '', name: 'OMS', members: [{ id: 'member_1' }] } as unknown as ChatTeamPreset;
+const draft = { id: '', name: 'Quarterly review', members: [{ id: 'member_1' }] } as unknown as ChatTeamPreset;
 let pendingWhenAsked: ChatTeamPreset | null = null;
 target.addEventListener(OPEN_TEMPLATE_DRAFT_EVENT, () => {
   pendingWhenAsked = takeTemplateDraft();

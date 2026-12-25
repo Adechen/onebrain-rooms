@@ -482,7 +482,7 @@ mod tests {
             template_id: "report_rehearsal_team".to_string(),
             locale: Some("zh-TW".to_string()),
             project_id,
-            workspace_path: Some("/tmp/oms".to_string()),
+            workspace_path: Some("/tmp/report".to_string()),
             title: None,
             members: vec![
                 choice("rehearsal_host", "CLAUDE_CODE", None),
@@ -532,7 +532,7 @@ mod tests {
         assert!(
             members
                 .iter()
-                .all(|member| member.workspace_path.as_deref() == Some("/tmp/oms"))
+                .all(|member| member.workspace_path.as_deref() == Some("/tmp/report"))
         );
 
         let agent = |name: &str| {
