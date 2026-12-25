@@ -834,7 +834,10 @@ pub(crate) struct BuiltinTeamTemplateCatalogEntry {
 
 pub struct PresetLoader;
 
-const TEAM_TEMPLATE_LOCALES: &[&str] = &["en", "zh", "ja", "ko", "fr", "es"];
+const TEAM_TEMPLATE_LOCALES: &[&str] = &["en", "zh", "zh-TW", "ja", "ko", "fr", "es"];
+
+/// Templates without their own Traditional Chinese file use the Simplified one.
+const TRADITIONAL_CHINESE_LOCALE: &str = "zh-TW";
 
 impl PresetLoader {
     pub fn load_builtin_presets() -> ChatPresetsConfig {
@@ -1003,6 +1006,14 @@ impl PresetLoader {
         })?;
         let localized_path = format!("{locale}/{file_name}");
         let Some(localized_raw) = files.get(&localized_path) else {
+            if locale == TRADITIONAL_CHINESE_LOCALE {
+                return Self::localized_team_preset_markdown(
+                    files,
+                    english_path,
+                    english_raw,
+                    "zh",
+                );
+            }
             warn_team_template_locale_fallback(&english.id, locale, "localized file is missing");
             return Ok(english);
         };
@@ -1172,6 +1183,12 @@ pub fn normalize_team_template_locale(locale: Option<&str>) -> &'static str {
         return "en";
     };
     let normalized = locale.trim().to_ascii_lowercase().replace('_', "-");
+    if ["zh-tw", "zh-hant", "zh-hk", "zh-mo"]
+        .iter()
+        .any(|prefix| normalized == *prefix || normalized.starts_with(&format!("{prefix}-")))
+    {
+        return TRADITIONAL_CHINESE_LOCALE;
+    }
     let language = normalized.split('-').next().unwrap_or_default();
     match language {
         "en" => "en",
@@ -1988,6 +2005,40 @@ Follow the team protocol.
         );
         assert!(host.system_prompt.contains("and **stop**"));
         assert!(host.system_prompt.contains("Extra personas"));
+        assert!(host.system_prompt.contains("rehearsal/glossary.md"));
+        assert!(
+            host.system_prompt
+                .contains("rehearsal/transcript_YYYYMMDD.md")
+        );
+        assert!(host.system_prompt.contains("rehearsal/report_main.md"));
+        assert!(
+            host.system_prompt
+                .contains("Every question covers one point")
+        );
+
+        let traditional = PresetLoader::load_builtin_presets_for_locale(Some("zh-TW"));
+        let simplified = PresetLoader::load_builtin_presets_for_locale(Some("zh-CN"));
+        let name_in = |presets: &super::ChatPresetsConfig, id: &str| {
+            presets
+                .teams
+                .iter()
+                .find(|team| team.id == id)
+                .map(|team| team.name.clone())
+                .expect("team exists")
+        };
+        assert_eq!(
+            name_in(&traditional, "report_rehearsal_team"),
+            "報告預演團隊"
+        );
+        assert_eq!(
+            name_in(&simplified, "report_rehearsal_team"),
+            "报告预演团队"
+        );
+        // Templates without a Traditional Chinese file keep the Simplified one, not English.
+        assert_eq!(
+            name_in(&traditional, "rapid_bugfix_team"),
+            name_in(&simplified, "rapid_bugfix_team")
+        );
     }
 
     #[test]
@@ -2133,6 +2184,12 @@ Follow the team protocol.
     fn normalize_team_template_locale_maps_regions_and_unsupported_values() {
         assert_eq!(normalize_team_template_locale(None), "en");
         assert_eq!(normalize_team_template_locale(Some("zh-Hans")), "zh");
+        assert_eq!(normalize_team_template_locale(Some("zh-CN")), "zh");
+        assert_eq!(normalize_team_template_locale(Some("zh-TW")), "zh-TW");
+        assert_eq!(normalize_team_template_locale(Some("zh_tw")), "zh-TW");
+        assert_eq!(normalize_team_template_locale(Some("zh-Hant-TW")), "zh-TW");
+        assert_eq!(normalize_team_template_locale(Some("zh-HK")), "zh-TW");
+        assert_eq!(normalize_team_template_locale(Some("zh-twx")), "zh");
         assert_eq!(normalize_team_template_locale(Some("ja_JP")), "ja");
         assert_eq!(normalize_team_template_locale(Some("ko-KR")), "ko");
         assert_eq!(normalize_team_template_locale(Some("fr-CA")), "fr");

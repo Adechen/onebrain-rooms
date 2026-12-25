@@ -9,21 +9,21 @@ members:
 lead_member_id: rehearsal_host
 workflow_steps:
 - title: Set up
-  description: Confirm the report, audience, time slot, goal and any persona calibration notes.
+  description: Confirm the report, audience, time slot, goal, glossary and persona notes; convert a non-Markdown report to text.
 - title: Round 1 questions
-  description: Sub-agents play the boss and manager, then the presenter answers from the material.
+  description: Sub-agents play the boss and manager, the presenter answers, and the host pauses for your stress-test condition.
 - title: Stress test
-  description: Inject a change of conditions and check whether the conclusion still holds.
+  description: Apply the agreed change of conditions and check whether the conclusion still holds.
 - title: Round 2 follow-up
   description: Follow up only on weak answers and on what the stress test broke.
 - title: Debrief
-  description: Write the debrief with open questions, missing data, objections, a cheat sheet and report fixes.
+  description: Write the debrief and the full transcript.
 tier: standard
 enabled: true
 ---
 
 Rehearse a report with a single member.
-- The host starts one sub-agent per persona and gives each only what that persona may see: the boss gets the report, the manager the report and its data, the presenter everything.
-- Sub-agents need a runtime that has them, such as Claude Code; on other runtimes the host plays the three personas itself in separate sections.
+- The host starts one sub-agent per persona and gives each only what that persona may see: the boss gets the report, the manager the report and its data, the presenter everything; all may read `rehearsal/glossary.md`.
+- Sub-agents need a runtime that has them, such as Claude Code; on other runtimes the host plays the personas itself in separate sections.
 - The host stops after round 1 and proposes a stress-test condition; reply to continue or give your own. Ask it to run everything at once to skip the pause.
-- 2 rounds by default; the debrief goes to `rehearsal/report_YYYYMMDD.md`.
+- 2 rounds by default; the host writes `rehearsal/report_YYYYMMDD.md` and `rehearsal/transcript_YYYYMMDD.md`.
