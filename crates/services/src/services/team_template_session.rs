@@ -144,6 +144,30 @@ pub async fn resolve_team_protocol(
         .and_then(|protocol| protocol.content_if_enabled().map(str::to_string)))
 }
 
+/// Credential fields MCP server entries carry: environment variables and
+/// HTTP headers, where keys and tokens live.
+const MCP_CREDENTIAL_FIELDS: [&str; 2] = ["env", "headers"];
+
+/// The member's tools with the credentials removed from every MCP server.
+fn without_mcp_credentials(mut tools_enabled: serde_json::Value) -> serde_json::Value {
+    for key in ["mcpServers", "mcp_servers"] {
+        let Some(servers) = tools_enabled
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        for server in servers.values_mut() {
+            if let Some(server) = server.as_object_mut() {
+                for field in MCP_CREDENTIAL_FIELDS {
+                    server.remove(field);
+                }
+            }
+        }
+    }
+    tools_enabled
+}
+
 /// An unsaved custom template made from a chat as it is now: its members,
 /// what each runs on, its lead and the protocol it runs under. `None` when
 /// the chat does not exist.
@@ -169,12 +193,15 @@ pub async fn template_draft_from_session(
             .or_else(|| non_empty(agent.model_name.as_deref()));
         execution_config.runner_type = None;
         execution_config.model_name = None;
+        // A member's MCP settings hold this machine's keys and paths; a
+        // template is meant to be reused and shared, so they stay behind.
+        execution_config.mcp = None;
         let execution_config = execution_config.normalized();
         let member_id = format!("member_{}", members.len() + 1);
         if session.lead_session_agent_id == Some(session_agent.id) {
             lead_member_id = Some(member_id.clone());
         }
-        let tools_enabled = agent.tools_enabled.0;
+        let tools_enabled = without_mcp_credentials(agent.tools_enabled.0);
         members.push(ChatMemberPreset {
             id: member_id,
             name: session_agent.member_name,
@@ -800,6 +827,13 @@ mod tests {
         );
         assert_eq!(member("manager").runner_type.as_deref(), Some("CODEX"));
         assert_eq!(member("manager").recommended_model, None);
+        assert!(
+            draft.members.iter().all(|member| member
+                .execution_config
+                .as_ref()
+                .is_none_or(|config| config.mcp.is_none())),
+            "MCP settings never reach a template draft"
+        );
         assert_eq!(
             member("presenter").recommended_model.as_deref(),
             Some("gpt-picked")
@@ -810,6 +844,62 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_a_chat_as_a_template_leaves_mcp_credentials_behind() {
+        let pool = pool().await;
+        let created = create_session_from_template(&pool, &rehearsal(), &request(None), None)
+            .await
+            .unwrap();
+        let host = ChatSessionAgent::find_all_for_session(&pool, created.session.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|member| member.member_name == "host")
+            .unwrap();
+        let secret_mcp = serde_json::json!({
+            "servers": { "anytype": { "env": { "API_KEY": "secret-key" } } }
+        });
+        sqlx::query(
+            "UPDATE chat_session_agents SET execution_config = json_set(execution_config, '$.mcp', json(?1)) WHERE id = ?2",
+        )
+        .bind(secret_mcp.to_string())
+        .bind(host.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let tools = serde_json::json!({
+            "mcpServers": {
+                "anytype": {
+                    "command": "npx",
+                    "args": ["-y", "anytype-mcp"],
+                    "env": { "OPENAPI_MCP_HEADERS": "secret-header" },
+                    "headers": { "Authorization": "Bearer secret-token" }
+                }
+            }
+        });
+        sqlx::query("UPDATE chat_agents SET tools_enabled = ?1 WHERE id = ?2")
+            .bind(tools.to_string())
+            .bind(host.agent_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let draft = template_draft_from_session(&pool, created.session.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let text = serde_json::to_string(&draft).unwrap();
+        for secret in ["secret-key", "secret-header", "secret-token"] {
+            assert!(!text.contains(secret), "{secret} leaked into the draft");
+        }
+        let host = draft.members.iter().find(|m| m.name == "host").unwrap();
+        // The server itself is kept, so the template still knows it uses it.
+        assert_eq!(
+            host.tools_enabled["mcpServers"]["anytype"]["command"],
+            "npx"
         );
     }
 }

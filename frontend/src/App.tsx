@@ -1551,8 +1551,11 @@ function WorkspaceLayout() {
   const [isNewGroupOpen, setIsNewGroupOpen] = useState(false);
   const [newGroupTemplateId, setNewGroupTemplateId] = useState<string | null>(null);
   const openNewChat = () => setIsNewGroupOpen(true);
+  // Refs keep the listener below on the current tabs and language.
   const openPageTabRef = useRef(openPageTab);
   openPageTabRef.current = openPageTab;
+  const pageTabLabelRef = useRef(getPageTabLabel);
+  pageTabLabelRef.current = getPageTabLabel;
 
   // The template page asks for a group from a template; a chat's menu asks
   // for the template page to review a draft made from that chat.
@@ -1564,7 +1567,7 @@ function WorkspaceLayout() {
       setIsNewGroupOpen(true);
     };
     const onOpenTemplateDraft = () => {
-      openPageTabRef.current("team-templates", getPageTabLabel("team-templates"));
+      openPageTabRef.current("team-templates", pageTabLabelRef.current("team-templates"));
     };
     window.addEventListener(NEW_GROUP_FROM_TEMPLATE_EVENT, onNewGroupFromTemplate);
     window.addEventListener(OPEN_TEMPLATE_DRAFT_EVENT, onOpenTemplateDraft);
@@ -1572,8 +1575,6 @@ function WorkspaceLayout() {
       window.removeEventListener(NEW_GROUP_FROM_TEMPLATE_EVENT, onNewGroupFromTemplate);
       window.removeEventListener(OPEN_TEMPLATE_DRAFT_EVENT, onOpenTemplateDraft);
     };
-    // getPageTabLabel only reads translations; the ref keeps openPageTab current.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const openCreatedGroup = (sessionId: string) => {
     void refreshSessions().then(() => {

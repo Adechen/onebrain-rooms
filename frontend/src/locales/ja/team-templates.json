@@ -157,7 +157,7 @@
   "teamTemplates.workflow.title": "ワークフロー",
   "teamTemplates.duplicate": "カスタムテンプレートとして複製",
   "teamTemplates.applyToProject": "プロジェクトに適用…",
-  "teamTemplates.applyToProjectHint": "現在のプロジェクトのチームメンバーと協作ルールを置き換えます。",
+  "teamTemplates.applyToProjectHint": "現在のプロジェクトのチームメンバーとチームプロトコルを置き換えます。",
   "teamTemplates.createGroup": "このテンプレートでグループを作成",
   "teamTemplates.copySuffix": "（コピー）"
 }
