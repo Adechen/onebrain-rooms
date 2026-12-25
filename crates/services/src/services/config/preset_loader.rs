@@ -1981,6 +1981,38 @@ Follow the team protocol.
     }
 
     #[test]
+    fn every_built_in_template_has_a_traditional_chinese_version() {
+        let files = PresetLoader::embedded_team_preset_markdown_files()
+            .expect("embedded team markdown files should load");
+        let names = files
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>();
+        for path in names.iter().filter_map(|path| path.strip_prefix("zh/")) {
+            assert!(
+                names.contains(&format!("zh-TW/{path}").as_str()),
+                "zh-TW/{path} is missing, so it would show in Simplified Chinese"
+            );
+        }
+
+        // Characters that only appear in Simplified Chinese.
+        const SIMPLIFIED: [char; 12] = [
+            '团', '队', '计', '划', '审', '验', '证', '据', '设', '实', '运', '发',
+        ];
+        for team in PresetLoader::load_builtin_presets_for_locale(Some("zh-TW")).teams {
+            let shown = std::iter::once(team.name.as_str())
+                .chain(std::iter::once(team.description.as_str()))
+                .chain(team.workflow_steps.iter().map(|step| step.title.as_str()))
+                .collect::<String>();
+            assert!(
+                !shown.chars().any(|ch| SIMPLIFIED.contains(&ch)),
+                "{} still shows Simplified Chinese: {shown}",
+                team.id
+            );
+        }
+    }
+
+    #[test]
     fn report_rehearsal_teams_are_led_by_the_host_in_every_locale() {
         for locale in super::TEAM_TEMPLATE_LOCALES {
             let presets = PresetLoader::load_builtin_presets_for_locale(Some(locale));
@@ -2062,11 +2094,8 @@ Follow the team protocol.
             name_in(&simplified, "report_rehearsal_team"),
             "报告预演团队"
         );
-        // Templates without a Traditional Chinese file keep the Simplified one, not English.
-        assert_eq!(
-            name_in(&traditional, "rapid_bugfix_team"),
-            name_in(&simplified, "rapid_bugfix_team")
-        );
+        assert_eq!(name_in(&traditional, "rapid_bugfix_team"), "快速修復團隊");
+        assert_eq!(name_in(&simplified, "rapid_bugfix_team"), "快速修复团队");
     }
 
     #[test]
