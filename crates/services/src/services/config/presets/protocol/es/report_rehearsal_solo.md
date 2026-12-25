@@ -2,6 +2,7 @@
 id: report_rehearsal_solo
 name: Ensayo de informes (en solitario)
 description: Un solo anfitrión ensaya un informe usando subagentes que hacen de directivo, mánager y suplente.
+starter_prompt: "@host Empieza el ensayo. Informe: ___. Audiencia: ___. Tiempo: ___ minutos. Objetivo: ___."
 workflow_steps:
 - title: Preparación
   description: Confirmar el informe, la audiencia, el tiempo, el objetivo, el glosario y las notas de personajes; convertir a texto un informe que no sea Markdown.

@@ -753,6 +753,9 @@ struct TeamPresetFrontmatter {
     enabled: bool,
     #[serde(default = "default_team_tier")]
     tier: String,
+    /// Text put in the message box of a chat started from this template.
+    #[serde(default)]
+    starter_prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -774,6 +777,7 @@ struct TeamPresetMd {
     team_protocol: String,
     enabled: bool,
     tier: ChatTeamTemplateTier,
+    starter_prompt: Option<String>,
 }
 
 impl TeamPresetMd {
@@ -902,6 +906,23 @@ impl PresetLoader {
             teams,
             team_protocol: None,
         }
+    }
+
+    /// The starter prompt of a built-in team template in the given locale.
+    pub fn builtin_team_starter_prompt(template_id: &str, locale: Option<&str>) -> Option<String> {
+        let locale = normalize_team_template_locale(locale);
+        let files = Self::embedded_team_preset_markdown_files()
+            .ok()?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        files
+            .iter()
+            .filter(|(path, _)| path.starts_with("en/"))
+            .filter_map(|(path, raw)| {
+                Self::localized_team_preset_markdown(&files, path, raw, locale).ok()
+            })
+            .find(|team| team.id == template_id)
+            .and_then(|team| team.starter_prompt)
     }
 
     pub fn load_team_protocol() -> String {
@@ -1151,6 +1172,10 @@ impl PresetLoader {
             team_protocol: body.trim().to_string(),
             enabled: frontmatter.enabled,
             tier: normalize_team_template_tier(&frontmatter.tier, path)?,
+            starter_prompt: frontmatter
+                .starter_prompt
+                .map(|prompt| prompt.trim().to_string())
+                .filter(|prompt| !prompt.is_empty()),
         })
     }
 }
@@ -1236,6 +1261,9 @@ fn validate_localized_team_template(
     localized.lead_member_id = english.lead_member_id.clone();
     localized.enabled = english.enabled;
     localized.tier = english.tier;
+    if localized.starter_prompt.is_none() {
+        localized.starter_prompt = english.starter_prompt.clone();
+    }
     Ok(localized)
 }
 

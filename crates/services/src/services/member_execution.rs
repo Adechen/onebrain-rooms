@@ -498,6 +498,7 @@ mod tests {
             })),
             model_name: Some("legacy-model".to_string()),
             owner_project_id: None,
+            owner_session_id: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }

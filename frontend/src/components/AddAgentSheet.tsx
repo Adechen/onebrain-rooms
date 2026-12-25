@@ -55,7 +55,7 @@ export function AddAgentSheet({ onClose, onCreateGroup }: { onClose: () => void;
     if (!activeSessionId) return;
     setBusy(runner);
     try {
-      const existing = (await chatAgentsApi.list()).find(agent => agent.runner_type === runner && agent.owner_project_id === null);
+      const existing = (await chatAgentsApi.list()).find(agent => agent.runner_type === runner && agent.owner_project_id === null && !agent.owner_session_id);
       const agent = existing ?? await chatAgentsApi.create({
         name: handleFor(runner),
         runner_type: runner,

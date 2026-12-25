@@ -59,6 +59,7 @@ pub mod repo_integration;
 pub mod scheduler;
 pub mod session_worktree;
 pub mod skill_registry;
+pub mod team_template_session;
 pub mod token_alert;
 pub mod workflow;
 pub use workflow::{

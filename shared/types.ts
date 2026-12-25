@@ -310,7 +310,11 @@ skip_default_members?: boolean, };
 
 export type UpdateChatSession = { title: string | null, status: ChatSessionStatus | null, lead_agent_id?: string | null, lead_session_agent_id?: string | null, summary_text: string | null, archive_ref: string | null, last_seen_diff_key: string | null, default_workspace_path: string | null, chat_input_mode?: string | null, worktree_mode?: ChatSessionWorktreeMode, };
 
-export type ChatAgent = { id: string, name: string, runner_type: string, system_prompt: string, tools_enabled: JsonValue, model_name: string | null, owner_project_id: string | null, created_at: string, updated_at: string, };
+export type ChatAgent = { id: string, name: string, runner_type: string, system_prompt: string, tools_enabled: JsonValue, model_name: string | null, owner_project_id: string | null,
+/**
+ * Set for members created for a single chat (from a team template).
+ */
+owner_session_id: string | null, created_at: string, updated_at: string, };
 
 export type CreateChatAgent = { name: string, runner_type: string, system_prompt: string | null, tools_enabled: JsonValue | null, model_name: string | null, owner_project_id?: string, };
 
@@ -1538,6 +1542,25 @@ export enum CommitReviewVerdict { requested = "requested", passed = "passed", ch
 export enum CommitReviewStatus { unreviewed = "unreviewed", pending = "pending", changes_requested = "changes_requested", passed = "passed" }
 
 export enum CommitPushBlock { no_upstream = "no_upstream", several_destinations = "several_destinations", other_destination = "other_destination", too_many_commits = "too_many_commits" }
+
+export type TemplateSessionMemberChoice = {
+/**
+ * `id` of the member in the template.
+ */
+member_id: string, runner_type: string, model_name: string | null, };
+
+export type CreateSessionFromTemplate = { template_id: string, locale: string | null, project_id: string | null, workspace_path: string | null, title: string | null,
+/**
+ * Members to create, each with the AI it runs on. Template members not
+ * listed are left out.
+ */
+members: Array<TemplateSessionMemberChoice>, };
+
+export type CreateSessionFromTemplateResponse = { session: ChatSession,
+/**
+ * Text to put in the message box of the new chat, if the template has one.
+ */
+starter_prompt: string | null, };
 
 export type CommitReviewerState = { reviewer: string, verdict: CommitReviewVerdict, message_id: string | null, at: string,
 /**

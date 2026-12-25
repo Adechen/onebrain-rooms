@@ -552,7 +552,9 @@ export function TeamPage() {
     );
     return agents.filter(
       (agent) =>
-        agent.owner_project_id === null && !memberAgentIds.has(agent.id),
+        agent.owner_project_id === null &&
+        !agent.owner_session_id &&
+        !memberAgentIds.has(agent.id),
     );
   }, [agents, currentProjectMembers]);
   const selectedRuntime = useMemo(

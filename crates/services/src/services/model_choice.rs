@@ -145,6 +145,7 @@ mod tests {
             tools_enabled: Json(serde_json::json!({})),
             model_name: None,
             owner_project_id: None,
+            owner_session_id: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }

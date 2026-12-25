@@ -424,6 +424,31 @@ impl ChatSession {
         Ok(())
     }
 
+    /// The chat's own collaboration protocol, if it replaces the project's.
+    /// `None` means the chat uses the project's protocol; `Some("")` means it
+    /// deliberately has none.
+    pub async fn team_protocol_override(
+        pool: &SqlitePool,
+        id: Uuid,
+    ) -> Result<Option<String>, sqlx::Error> {
+        let has_column = sqlx::query("PRAGMA table_info(chat_sessions)")
+            .fetch_all(pool)
+            .await?
+            .iter()
+            .filter_map(|row| sqlx::Row::try_get::<String, _>(row, "name").ok())
+            .any(|name| name == "template_team_protocol");
+        if !has_column {
+            return Ok(None);
+        }
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT template_team_protocol FROM chat_sessions WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map(Option::flatten)
+    }
+
     pub async fn delete(pool: &SqlitePool, id: Uuid) -> Result<u64, sqlx::Error> {
         // Clear soft references whose foreign keys lack ON DELETE handling
         // (project_work_item_execution_links, project_delivery_records and

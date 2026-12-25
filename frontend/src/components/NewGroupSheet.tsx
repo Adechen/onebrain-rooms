@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, MessageCircle, MessagesSquare, X } from 'lucide-react';
-import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, filesystemApi, sessionAgentsApi } from '@/lib/api';
+import { Folder, LayoutTemplate, MessageCircle, MessagesSquare, X } from 'lucide-react';
+import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, filesystemApi, sessionAgentsApi, teamPresetsApi } from '@/lib/api';
+import { notifyChatInputPrefill } from '@/lib/chatInputPrefill';
+import { defaultTemplateRunners } from '@/lib/templateGroup';
+import type { ChatTeamPreset, TeamPresetSummary } from '../../../shared/types';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { AgentCharacterAvatar } from './AgentCharacterAvatar';
 import { handleFor, runtimeDisplayName } from './AddAgentSheet';
 
-type Kind = 'direct' | 'chat' | 'project';
+type Kind = 'direct' | 'chat' | 'project' | 'template';
 type Runtime = { runner: string; ready: boolean };
 
 /**
@@ -25,6 +28,12 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
   const [folder, setFolder] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const draftSessionId = useRef<string | null>(null);
+  const [templates, setTemplates] = useState<TeamPresetSummary[] | null>(null);
+  const [template, setTemplate] = useState<ChatTeamPreset | null>(null);
+  const [memberRunners, setMemberRunners] = useState<Record<string, string>>({});
+  const [groupName, setGroupName] = useState('');
+  const tw = locale === 'zh-TW';
+  const say = (traditional: string, simplified: string, english: string) => (zh ? (tw ? traditional : simplified) : english);
 
   useEffect(() => {
     agentRuntimeApi.list()
@@ -39,6 +48,27 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
   }, [preferredRunners]);
 
   const ready = useMemo(() => (runtimes ?? []).filter(item => item.ready), [runtimes]);
+
+  useEffect(() => {
+    if (kind !== 'template' || templates !== null) return;
+    teamPresetsApi.list(locale)
+      .then(result => setTemplates(result.teams.filter(team => team.enabled && team.member_count > 0)))
+      .catch(error => {
+        setTemplates([]);
+        showToast(error instanceof Error ? error.message : String(error));
+      });
+  }, [kind, locale, templates, showToast]);
+
+  const pickTemplate = async (id: string) => {
+    try {
+      const detail = await teamPresetsApi.get(id, locale);
+      setTemplate(detail);
+      setGroupName(detail.name);
+      setMemberRunners(defaultTemplateRunners(detail.members, runtimes ?? []));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   const choose = (next: Kind) => {
     setKind(next);
@@ -71,10 +101,47 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
     return names.slice(0, 3).join(zh ? '、' : ', ') + (names.length > 3 ? (zh ? ' 等' : ' and more') : '');
   })();
 
-  const canCreate = selected.length > 0 && (kind !== 'project' || folder !== null) && !busy;
+  const templateMembers = template ? template.members.filter(member => memberRunners[member.id]) : [];
+  const canCreate = !busy && (kind === 'template'
+    ? templateMembers.length > 0
+    : selected.length > 0 && (kind !== 'project' || folder !== null));
+
+  const createFromTemplate = async () => {
+    if (!template) return;
+    setBusy(true);
+    try {
+      const created = await chatSessionsApi.createFromTemplate({
+        template_id: template.id,
+        locale,
+        project_id: selectedProjectId || null,
+        workspace_path: folder,
+        title: groupName.trim() || null,
+        members: templateMembers.map(member => ({
+          member_id: member.id,
+          runner_type: memberRunners[member.id],
+          // The server keeps the template's model while the AI is unchanged.
+          model_name: null,
+        })),
+      });
+      // Stored before the chat opens, so its message box picks it up once.
+      if (created.starter_prompt) {
+        notifyChatInputPrefill({ sessionId: created.session.id, text: created.starter_prompt, mode: 'free' });
+      }
+      onCreated(created.session.id);
+      onClose();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const create = async () => {
     if (!canCreate) return;
+    if (kind === 'template') {
+      await createFromTemplate();
+      return;
+    }
     setBusy(true);
     try {
       const sessionId = draftSessionId.current ?? (await chatSessionsApi.create({
@@ -87,7 +154,7 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
       draftSessionId.current = sessionId;
       const agents = await chatAgentsApi.list();
       for (const runner of selected) {
-        const agent = agents.find(candidate => candidate.runner_type === runner && candidate.owner_project_id === null) ?? await chatAgentsApi.create({
+        const agent = agents.find(candidate => candidate.runner_type === runner && candidate.owner_project_id === null && !candidate.owner_session_id) ?? await chatAgentsApi.create({
           name: handleFor(runner),
           runner_type: runner,
           system_prompt: null,
@@ -109,7 +176,10 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
     { id: 'direct', label: zh ? (locale === 'zh-TW' ? '單聊' : '单聊') : 'Direct', hint: zh ? (locale === 'zh-TW' ? '和一個 Agent 一對一' : '和一个 Agent 一对一') : 'One agent', Icon: MessageCircle },
     { id: 'chat', label: zh ? '聊天群' : 'Chat group', hint: zh ? (locale === 'zh-TW' ? '討論、研究、寫作' : '讨论、调研、写作') : 'Discuss and research', Icon: MessagesSquare },
     { id: 'project', label: zh ? (locale === 'zh-TW' ? '專案群' : '项目群') : 'Project group', hint: zh ? (locale === 'zh-TW' ? '在一個資料夾裡寫程式碼' : '在一个文件夹里写代码') : 'Code in a folder', Icon: Folder },
+    { id: 'template', label: say('從範本', '从模板', 'From template'), hint: say('角色和流程都設定好', '角色和流程都设好', 'Roles and steps set up'), Icon: LayoutTemplate },
   ];
+
+  const runnerOptions = (runtimes ?? []).filter(runtime => runtime.ready);
 
   return (
     <div className="ui-sheet-backdrop" role="dialog" aria-modal="true" aria-label={zh ? '新建' : 'New chat'} onClick={busy ? undefined : onClose}>
@@ -127,6 +197,69 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
           ))}
         </div>
 
+        {kind === 'template' ? (
+          <>
+            <p className="ui-sheet-label">{say('選範本', '选模板', 'Choose a template')}</p>
+            {templates === null ? (
+              <p className="ui-sheet-hint">{say('正在載入範本……', '正在加载模板……', 'Loading templates…')}</p>
+            ) : (
+              <div className="ui-template-list" role="radiogroup" aria-label={say('範本', '模板', 'Templates')}>
+                {templates.map(team => (
+                  <button key={team.id} type="button" role="radio" aria-checked={template?.id === team.id} className="ui-template" disabled={busy} onClick={() => void pickTemplate(team.id)}>
+                    <strong>{team.name}</strong>
+                    <small>{team.description}</small>
+                    <small className="ui-template-count">{say(`${team.member_count} 位成員`, `${team.member_count} 位成员`, `${team.member_count} members`)}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {template && (
+              <>
+                <p className="ui-sheet-label">{say('成員與使用的 AI', '成员与使用的 AI', 'Members and their AI')}</p>
+                {runnerOptions.length === 0 ? (
+                  <p className="ui-sheet-hint">{say('沒有可用的 AI。先在終端機安裝並登入 Claude Code、Codex 或 Gemini CLI。', '没有可用的 AI。先在终端安装并登录 Claude Code、Codex 或 Gemini CLI。', 'No AI is ready. Install and sign in to Claude Code, Codex or Gemini CLI first.')}</p>
+                ) : (
+                  <ul className="ui-template-members">
+                    {template.members.map(member => (
+                      <li key={member.id}>
+                        <span>
+                          <strong>@{member.name}</strong>
+                          {member.id === template.lead_member_id && <small>{say('主持', '主持', 'Lead')}</small>}
+                        </span>
+                        <select
+                          aria-label={say(`${member.name} 使用的 AI`, `${member.name} 使用的 AI`, `AI for ${member.name}`)}
+                          value={memberRunners[member.id] ?? ''}
+                          disabled={busy}
+                          onChange={event => setMemberRunners(current => ({ ...current, [member.id]: event.target.value }))}
+                        >
+                          {runnerOptions.map(runtime => (
+                            <option key={runtime.runner} value={runtime.runner}>
+                              {runtimeDisplayName(runtime.runner)}{runtime.runner === member.runner_type ? say('（建議）', '（推荐）', ' (suggested)') : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {template.workflow_steps.length > 0 && (
+                  <ol className="ui-template-steps">
+                    {template.workflow_steps.map(step => <li key={step.title}>{step.title}</li>)}
+                  </ol>
+                )}
+
+                <p className="ui-sheet-label">{say('群名稱', '群名称', 'Group name')}</p>
+                <input className="ui-template-name" value={groupName} disabled={busy} onChange={event => setGroupName(event.target.value)} />
+
+                <p className="ui-sheet-label">{say('資料夾（選填）', '文件夹（选填）', 'Folder (optional)')}</p>
+                <button type="button" className="ui-folder" disabled={busy} onClick={() => void pickFolder()}>
+                  <Folder size={16} />{folder ?? say('選擇資料夾…', '选择文件夹…', 'Choose a folder…')}
+                </button>
+              </>
+            )}
+          </>
+        ) : (<>
         <p className="ui-sheet-label">{kind === 'direct' ? (zh ? (locale === 'zh-TW' ? '選一個成員' : '选一个成员') : 'Choose one agent') : (zh ? (locale === 'zh-TW' ? '選成員' : '选成员') : 'Choose agents')}</p>
         {runtimes === null ? (
           <p className="ui-sheet-hint">{zh ? (locale === 'zh-TW' ? '正在查詢已安裝的 Agent……' : '正在查找已安装的 Agent……') : 'Looking for installed agents…'}</p>
@@ -146,6 +279,8 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
           </div>
         )}
 
+        </>)}
+
         {kind === 'project' && (
           <>
             <p className="ui-sheet-label">{zh ? (locale === 'zh-TW' ? '專案資料夾' : '项目文件夹') : 'Project folder'}</p>
@@ -156,7 +291,7 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
         )}
 
         <button type="button" className="ui-sheet-primary" disabled={!canCreate} onClick={() => void create()}>
-          {busy ? '…' : kind === 'direct' ? (zh ? (locale === 'zh-TW' ? '開始聊天' : '开始聊天') : 'Start chat') : (zh ? '建群' : 'Create group')}
+          {busy ? '…' : kind === 'template' ? say('用範本建群', '用模板建群', 'Create from template') : kind === 'direct' ? (zh ? (locale === 'zh-TW' ? '開始聊天' : '开始聊天') : 'Start chat') : (zh ? '建群' : 'Create group')}
         </button>
       </div>
     </div>

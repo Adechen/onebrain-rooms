@@ -203,6 +203,8 @@ import type {
   CommitReviewOverview,
   MarkCommitReviewRequest,
   PushReviewedCommitsRequest,
+  CreateSessionFromTemplate,
+  CreateSessionFromTemplateResponse,
 } from "../../../shared/types";
 import {
   ApiError,
@@ -1182,6 +1184,16 @@ export const chatSessionsApi = {
       body: JSON.stringify(data),
     });
     return handleApiResponse<BackendChatSession>(r);
+  },
+  /** Start a chat from a team template, with its own members and protocol. */
+  createFromTemplate: async (
+    data: CreateSessionFromTemplate,
+  ): Promise<CreateSessionFromTemplateResponse> => {
+    const r = await makeRequest("/api/chat/sessions/from-template", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    return handleApiResponse<CreateSessionFromTemplateResponse>(r);
   },
   validateWorkspacePath: async (
     workspacePath: string,

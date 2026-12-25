@@ -2749,17 +2749,12 @@ impl ChatRunner {
                 Some(format!("member_count={}", session_agents.len())),
             );
             let session = ChatSession::find_by_id(&self.db.pool, session_id).await?;
-            let team_protocol =
-                if let Some(project_id) = session.as_ref().and_then(|session| session.project_id) {
-                    db::models::project_team_protocol::ProjectTeamProtocol::find_by_project(
-                        &self.db.pool,
-                        project_id,
-                    )
-                    .await?
-                    .and_then(|protocol| protocol.content_if_enabled().map(str::to_string))
-                } else {
-                    None
-                };
+            let team_protocol = crate::services::team_template_session::resolve_team_protocol(
+                &self.db.pool,
+                session_id,
+                session.as_ref().and_then(|session| session.project_id),
+            )
+            .await?;
             // Agents that never ask OneBrain before running a tool cannot be
             // stopped by the rules, so they are at least told about them.
             let deny_rules = crate::services::approvals::policy::load_rules_for_scope(

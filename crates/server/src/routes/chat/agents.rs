@@ -124,6 +124,7 @@ mod tests {
             tools_enabled: sqlx::types::Json(tools_enabled),
             model_name: model_name.map(str::to_string),
             owner_project_id: None,
+            owner_session_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

@@ -2,6 +2,7 @@
 id: report_rehearsal_solo
 name: 报告预演（单人版）
 description: 由一位主持人以子代理扮演老板、主管和代言人来预演报告。
+starter_prompt: "@host 开始预演。报告：___。听众：___。时长：___ 分钟。目标：___。"
 workflow_steps:
 - title: 准备
   description: 确认报告、听众、时长、目标、术语表与人设资料；非 Markdown 报告先转成文字。

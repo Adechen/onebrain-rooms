@@ -2,6 +2,7 @@
 id: report_rehearsal_solo
 name: Report Rehearsal (Solo)
 description: One host rehearses a report by running the boss, manager and presenter as sub-agents.
+starter_prompt: "@host Start the rehearsal. Report: ___. Audience: ___. Time slot: ___ minutes. Goal: ___."
 members:
 - preset_id: rehearsal_host
   id: rehearsal_host

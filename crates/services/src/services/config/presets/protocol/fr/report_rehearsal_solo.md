@@ -2,6 +2,7 @@
 id: report_rehearsal_solo
 name: Répétition de rapport (solo)
 description: Un seul hôte répète un rapport en faisant jouer la direction, le manager et le remplaçant par des sous-agents.
+starter_prompt: "@host Lance la répétition. Rapport : ___. Auditoire : ___. Durée : ___ minutes. Objectif : ___."
 workflow_steps:
 - title: Préparation
   description: Confirmer le rapport, l'auditoire, la durée, l'objectif, le glossaire et les notes de personas ; convertir en texte un rapport non Markdown.

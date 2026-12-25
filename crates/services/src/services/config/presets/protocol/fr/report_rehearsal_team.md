@@ -2,6 +2,7 @@
 id: report_rehearsal_team
 name: Équipe de répétition de rapport
 description: Répétez un rapport avant la vraie réunion avec une IA qui joue la direction, le manager et votre remplaçant.
+starter_prompt: "@host Lance la répétition. Rapport : ___. Auditoire : ___. Durée : ___ minutes. Objectif : ___."
 workflow_steps:
 - title: Préparation
   description: Confirmer le rapport, l'auditoire, la durée, l'objectif, le glossaire et les notes de personas ; convertir en texte un rapport non Markdown.

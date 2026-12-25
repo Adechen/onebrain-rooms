@@ -2,6 +2,7 @@
 id: report_rehearsal_team
 name: Equipo de ensayo de informes
 description: Ensaya un informe antes de la reunión real con una IA que hace de directivo, de mánager y de tu suplente.
+starter_prompt: "@host Empieza el ensayo. Informe: ___. Audiencia: ___. Tiempo: ___ minutos. Objetivo: ___."
 workflow_steps:
 - title: Preparación
   description: Confirmar el informe, la audiencia, el tiempo, el objetivo, el glosario y las notas de personajes; convertir a texto un informe que no sea Markdown.

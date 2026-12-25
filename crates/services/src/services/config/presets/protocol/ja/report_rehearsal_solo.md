@@ -2,6 +2,7 @@
 id: report_rehearsal_solo
 name: 報告リハーサル（ソロ）
 description: 1 人のホストがサブエージェントで上司・マネージャー・代理を演じて報告をリハーサルします。
+starter_prompt: "@host リハーサルを始めてください。報告：___。聞き手：___。持ち時間：___ 分。目的：___。"
 workflow_steps:
 - title: 準備
   description: 報告、聞き手、持ち時間、目的、用語集とペルソナメモを確認し、Markdown 以外の報告はテキストに変換する。

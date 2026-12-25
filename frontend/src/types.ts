@@ -1015,6 +1015,8 @@ export interface BackendChatAgent {
   tools_enabled: JsonValue;
   model_name: string | null;
   owner_project_id: string | null;
+  /** Set for members created for one chat from a team template. */
+  owner_session_id?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -6,10 +6,7 @@ use axum::{
     response::Json as ResponseJson,
     routing::get,
 };
-use db::models::{
-    chat_session::ChatSession, member_execution_config::MemberExecutionConfig,
-    project_team_protocol::ProjectTeamProtocol,
-};
+use db::models::{chat_session::ChatSession, member_execution_config::MemberExecutionConfig};
 use deployment::Deployment;
 use executors::{
     executors::{BaseCodingAgent, CodingAgent},
@@ -205,6 +202,46 @@ pub async fn get_team_preset(
     Ok(ResponseJson(ApiResponse::success(team)))
 }
 
+/// Start a chat from a team template, with its own members and protocol.
+pub async fn create_session_from_template(
+    State(deployment): State<DeploymentImpl>,
+    Json(payload): Json<services::services::team_template_session::CreateSessionFromTemplate>,
+) -> Result<
+    ResponseJson<
+        ApiResponse<services::services::team_template_session::CreateSessionFromTemplateResponse>,
+    >,
+    ApiError,
+> {
+    use services::services::team_template_session::{
+        TemplateSessionError, create_session_from_template as create,
+    };
+
+    let id = validate_preset_id(&payload.template_id, "Team preset ID")?;
+    let template = {
+        let config = deployment.config().read().await;
+        let catalog = TeamTemplateCatalogService::new(deployment.db().pool.clone(), config_path());
+        catalog
+            .get_template(&config, &id, payload.locale.as_deref())
+            .await?
+            .ok_or_else(|| ApiError::BadRequest(format!("Team preset not found: {id}")))?
+    };
+    let starter_prompt = if template.is_builtin {
+        services::services::team_template_session::builtin_starter_prompt(
+            &id,
+            payload.locale.as_deref(),
+        )
+    } else {
+        None
+    };
+    let response = create(&deployment.db().pool, &template, &payload, starter_prompt)
+        .await
+        .map_err(|error| match error {
+            TemplateSessionError::Invalid(message) => ApiError::BadRequest(message),
+            TemplateSessionError::Database(error) => ApiError::Database(error),
+        })?;
+    Ok(ResponseJson(ApiResponse::success(response)))
+}
+
 pub async fn create_team_preset(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<CreateTeamPresetRequest>,
@@ -265,13 +302,12 @@ pub async fn create_preset_snapshot(
     let requested_overwrite_strategy = payload
         .overwrite_strategy
         .unwrap_or(PresetSnapshotOverwriteStrategy::FailIfExists);
-    let team_protocol = if let Some(project_id) = session.project_id {
-        ProjectTeamProtocol::find_by_project(&deployment.db().pool, project_id)
-            .await?
-            .and_then(|protocol| protocol.content_if_enabled().map(str::to_string))
-    } else {
-        None
-    };
+    let team_protocol = services::services::team_template_session::resolve_team_protocol(
+        &deployment.db().pool,
+        session.id,
+        session.project_id,
+    )
+    .await?;
 
     let mut config_guard = deployment.config().write().await;
     let mut next_config = config_guard.clone();

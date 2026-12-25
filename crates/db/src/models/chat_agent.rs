@@ -15,6 +15,10 @@ pub struct ChatAgent {
     pub tools_enabled: sqlx::types::Json<serde_json::Value>,
     pub model_name: Option<String>,
     pub owner_project_id: Option<Uuid>,
+    /// Set for members created for a single chat (from a team template).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub owner_session_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -52,6 +56,7 @@ fn normalize_agent_name(name: &str) -> String {
 impl ChatAgent {
     pub async fn find_all(pool: &SqlitePool) -> Result<Vec<Self>, sqlx::Error> {
         let owner_expr = owner_project_expr(pool).await?;
+        let owner_session_expr = owner_session_expr(pool).await?;
         sqlx::query_as::<_, ChatAgent>(&format!(
             r#"SELECT id,
                       name,
@@ -60,6 +65,7 @@ impl ChatAgent {
                       tools_enabled,
                       model_name,
                       {owner_expr} AS owner_project_id,
+                      {owner_session_expr} AS owner_session_id,
                       created_at,
                       updated_at
                FROM chat_agents
@@ -74,6 +80,7 @@ impl ChatAgent {
         project_id: Option<Uuid>,
     ) -> Result<Vec<Self>, sqlx::Error> {
         let owner_expr = owner_project_expr(pool).await?;
+        let owner_session_expr = owner_session_expr(pool).await?;
         let Some(project_id) = project_id else {
             return Self::find_all(pool).await;
         };
@@ -90,6 +97,7 @@ impl ChatAgent {
                       tools_enabled,
                       model_name,
                       {owner_expr} AS owner_project_id,
+                      {owner_session_expr} AS owner_session_id,
                       created_at,
                       updated_at
                FROM chat_agents
@@ -104,6 +112,7 @@ impl ChatAgent {
 
     pub async fn find_by_id(pool: &SqlitePool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         let owner_expr = owner_project_expr(pool).await?;
+        let owner_session_expr = owner_session_expr(pool).await?;
         sqlx::query_as::<_, ChatAgent>(&format!(
             r#"SELECT id,
                       name,
@@ -112,6 +121,7 @@ impl ChatAgent {
                       tools_enabled,
                       model_name,
                       {owner_expr} AS owner_project_id,
+                      {owner_session_expr} AS owner_session_id,
                       created_at,
                       updated_at
                FROM chat_agents
@@ -124,6 +134,7 @@ impl ChatAgent {
 
     pub async fn find_by_name(pool: &SqlitePool, name: &str) -> Result<Option<Self>, sqlx::Error> {
         let owner_expr = owner_project_expr(pool).await?;
+        let owner_session_expr = owner_session_expr(pool).await?;
         sqlx::query_as::<_, ChatAgent>(&format!(
             r#"SELECT id,
                       name,
@@ -132,6 +143,7 @@ impl ChatAgent {
                       tools_enabled,
                       model_name,
                       {owner_expr} AS owner_project_id,
+                      {owner_session_expr} AS owner_session_id,
                       created_at,
                       updated_at
                FROM chat_agents
@@ -157,7 +169,8 @@ impl ChatAgent {
         let tools_enabled_json = sqlx::types::Json(tools_enabled);
 
         if chat_agents_has_owner_project_id(pool).await? {
-            return sqlx::query_as::<_, ChatAgent>(
+            let owner_session_expr = owner_session_expr(pool).await?;
+            return sqlx::query_as::<_, ChatAgent>(&format!(
                 r#"INSERT INTO chat_agents (
                        id,
                        name,
@@ -175,9 +188,10 @@ impl ChatAgent {
                              tools_enabled,
                              model_name,
                              owner_project_id,
+                             {owner_session_expr} AS owner_session_id,
                              created_at,
-                             updated_at"#,
-            )
+                             updated_at"#
+            ))
             .bind(id)
             .bind(name.clone())
             .bind(data.runner_type.clone())
@@ -199,6 +213,7 @@ impl ChatAgent {
                          tools_enabled,
                          model_name,
                          NULL AS owner_project_id,
+                         NULL AS owner_session_id,
                          created_at,
                          updated_at"#,
         )
@@ -237,6 +252,7 @@ impl ChatAgent {
         let tools_enabled_json = sqlx::types::Json(tools_enabled);
 
         let owner_expr = owner_project_expr(pool).await?;
+        let owner_session_expr = owner_session_expr(pool).await?;
         sqlx::query_as::<_, ChatAgent>(&format!(
             r#"UPDATE chat_agents
                SET name = ?2,
@@ -253,6 +269,7 @@ impl ChatAgent {
                          tools_enabled,
                          model_name,
                          {owner_expr} AS owner_project_id,
+                      {owner_session_expr} AS owner_session_id,
                          created_at,
                          updated_at"#
         ))
@@ -282,6 +299,24 @@ async fn chat_agents_has_owner_project_id(pool: &SqlitePool) -> Result<bool, sql
         .iter()
         .filter_map(|row| row.try_get::<String, _>("name").ok())
         .any(|name| name == "owner_project_id"))
+}
+
+async fn chat_agents_has_column(pool: &SqlitePool, column: &str) -> Result<bool, sqlx::Error> {
+    let rows = sqlx::query("PRAGMA table_info(chat_agents)")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("name").ok())
+        .any(|name| name == column))
+}
+
+async fn owner_session_expr(pool: &SqlitePool) -> Result<&'static str, sqlx::Error> {
+    Ok(if chat_agents_has_column(pool, "owner_session_id").await? {
+        "owner_session_id"
+    } else {
+        "NULL"
+    })
 }
 
 async fn owner_project_expr(pool: &SqlitePool) -> Result<&'static str, sqlx::Error> {

@@ -2,6 +2,7 @@
 id: report_rehearsal_team
 name: Report Rehearsal Team
 description: Rehearse a report with an AI boss, manager and stand-in presenter before the real meeting.
+starter_prompt: "@host Start the rehearsal. Report: ___. Audience: ___. Time slot: ___ minutes. Goal: ___."
 members:
 - preset_id: rehearsal_host
   id: rehearsal_host

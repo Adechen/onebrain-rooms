@@ -2,6 +2,7 @@
 id: report_rehearsal_team
 name: 报告预演团队
 description: 在正式会议前，由 AI 扮演老板、主管和你的代言人预演报告。
+starter_prompt: "@host 开始预演。报告：___。听众：___。时长：___ 分钟。目标：___。"
 workflow_steps:
 - title: 准备
   description: 确认报告、听众、时长、目标、术语表与人设资料；非 Markdown 报告先转成文字。

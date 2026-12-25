@@ -450,6 +450,7 @@ mod tests {
             tools_enabled: Json(serde_json::json!({})),
             model_name: None,
             owner_project_id: None,
+            owner_session_id: None,
             created_at: now,
             updated_at: now,
         };
@@ -734,6 +735,7 @@ mod tests {
             })),
             model_name: Some("gpt-5-codex".to_string()),
             owner_project_id: None,
+            owner_session_id: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

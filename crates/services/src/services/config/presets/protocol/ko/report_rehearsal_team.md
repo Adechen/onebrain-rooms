@@ -2,6 +2,7 @@
 id: report_rehearsal_team
 name: 보고 리허설 팀
 description: 실제 회의 전에 AI가 임원, 매니저, 발표 대리인을 맡아 보고를 리허설합니다.
+starter_prompt: "@host 리허설을 시작해 주세요. 보고서: ___. 청중: ___. 발표 시간: ___분. 목표: ___."
 workflow_steps:
 - title: 준비
   description: 보고서, 청중, 발표 시간, 목표, 용어집과 페르소나 메모를 확인하고 Markdown이 아닌 보고서는 텍스트로 변환합니다.
