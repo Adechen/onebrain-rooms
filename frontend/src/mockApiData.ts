@@ -552,6 +552,13 @@ export const mockShellOptions: ShellOptionsMock = {
   projectManagementItems: [],
   systemItems: [
     {
+      id: 'team-templates',
+      label: 'Team templates',
+      icon: 'users',
+      helper: 'Browse team templates and start a group from one.',
+      targetPage: 'team-templates',
+    },
+    {
       id: 'agent-runtime',
       label: 'Agent runtime',
       icon: 'bot',

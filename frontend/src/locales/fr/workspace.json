@@ -446,5 +446,7 @@
   "sidebar.saveFolderName": "Save folder name",
   "sidebar.inbox.filter.all": "Tout",
   "sidebar.inbox.filter.actionable": "À traiter ({count})",
-  "sidebar.inbox.emptyActionable": "Rien ne vous attend"
+  "sidebar.inbox.emptyActionable": "Rien ne vous attend",
+  "sidebar.saveAsTemplate": "Enregistrer comme modèle",
+  "sidebar.saveAsTemplateFailed": "Impossible d'enregistrer comme modèle"
 }

@@ -37,6 +37,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         )
         .route("/restore", axum::routing::post(sessions::restore_session))
         .route("/pin", axum::routing::post(sessions::pin_session))
+        .route("/template-draft", get(presets::session_template_draft))
         .route("/unpin", axum::routing::post(sessions::unpin_session))
         .route("/stream", get(sessions::stream_session_ws))
         .route("/runtime", get(runtime::get_session_runtime_snapshot))

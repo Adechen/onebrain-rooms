@@ -446,5 +446,7 @@
   "sidebar.saveFolderName": "Save folder name",
   "sidebar.inbox.filter.all": "Todo",
   "sidebar.inbox.filter.actionable": "Pendiente de mí ({count})",
-  "sidebar.inbox.emptyActionable": "Nada espera tu respuesta"
+  "sidebar.inbox.emptyActionable": "Nada espera tu respuesta",
+  "sidebar.saveAsTemplate": "Guardar como plantilla",
+  "sidebar.saveAsTemplateFailed": "No se pudo guardar como plantilla"
 }

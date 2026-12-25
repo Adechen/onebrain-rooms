@@ -592,10 +592,15 @@ check(
     rootElement.textContent?.includes('中文团队') === true,
   uiRequests,
 );
-const useTemplateButton = Array.from(rootElement.querySelectorAll('button')).find(
-  (button) => button.textContent?.includes('Use template'),
+const createGroupButton = Array.from(rootElement.querySelectorAll('button')).find(
+  (button) => button.textContent?.includes('Start a group from this template'),
 );
-if (!useTemplateButton) throw new Error('Use template button did not render.');
+check('the main action starts a group from the template', Boolean(createGroupButton));
+// Replacing the project's team is the secondary action now.
+const useTemplateButton = Array.from(rootElement.querySelectorAll('button')).find(
+  (button) => button.textContent?.includes('Apply to project'),
+);
+if (!useTemplateButton) throw new Error('Apply to project button did not render.');
 await act(async () => {
   useTemplateButton.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   await flushUi();

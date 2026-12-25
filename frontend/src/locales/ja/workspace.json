@@ -446,5 +446,7 @@
   "sidebar.saveFolderName": "Save folder name",
   "sidebar.inbox.filter.all": "すべて",
   "sidebar.inbox.filter.actionable": "対応待ち（{count}）",
-  "sidebar.inbox.emptyActionable": "対応待ちの項目はありません"
+  "sidebar.inbox.emptyActionable": "対応待ちの項目はありません",
+  "sidebar.saveAsTemplate": "テンプレートとして保存",
+  "sidebar.saveAsTemplateFailed": "テンプレートとして保存できませんでした"
 }

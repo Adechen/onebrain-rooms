@@ -154,5 +154,10 @@
   "teamTemplates.workflow.removeStep": "ワークフローのステップを削除",
   "teamTemplates.workflow.stepDescription": "ステップの説明を追加...",
   "teamTemplates.workflow.stepTitle": "ステップ名",
-  "teamTemplates.workflow.title": "ワークフロー"
+  "teamTemplates.workflow.title": "ワークフロー",
+  "teamTemplates.duplicate": "カスタムテンプレートとして複製",
+  "teamTemplates.applyToProject": "プロジェクトに適用…",
+  "teamTemplates.applyToProjectHint": "現在のプロジェクトのチームメンバーと協作ルールを置き換えます。",
+  "teamTemplates.createGroup": "このテンプレートでグループを作成",
+  "teamTemplates.copySuffix": "（コピー）"
 }

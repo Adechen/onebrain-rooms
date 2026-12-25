@@ -23,6 +23,17 @@ import { getTauriAppWindow, getTauriInvoke } from "@/lib/tauriBridge";
 import { WorkflowWorkspace } from "@/components/WorkflowWorkspace";
 import { CreateAgentSessionModal } from "@/components/CreateAgentSessionModal";
 import { NewGroupSheet } from "@/components/NewGroupSheet";
+import {
+  NEW_GROUP_FROM_TEMPLATE_EVENT,
+  OPEN_TEMPLATE_DRAFT_EVENT,
+} from "@/lib/templateNavigation";
+
+// Loaded on first visit: the template page is large and rarely opened.
+const TeamTemplatesPage = React.lazy(() =>
+  import("@/pages/TeamTemplatesPage").then((module) => ({
+    default: module.TeamTemplatesPage,
+  })),
+);
 import { NotificationToast } from "@/components/NotificationToast";
 import {
   ProjectSidebar,
@@ -1099,6 +1110,12 @@ function WorkspaceLayout() {
         return <AgentsPage />;
       case "brain":
         return <BrainPage />;
+      case "team-templates":
+        return (
+          <React.Suspense fallback={null}>
+            <TeamTemplatesPage />
+          </React.Suspense>
+        );
       case "workspace":
       default:
         if (welcomeSessionId === activeSessionId ||
@@ -1532,7 +1549,32 @@ function WorkspaceLayout() {
   };
 
   const [isNewGroupOpen, setIsNewGroupOpen] = useState(false);
+  const [newGroupTemplateId, setNewGroupTemplateId] = useState<string | null>(null);
   const openNewChat = () => setIsNewGroupOpen(true);
+  const openPageTabRef = useRef(openPageTab);
+  openPageTabRef.current = openPageTab;
+
+  // The template page asks for a group from a template; a chat's menu asks
+  // for the template page to review a draft made from that chat.
+  useEffect(() => {
+    const onNewGroupFromTemplate = (event: Event) => {
+      const templateId = (event as CustomEvent<string>).detail;
+      if (!templateId) return;
+      setNewGroupTemplateId(templateId);
+      setIsNewGroupOpen(true);
+    };
+    const onOpenTemplateDraft = () => {
+      openPageTabRef.current("team-templates", getPageTabLabel("team-templates"));
+    };
+    window.addEventListener(NEW_GROUP_FROM_TEMPLATE_EVENT, onNewGroupFromTemplate);
+    window.addEventListener(OPEN_TEMPLATE_DRAFT_EVENT, onOpenTemplateDraft);
+    return () => {
+      window.removeEventListener(NEW_GROUP_FROM_TEMPLATE_EVENT, onNewGroupFromTemplate);
+      window.removeEventListener(OPEN_TEMPLATE_DRAFT_EVENT, onOpenTemplateDraft);
+    };
+    // getPageTabLabel only reads translations; the ref keeps openPageTab current.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const openCreatedGroup = (sessionId: string) => {
     void refreshSessions().then(() => {
       replaceActiveTab(createSessionTab(sessionId));
@@ -2243,8 +2285,10 @@ function WorkspaceLayout() {
       {isNewGroupOpen && (
         <NewGroupSheet
           preferredRunners={welcomeGroup?.runners}
+          initialTemplateId={newGroupTemplateId ?? undefined}
           onClose={() => {
             setIsNewGroupOpen(false);
+            setNewGroupTemplateId(null);
             setWelcomeGroup(null);
           }}
           onCreated={sessionId => {

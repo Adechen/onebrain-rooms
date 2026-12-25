@@ -1,7 +1,9 @@
 import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, Eraser, LoaderCircle, Pencil, Pin, Trash2, X } from 'lucide-react';
+import { Archive, Eraser, LayoutTemplate, LoaderCircle, Pencil, Pin, Trash2, X } from 'lucide-react';
+import { chatSessionsApi } from '@/lib/api';
+import { openTemplateDraft } from '@/lib/templateNavigation';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { useAppScale } from '@/context/AppScaleContext';
 import type { Session } from '@/types';
@@ -10,7 +12,7 @@ import type { Session } from '@/types';
 export type SessionMenuAnchor = { session: Session; x: number; y: number };
 
 const MENU_WIDTH = 180;
-const MENU_HEIGHT = 204;
+const MENU_HEIGHT = 236;
 
 const itemClass =
   'flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-[var(--ink-muted)] transition hover:bg-[var(--surface-1)] hover:text-[var(--ink)] focus-visible:bg-[var(--surface-1)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50';
@@ -25,7 +27,7 @@ export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnc
   const { t, renameSession, pinSession, archiveSession, deleteSession, clearSessionHistory } = useWorkspace();
   const appScale = useAppScale();
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [busy, setBusy] = useState<'pin' | 'archive' | null>(null);
+  const [busy, setBusy] = useState<'pin' | 'archive' | 'template' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Session | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
@@ -42,6 +44,21 @@ export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnc
     return value && value !== key ? value : fallback;
   };
   const errorText = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
+
+  // The group's members, lead and protocol open in the template editor,
+  // where they are reviewed and saved; nothing is saved from here.
+  const saveAsTemplate = async (session: Session) => {
+    setBusy('template');
+    setActionError(null);
+    try {
+      openTemplateDraft(await chatSessionsApi.templateDraft(session.id));
+      onClose();
+    } catch (error) {
+      setActionError(errorText(error, tr('sidebar.saveAsTemplateFailed', 'Could not save as a template')));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const portalTarget = appScale.portalRoot ?? (typeof document === 'undefined' ? null : document.body);
   const scale = appScale.enabled && portalTarget === appScale.portalRoot ? appScale.scale : 1;
@@ -203,6 +220,10 @@ export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnc
         <button type="button" role="menuitem" className={itemClass} disabled={Boolean(busy)} onClick={() => void runMenuAction('archive', session)}>
           {busy === 'archive' ? <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--primary)]" /> : <Archive className="h-3.5 w-3.5 shrink-0 text-[var(--ink-tertiary)]" />}
           {busy === 'archive' ? tr('sidebar.archivingSession', 'Archiving...') : tr('sidebar.archiveSession', 'Archive')}
+        </button>
+        <button type="button" role="menuitem" className={itemClass} disabled={Boolean(busy)} onClick={() => void saveAsTemplate(session)}>
+          {busy === 'template' ? <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--primary)]" /> : <LayoutTemplate className="h-3.5 w-3.5 shrink-0 text-[var(--ink-tertiary)]" />}
+          {tr('sidebar.saveAsTemplate', 'Save as template')}
         </button>
         <div className="my-1 border-t border-[var(--hairline)]" />
         <button

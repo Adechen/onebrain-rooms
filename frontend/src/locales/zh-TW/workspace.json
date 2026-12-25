@@ -446,5 +446,7 @@
   "createSession.worktreeRequiresGit": "需要 Git 工作區",
   "sidebar.inbox.filter.all": "全部",
   "sidebar.inbox.filter.actionable": "等我處理（{count}）",
-  "sidebar.inbox.emptyActionable": "目前沒有等你處理的項目"
+  "sidebar.inbox.emptyActionable": "目前沒有等你處理的項目",
+  "sidebar.saveAsTemplate": "另存為範本",
+  "sidebar.saveAsTemplateFailed": "無法另存為範本"
 }

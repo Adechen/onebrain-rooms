@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { activeTemplateMembers, defaultTemplateRunners, sameRunners } from './templateGroup';
+import type { ChatTeamPreset } from '../../../shared/types';
+import { activeTemplateMembers, copyAsCustomTemplate, defaultTemplateRunners, sameRunners } from './templateGroup';
 
 const members = [
   { id: 'host', runner_type: 'CLAUDE_CODE' },
@@ -44,5 +45,30 @@ assert.deepEqual(activeTemplateMembers(withDisabled).map(member => member.id), [
 
 assert.equal(sameRunners({ a: 'X', b: 'Y' }, { b: 'Y', a: 'X' }), true);
 assert.equal(sameRunners({ a: 'X' }, { a: 'X', b: 'Y' }), false);
+
+let next = 0;
+const builtin = {
+  id: 'report_rehearsal_team',
+  name: '報告預演團隊',
+  is_builtin: true,
+  enabled: false,
+  lead_member_id: 'host',
+  members: [
+    { id: 'host', name: 'host', is_builtin: true },
+    { id: 'boss', name: 'boss', is_builtin: true },
+  ],
+} as unknown as ChatTeamPreset;
+const copy = copyAsCustomTemplate(builtin, '（副本）', () => `id${++next}`);
+assert.equal(copy.name, '報告預演團隊（副本）');
+assert.equal(copy.is_builtin, false);
+assert.equal(copy.enabled, true);
+assert.notEqual(copy.id, builtin.id);
+assert.ok(copy.members.every(member => !member.is_builtin && member.id.startsWith('id')));
+assert.equal(
+  copy.members.find(member => member.id === copy.lead_member_id)?.name,
+  'host',
+  'the lead stays on the same member',
+);
+assert.equal(builtin.members[0].id, 'host', 'the original is left alone');
 
 console.log('templateGroup tests passed');

@@ -446,5 +446,7 @@
   "createSession.worktreeRequiresGit": "Requires a Git workspace",
   "sidebar.inbox.filter.all": "All",
   "sidebar.inbox.filter.actionable": "Needs me ({count})",
-  "sidebar.inbox.emptyActionable": "Nothing is waiting for you"
+  "sidebar.inbox.emptyActionable": "Nothing is waiting for you",
+  "sidebar.saveAsTemplate": "Save as template",
+  "sidebar.saveAsTemplateFailed": "Could not save as a template"
 }

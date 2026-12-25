@@ -242,6 +242,28 @@ pub async fn create_session_from_template(
     Ok(ResponseJson(ApiResponse::success(response)))
 }
 
+/// An unsaved custom template made from this chat's current members, lead
+/// and protocol, for the template editor to review and save.
+pub async fn session_template_draft(
+    State(deployment): State<DeploymentImpl>,
+    axum::extract::Extension(session): axum::extract::Extension<
+        db::models::chat_session::ChatSession,
+    >,
+) -> Result<ResponseJson<ApiResponse<ChatTeamPreset>>, ApiError> {
+    let draft = services::services::team_template_session::template_draft_from_session(
+        &deployment.db().pool,
+        session.id,
+    )
+    .await?
+    .ok_or_else(|| ApiError::BadRequest("Chat not found".to_string()))?;
+    if draft.members.is_empty() {
+        return Err(ApiError::BadRequest(
+            "This chat has no members to save as a template.".to_string(),
+        ));
+    }
+    Ok(ResponseJson(ApiResponse::success(draft)))
+}
+
 pub async fn create_team_preset(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<CreateTeamPresetRequest>,

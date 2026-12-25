@@ -1,4 +1,4 @@
-import type { ChatMemberPreset } from '../../../shared/types';
+import type { ChatMemberPreset, ChatTeamPreset } from '../../../shared/types';
 
 export type TemplateRuntime = { runner: string; ready: boolean };
 type TemplateMember = Pick<ChatMemberPreset, 'id' | 'runner_type'> & { enabled?: boolean };
@@ -33,4 +33,31 @@ export const defaultTemplateRunners = (
 export const sameRunners = (left: Record<string, string>, right: Record<string, string>): boolean => {
   const keys = Object.keys(left);
   return keys.length === Object.keys(right).length && keys.every(key => left[key] === right[key]);
+};
+
+/**
+ * An editable custom copy of a template: new ids for it and its members, the
+ * lead kept on the same member, nothing marked built-in.
+ */
+export const copyAsCustomTemplate = (
+  template: ChatTeamPreset,
+  nameSuffix: string,
+  newId: () => string,
+): ChatTeamPreset => {
+  const ids = new Map(template.members.map((member) => [member.id, newId()]));
+  return {
+    ...template,
+    id: newId(),
+    name: template.name + nameSuffix,
+    is_builtin: false,
+    enabled: true,
+    members: template.members.map((member) => ({
+      ...member,
+      id: ids.get(member.id) ?? newId(),
+      is_builtin: false,
+    })),
+    lead_member_id: template.lead_member_id
+      ? (ids.get(template.lead_member_id) ?? null)
+      : null,
+  };
 };

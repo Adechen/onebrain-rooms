@@ -1,6 +1,8 @@
 import {
   ArrowLeft,
   Bot,
+  Copy,
+  MessagesSquare,
   Box,
   Bug,
   ChevronRight,
@@ -29,6 +31,12 @@ import {
   type ReactNode,
 } from "react";
 import { AgentMarkdown } from "@/components/AgentMarkdown";
+import { copyAsCustomTemplate } from "@/lib/templateGroup";
+import {
+  OPEN_TEMPLATE_DRAFT_EVENT,
+  openNewGroupFromTemplate,
+  takeTemplateDraft,
+} from "@/lib/templateNavigation";
 import { useConfirmationDialogKeyboard } from "@/components/useConfirmationDialogKeyboard";
 import {
   DropdownSelect,
@@ -1992,6 +2000,8 @@ function TemplateDetailView({
   onRetryDetail,
   onSave,
   onUseTemplate,
+  onCreateGroup,
+  onDuplicate,
   t,
 }: {
   canEdit: boolean;
@@ -2022,6 +2032,10 @@ function TemplateDetailView({
   onRetryDetail: () => void;
   onSave?: () => void;
   onUseTemplate: () => void;
+  /** Start a new group from this template; the main action. */
+  onCreateGroup?: () => void;
+  /** Copy a built-in template into an editable custom one. */
+  onDuplicate?: () => void;
   t: TranslateFn;
 }) {
   const [readonlySelectedMemberId, setReadonlySelectedMemberId] = useState<
@@ -2393,19 +2407,43 @@ function TemplateDetailView({
                 </button>
               </>
             )}
+            {detail?.is_builtin && onDuplicate && !isEditing && (
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={onDuplicate}
+                className="inline-flex h-8 items-center justify-center gap-1.5 bg-transparent px-2 text-[13px] font-medium text-[var(--team-template-muted)] transition-colors duration-150 hover:text-[var(--team-template-title)] disabled:opacity-50"
+              >
+                <Copy aria-hidden="true" className="h-3.5 w-3.5 text-[var(--team-template-muted)]" strokeWidth={1.2} />
+                {translateWithFallback(t, "teamTemplates.duplicate", "Copy as custom template")}
+              </button>
+            )}
             {canUseTemplate && !isEditing && (
               <button
                 type="button"
                 onClick={onUseTemplate}
                 disabled={usingTemplate || deleting}
-                className={`${brandPrimaryButtonClassName} h-8 gap-2 rounded-[6px] px-3 text-[13px]`}
+                title={translateWithFallback(
+                  t,
+                  "teamTemplates.applyToProjectHint",
+                  "Replaces the current project's team members and protocol.",
+                )}
+                className="inline-flex h-8 items-center justify-center gap-1.5 bg-transparent px-2 text-[13px] font-medium text-[var(--team-template-muted)] transition-colors duration-150 hover:text-[var(--team-template-title)] disabled:opacity-50"
               >
                 {usingTemplate
                   ? translateWithFallback(t, "teamTemplates.applying", "Applying...")
-                  : translateWithFallback(t, "teamTemplates.use", "Use template")}
-                <kbd className="rounded-[3px] border border-white/25 bg-white/10 px-1.5 py-px font-mono text-[10px] font-semibold leading-none text-white/75">
-                  ⌘ Enter
-                </kbd>
+                  : translateWithFallback(t, "teamTemplates.applyToProject", "Apply to project…")}
+              </button>
+            )}
+            {onCreateGroup && detail && !isEditing && (
+              <button
+                type="button"
+                onClick={onCreateGroup}
+                disabled={deleting || !detail.enabled}
+                className={`${brandPrimaryButtonClassName} h-8 gap-2 rounded-[6px] px-3 text-[13px]`}
+              >
+                <MessagesSquare aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.6} />
+                {translateWithFallback(t, "teamTemplates.createGroup", "Start a group from this template")}
               </button>
             )}
           </div>
@@ -3093,6 +3131,35 @@ export function TeamTemplatesPage() {
     setSelectedId(teamId);
   };
 
+  /** Open a not-yet-saved template in the editor, to review and save. */
+  const openDraftInEditor = (preset: ChatTeamPreset) => {
+    const draft = detailToForm(preset);
+    setForm(draft);
+    setFormError(null);
+    setFieldErrors({});
+    setShowExitPrompt(false);
+    setEditorSelectedMemberId(draft.members[0]?.id ?? null);
+    setEditorMode("create");
+    setSelectedId(null);
+  };
+  const openDraftInEditorRef = useRef(openDraftInEditor);
+  openDraftInEditorRef.current = openDraftInEditor;
+
+  // A chat saved as a template arrives as a pending draft, on mount or while
+  // the page is already open.
+  useEffect(() => {
+    const openPending = () => {
+      const pending = takeTemplateDraft();
+      if (!pending) return;
+      openDraftInEditorRef.current(
+        copyAsCustomTemplate(pending, "", createUniqueTemplateId),
+      );
+    };
+    openPending();
+    window.addEventListener(OPEN_TEMPLATE_DRAFT_EVENT, openPending);
+    return () => window.removeEventListener(OPEN_TEMPLATE_DRAFT_EVENT, openPending);
+  }, []);
+
   const startCreate = () => {
     const draft = blankForm(t);
     setForm(draft);
@@ -3640,6 +3707,19 @@ export function TeamTemplatesPage() {
               if (selectedDetailForView) {
                 setApplyTargetDetail(selectedDetailForView);
               }
+            }}
+            onCreateGroup={() => {
+              if (selectedDetailForView) openNewGroupFromTemplate(selectedDetailForView.id);
+            }}
+            onDuplicate={() => {
+              if (!selectedDetailForView) return;
+              openDraftInEditor(
+                copyAsCustomTemplate(
+                  selectedDetailForView,
+                  translateWithFallback(t, "teamTemplates.copySuffix", " (copy)"),
+                  createUniqueTemplateId,
+                ),
+              );
             }}
           />
         )}

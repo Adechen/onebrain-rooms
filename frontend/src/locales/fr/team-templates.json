@@ -154,5 +154,10 @@
   "teamTemplates.workflow.removeStep": "Supprimer l’étape du workflow",
   "teamTemplates.workflow.stepDescription": "Ajoutez une description de l’étape...",
   "teamTemplates.workflow.stepTitle": "Titre de l’étape",
-  "teamTemplates.workflow.title": "Workflow"
+  "teamTemplates.workflow.title": "Workflow",
+  "teamTemplates.duplicate": "Copier en modèle personnalisé",
+  "teamTemplates.applyToProject": "Appliquer au projet…",
+  "teamTemplates.applyToProjectHint": "Remplace les membres de l'équipe et le protocole du projet actuel.",
+  "teamTemplates.createGroup": "Créer un groupe avec ce modèle",
+  "teamTemplates.copySuffix": " (copie)"
 }

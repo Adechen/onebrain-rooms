@@ -194,5 +194,10 @@
   "teamTemplates.recommended.advanced-growth-ops.member.analytics.name": "資料分析",
   "teamTemplates.recommended.advanced-growth-ops.member.analytics.description": "分析漏斗變化、檢查資料品質並總結決策置信度。",
   "teamTemplates.recommended.advanced-growth-ops.member.copywriter.name": "文案人員",
-  "teamTemplates.recommended.advanced-growth-ops.member.copywriter.description": "撰寫實驗版本、資訊角度和測試後建議。"
+  "teamTemplates.recommended.advanced-growth-ops.member.copywriter.description": "撰寫實驗版本、資訊角度和測試後建議。",
+  "teamTemplates.duplicate": "複製成自訂範本",
+  "teamTemplates.applyToProject": "套用到專案…",
+  "teamTemplates.applyToProjectHint": "會取代目前專案的團隊成員和協作規則。",
+  "teamTemplates.createGroup": "用此範本建群",
+  "teamTemplates.copySuffix": "（副本）"
 }

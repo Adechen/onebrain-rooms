@@ -154,5 +154,10 @@
   "teamTemplates.workflow.removeStep": "Eliminar paso del flujo de trabajo",
   "teamTemplates.workflow.stepDescription": "Añade una descripción del paso...",
   "teamTemplates.workflow.stepTitle": "Título del paso",
-  "teamTemplates.workflow.title": "Flujo de trabajo"
+  "teamTemplates.workflow.title": "Flujo de trabajo",
+  "teamTemplates.duplicate": "Copiar como plantilla personalizada",
+  "teamTemplates.applyToProject": "Aplicar al proyecto…",
+  "teamTemplates.applyToProjectHint": "Reemplaza los miembros del equipo y el protocolo del proyecto actual.",
+  "teamTemplates.createGroup": "Crear un grupo con esta plantilla",
+  "teamTemplates.copySuffix": " (copia)"
 }

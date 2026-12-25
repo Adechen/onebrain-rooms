@@ -194,5 +194,10 @@
   "teamTemplates.recommended.advanced-growth-ops.member.analytics.name": "数据分析",
   "teamTemplates.recommended.advanced-growth-ops.member.analytics.description": "分析漏斗变化、检查数据质量并总结决策置信度。",
   "teamTemplates.recommended.advanced-growth-ops.member.copywriter.name": "文案人员",
-  "teamTemplates.recommended.advanced-growth-ops.member.copywriter.description": "撰写实验版本、信息角度和测试后建议。"
+  "teamTemplates.recommended.advanced-growth-ops.member.copywriter.description": "撰写实验版本、信息角度和测试后建议。",
+  "teamTemplates.duplicate": "复制成自定义模板",
+  "teamTemplates.applyToProject": "应用到项目…",
+  "teamTemplates.applyToProjectHint": "会替换当前项目的团队成员和协作规则。",
+  "teamTemplates.createGroup": "用此模板建群",
+  "teamTemplates.copySuffix": "（副本）"
 }

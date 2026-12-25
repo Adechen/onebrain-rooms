@@ -15,14 +15,16 @@ type Runtime = { runner: string; ready: boolean };
  * Create a direct chat, a chat group or a project group in one step:
  * pick the type, tick the agents, and for a project choose its folder.
  */
-export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
+export function NewGroupSheet({ onClose, onCreated, preferredRunners, initialTemplateId }: {
   onClose: () => void;
   onCreated: (sessionId: string) => void;
   preferredRunners?: string[];
+  /** Open on "From template" with this template already picked. */
+  initialTemplateId?: string;
 }) {
   const { locale, selectedProjectId, showToast } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
-  const [kind, setKind] = useState<Kind>('chat');
+  const [kind, setKind] = useState<Kind>(initialTemplateId ? 'template' : 'chat');
   const [runtimes, setRuntimes] = useState<Runtime[] | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [folder, setFolder] = useState<string | null>(null);
@@ -74,6 +76,12 @@ export function NewGroupSheet({ onClose, onCreated, preferredRunners }: {
       showToast(error instanceof Error ? error.message : String(error));
     }
   };
+
+  useEffect(() => {
+    if (initialTemplateId) void pickTemplate(initialTemplateId);
+    // Only the template the sheet was opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTemplateId]);
 
   // Give every member an AI once both the template and the installed AIs are
   // known, whichever arrives last; choices already made are kept.

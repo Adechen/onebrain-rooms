@@ -3,7 +3,9 @@
 //! template's lead as its lead. Nothing is written unless all of it is.
 
 use db::models::{
+    chat_agent::ChatAgent,
     chat_session::{ChatSession, ChatSessionStatus, ChatSessionWorktreeMode},
+    chat_session_agent::ChatSessionAgent,
     member_execution_config::MemberExecutionConfig,
     project_team_protocol::ProjectTeamProtocol,
 };
@@ -14,7 +16,7 @@ use thiserror::Error;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::services::config::{ChatMemberPreset, ChatTeamPreset};
+use crate::services::config::{ChatMemberPreset, ChatTeamPreset, ChatTeamTemplateTier};
 
 /// The AI one template member runs on in the new chat.
 #[derive(Debug, Clone, Deserialize, Serialize, TS)]
@@ -140,6 +142,74 @@ pub async fn resolve_team_protocol(
     Ok(ProjectTeamProtocol::find_by_project(pool, project_id)
         .await?
         .and_then(|protocol| protocol.content_if_enabled().map(str::to_string)))
+}
+
+/// An unsaved custom template made from a chat as it is now: its members,
+/// what each runs on, its lead and the protocol it runs under. `None` when
+/// the chat does not exist.
+pub async fn template_draft_from_session(
+    pool: &SqlitePool,
+    session_id: Uuid,
+) -> Result<Option<ChatTeamPreset>, sqlx::Error> {
+    let Some(session) = ChatSession::find_by_id(pool, session_id).await? else {
+        return Ok(None);
+    };
+    let mut members = Vec::new();
+    let mut lead_member_id = None;
+    for session_agent in ChatSessionAgent::find_all_for_session(pool, session_id).await? {
+        let Some(agent) = ChatAgent::find_by_id(pool, session_agent.agent_id).await? else {
+            continue;
+        };
+        let mut execution_config = session_agent.execution_config.0.clone();
+        let runner_type = execution_config
+            .runner_type
+            .map(|runner| runner.to_string())
+            .unwrap_or_else(|| agent.runner_type.clone());
+        let model_name = non_empty(execution_config.model_name.as_deref())
+            .or_else(|| non_empty(agent.model_name.as_deref()));
+        execution_config.runner_type = None;
+        execution_config.model_name = None;
+        let execution_config = execution_config.normalized();
+        let member_id = format!("member_{}", members.len() + 1);
+        if session.lead_session_agent_id == Some(session_agent.id) {
+            lead_member_id = Some(member_id.clone());
+        }
+        let tools_enabled = agent.tools_enabled.0;
+        members.push(ChatMemberPreset {
+            id: member_id,
+            name: session_agent.member_name,
+            description: String::new(),
+            runner_type: Some(runner_type),
+            recommended_model: model_name,
+            execution_config: (execution_config != MemberExecutionConfig::default())
+                .then_some(execution_config),
+            system_prompt: agent.system_prompt,
+            default_workspace_path: None,
+            selected_skill_ids: session_agent.allowed_skill_ids.0,
+            tools_enabled: if tools_enabled.is_null() {
+                serde_json::json!({})
+            } else {
+                tools_enabled
+            },
+            is_builtin: false,
+            enabled: true,
+        });
+    }
+    let team_protocol = resolve_team_protocol(pool, session_id, session.project_id)
+        .await?
+        .unwrap_or_default();
+    Ok(Some(ChatTeamPreset {
+        id: String::new(),
+        name: session.title.unwrap_or_default(),
+        description: String::new(),
+        lead_member_id: lead_member_id.or_else(|| members.first().map(|m| m.id.clone())),
+        members,
+        workflow_steps: Vec::new(),
+        team_protocol,
+        is_builtin: false,
+        enabled: true,
+        tier: ChatTeamTemplateTier::default(),
+    }))
 }
 
 struct ChosenMember<'a> {
@@ -697,6 +767,49 @@ mod tests {
             members
                 .iter()
                 .any(|member| member.member_name == "hostmain")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chat_can_be_turned_back_into_a_template_draft() {
+        let pool = pool().await;
+        let template = rehearsal();
+        let created = create_session_from_template(&pool, &template, &request(None), None)
+            .await
+            .unwrap();
+
+        let draft = template_draft_from_session(&pool, created.session.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!draft.is_builtin);
+        assert_eq!(draft.name, "報告預演團隊");
+        assert_eq!(draft.team_protocol, template.team_protocol.trim());
+        assert_eq!(draft.members.len(), 4);
+        let member = |name: &str| draft.members.iter().find(|m| m.name == name).unwrap();
+        let host = member("host");
+        assert_eq!(draft.lead_member_id.as_deref(), Some(host.id.as_str()));
+        assert_eq!(host.runner_type.as_deref(), Some("CLAUDE_CODE"));
+        assert_eq!(host.recommended_model.as_deref(), Some("sonnet"));
+        assert!(host.system_prompt.contains("Rehearsal Host"));
+        // What it runs on lives in runner_type/recommended_model, not twice.
+        assert!(
+            host.execution_config
+                .as_ref()
+                .is_none_or(|config| config.runner_type.is_none() && config.model_name.is_none())
+        );
+        assert_eq!(member("manager").runner_type.as_deref(), Some("CODEX"));
+        assert_eq!(member("manager").recommended_model, None);
+        assert_eq!(
+            member("presenter").recommended_model.as_deref(),
+            Some("gpt-picked")
+        );
+
+        assert!(
+            template_draft_from_session(&pool, Uuid::new_v4())
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

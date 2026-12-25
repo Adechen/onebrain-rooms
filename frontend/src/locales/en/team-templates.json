@@ -154,5 +154,10 @@
   "teamTemplates.workflow.removeStep": "Remove workflow step",
   "teamTemplates.workflow.stepDescription": "Add a step description...",
   "teamTemplates.workflow.stepTitle": "Step title",
-  "teamTemplates.workflow.title": "Workflow"
+  "teamTemplates.workflow.title": "Workflow",
+  "teamTemplates.duplicate": "Copy as custom template",
+  "teamTemplates.applyToProject": "Apply to project…",
+  "teamTemplates.applyToProjectHint": "Replaces the current project's team members and protocol.",
+  "teamTemplates.createGroup": "Start a group from this template",
+  "teamTemplates.copySuffix": " (copy)"
 }

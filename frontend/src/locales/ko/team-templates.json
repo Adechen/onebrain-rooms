@@ -154,5 +154,10 @@
   "teamTemplates.workflow.removeStep": "워크플로 단계 제거",
   "teamTemplates.workflow.stepDescription": "단계 설명 추가...",
   "teamTemplates.workflow.stepTitle": "단계 제목",
-  "teamTemplates.workflow.title": "워크플로"
+  "teamTemplates.workflow.title": "워크플로",
+  "teamTemplates.duplicate": "사용자 템플릿으로 복사",
+  "teamTemplates.applyToProject": "프로젝트에 적용…",
+  "teamTemplates.applyToProjectHint": "현재 프로젝트의 팀 멤버와 협업 규칙을 대체합니다.",
+  "teamTemplates.createGroup": "이 템플릿으로 그룹 만들기",
+  "teamTemplates.copySuffix": " (사본)"
 }

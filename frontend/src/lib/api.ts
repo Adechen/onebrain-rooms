@@ -1186,6 +1186,11 @@ export const chatSessionsApi = {
     return handleApiResponse<BackendChatSession>(r);
   },
   /** Start a chat from a team template, with its own members and protocol. */
+  /** An unsaved custom template made from this chat's members, lead and protocol. */
+  templateDraft: async (sessionId: string): Promise<ChatTeamPreset> => {
+    const r = await makeRequest(`/api/chat/sessions/${encodeURIComponent(sessionId)}/template-draft`, { cache: 'no-store' });
+    return handleApiResponse<ChatTeamPreset>(r);
+  },
   createFromTemplate: async (
     data: CreateSessionFromTemplate,
   ): Promise<CreateSessionFromTemplateResponse> => {
