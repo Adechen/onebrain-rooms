@@ -253,9 +253,12 @@ impl StandardCodingAgentExecutor for Codex {
             .unwrap_or_default();
         let mcp_servers =
             isolate_from_native_mcp_servers(build_codex_mcp_servers(canonical)?, &native);
-        let output_redactor = ProcessOutputRedactor::from_config(&serde_json::json!({
-            "mcp_servers": mcp_servers
-        }));
+        let output_redactor = env.extra_sensitive_values().iter().fold(
+            ProcessOutputRedactor::from_config(&serde_json::json!({
+                "mcp_servers": mcp_servers
+            })),
+            |redactor, secret| redactor.with_secret(secret),
+        );
         let process_command =
             FrozenProcessCommand::resolve(self.build_command_builder()?.build_initial()?).await?;
         self.runtime_mcp_snapshot = Some(Arc::new(CodexMcpRuntimeSnapshot {

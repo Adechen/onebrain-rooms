@@ -141,5 +141,13 @@
   "teamPage.tabs.mcp": "MCP",
   "teamPage.tabs.permissions": "权限配置",
   "teamPage.tabs.skills": "技能配置",
-  "teamPage.tabs.teamProtocol": "团队协议"
+  "teamPage.tabs.teamProtocol": "团队协议",
+  "teamPage.mcp.sharedKey.label": "{name} 的 API Key",
+  "teamPage.mcp.sharedKey.hint": "填一次就好，所有开启 {name} 的成员都会用这把 Key。",
+  "teamPage.mcp.sharedKey.saved": "已设置共享 Key，所有开启 {name} 的成员都会使用。",
+  "teamPage.mcp.sharedKey.save": "保存",
+  "teamPage.mcp.sharedKey.replace": "更换",
+  "teamPage.mcp.sharedKey.remove": "移除",
+  "teamPage.mcp.sharedKey.placeholder": "粘贴 API Key",
+  "teamPage.mcp.sharedKey.error": "无法保存：{error}"
 }

@@ -141,5 +141,13 @@
   "teamPage.tabs.mcp": "MCP",
   "teamPage.tabs.permissions": "Permissions",
   "teamPage.tabs.skills": "Skills",
-  "teamPage.tabs.teamProtocol": "Team Protocol"
+  "teamPage.tabs.teamProtocol": "Team Protocol",
+  "teamPage.mcp.sharedKey.label": "{name} API key",
+  "teamPage.mcp.sharedKey.hint": "Type it once: every member that turns {name} on uses this key.",
+  "teamPage.mcp.sharedKey.saved": "A shared key is saved: every member that turns {name} on uses it.",
+  "teamPage.mcp.sharedKey.save": "Save",
+  "teamPage.mcp.sharedKey.replace": "Replace",
+  "teamPage.mcp.sharedKey.remove": "Remove",
+  "teamPage.mcp.sharedKey.placeholder": "Paste the API key",
+  "teamPage.mcp.sharedKey.error": "Could not save: {error}"
 }

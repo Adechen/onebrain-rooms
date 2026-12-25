@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
+import { listMcpSecretNames, removeMcpSecret, saveMcpSecret } from '@/lib/mcpSecretsApi';
 import {
   configuredMemberMcpCatalogServerKeys,
   memberMcpNeedsKey,
+  memberMcpServersNeedingKey,
   toggleMemberMcpCatalogServer,
 } from '@/pages/team/memberMcpConfig';
 import type { JsonValue, McpConfig } from '@/types';
@@ -9,12 +12,90 @@ import type { JsonValue, McpConfig } from '@/types';
 const KEY_PLACEHOLDER = 'YOUR_API_KEY';
 
 type ServerMeta = { name?: string; description?: string };
+type Translate = (key: string, replacements?: Record<string, string | number>) => string;
+
+/** Names the server can save a shared key under. */
+const SHAREABLE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * The key one server needs, shared by every member that turns it on: typed
+ * once here, kept apart from the member's settings, never shown again.
+ */
+function SharedKeyRow({ name, label, saved, disabled, onSaved, t }: {
+  name: string;
+  label: string;
+  saved: boolean;
+  disabled: boolean;
+  onSaved: (saved: boolean) => void;
+  t: Translate;
+}) {
+  const [value, setValue] = useState('');
+  const [replacing, setReplacing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (action: () => Promise<void>, nowSaved: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      setValue('');
+      setReplacing(false);
+      onSaved(nowSaved);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="ui-mcp-key" aria-label={t('teamPage.mcp.sharedKey.label', { name: label })}>
+      {saved && !replacing ? (
+        <>
+          <p className="ui-mcp-note">{t('teamPage.mcp.sharedKey.saved', { name: label })}</p>
+          <span className="ui-failover-actions">
+            <button type="button" disabled={disabled || busy} onClick={() => setReplacing(true)}>
+              {t('teamPage.mcp.sharedKey.replace')}
+            </button>
+            <button type="button" disabled={disabled || busy} onClick={() => void run(() => removeMcpSecret(name), false)}>
+              {t('teamPage.mcp.sharedKey.remove')}
+            </button>
+          </span>
+        </>
+      ) : (
+        <>
+          <p className="ui-mcp-note">{t('teamPage.mcp.sharedKey.hint', { name: label })}</p>
+          <span className="ui-mcp-key-input">
+            <input
+              type="password"
+              autoComplete="off"
+              aria-label={t('teamPage.mcp.sharedKey.label', { name: label })}
+              placeholder={t('teamPage.mcp.sharedKey.placeholder')}
+              value={value}
+              disabled={disabled || busy}
+              onChange={event => setValue(event.target.value)}
+            />
+            <button
+              type="button"
+              className="ui-failover-add"
+              disabled={disabled || busy || !value.trim()}
+              onClick={() => void run(() => saveMcpSecret(name, value), true)}
+            >
+              {t('teamPage.mcp.sharedKey.save')}
+            </button>
+          </span>
+        </>
+      )}
+      {error && <p role="alert" className="ui-mcp-error">{t('teamPage.mcp.sharedKey.error', { error })}</p>}
+    </div>
+  );
+}
 
 /**
  * The MCP servers one member starts with: a switch per built-in server, and
  * the JSON behind them for servers of the user's own.
  */
-export function MemberMcpServers({ catalog, catalogError, json, error, disabled, onChange, t }: {
+export function MemberMcpServers({ catalog, catalogError, json, error, disabled, onChange, t, sharedKeyNames }: {
   catalog: McpConfig | null;
   catalogError: string | null;
   json: string;
@@ -22,8 +103,25 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
   error: string | null;
   disabled: boolean;
   onChange: (json: string) => void;
-  t: (key: string, replacements?: Record<string, string | number>) => string;
+  t: Translate;
+  /** The shared keys already saved; read from the server when not given. */
+  sharedKeyNames?: string[];
 }) {
+  const [savedKeys, setSavedKeys] = useState<string[]>(sharedKeyNames ?? []);
+  useEffect(() => {
+    if (sharedKeyNames) return;
+    let alive = true;
+    listMcpSecretNames()
+      .then(names => alive && setSavedKeys(names))
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [sharedKeyNames]);
+  const needingKey = memberMcpServersNeedingKey(json, KEY_PLACEHOLDER);
+  const shareable = needingKey.filter(key => SHAREABLE_NAME.test(key));
+  // Half-typed JSON lists no servers, so it is checked as text.
+  const stillWaiting = needingKey.length > 0
+    ? needingKey.some(key => !savedKeys.includes(key))
+    : memberMcpNeedsKey(json, KEY_PLACEHOLDER);
   const preconfigured = (catalog?.preconfigured ?? {}) as Record<string, JsonValue>;
   const meta = (preconfigured.meta ?? {}) as Record<string, ServerMeta | undefined>;
   const enabled = configuredMemberMcpCatalogServerKeys(catalog, json);
@@ -57,7 +155,19 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
           </span>
         </label>
       ))}
-      {memberMcpNeedsKey(json, KEY_PLACEHOLDER) && (
+      {shareable.map(key => (
+        <SharedKeyRow
+          key={key}
+          name={key}
+          label={meta[key]?.name || key}
+          saved={savedKeys.includes(key)}
+          disabled={disabled}
+          onSaved={saved => setSavedKeys(names =>
+            saved ? [...new Set([...names, key])] : names.filter(name => name !== key))}
+          t={t}
+        />
+      ))}
+      {stillWaiting && (
         <p className="ui-mcp-note">{t('teamPage.mcp.needsKey', { placeholder: KEY_PLACEHOLDER })}</p>
       )}
       <details>

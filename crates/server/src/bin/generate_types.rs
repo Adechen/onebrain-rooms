@@ -364,6 +364,8 @@ fn generate_types_content() -> String {
         server::routes::push::PushEndpointRequest::decl(),
         server::routes::push::PushStatusResponse::decl(),
         server::routes::push::PushTestResponse::decl(),
+        server::routes::mcp_secrets::McpSecretNamesResponse::decl(),
+        server::routes::mcp_secrets::McpSecretValueRequest::decl(),
         services::services::brain_recall::BrainRecallForgetRequest::decl(),
         services::services::brain_recall::BrainRecallForgetResponse::decl(),
         services::services::brain_recall::BrainRecallPromoteRequest::decl(),

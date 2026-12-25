@@ -110,6 +110,22 @@ export const memberMcpNeedsKey = (json: string, placeholder: string): boolean =>
 };
 
 /**
+ * The switched-on servers whose settings still hold the placeholder, so a key
+ * shared under the server's name would fill them in.
+ */
+export const memberMcpServersNeedingKey = (json: string, placeholder: string): string[] => {
+  try {
+    const servers = memberServers(parseMemberMcpDocument(json));
+    if (!servers) return [];
+    return Object.entries(servers)
+      .filter(([, server]) => serverSwitchedOn(server) && JSON.stringify(server).includes(placeholder))
+      .map(([name]) => name);
+  } catch {
+    return [];
+  }
+};
+
+/**
  * Switch a built-in server on or off. Off keeps the entry, with the key the
  * user typed into it, and only marks it `disabled`; on clears that mark, or
  * adds the catalog entry when the member has none yet.

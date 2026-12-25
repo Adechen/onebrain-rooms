@@ -52,6 +52,31 @@ assert.doesNotMatch(
 // Half-typed JSON is checked as text, so the hint stays while it is edited.
 assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"', error: 'invalid' }), /needsKey/);
 
+// A server waiting for a key offers one shared by every member that turns it on.
+const exaWaiting = '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}';
+const unsaved = render({ json: exaWaiting, sharedKeyNames: [] });
+assert.match(unsaved, /sharedKey\.hint/);
+assert.match(unsaved, /type="password"/);
+assert.match(unsaved, /needsKey/);
+// Once saved it is never shown again, and the server no longer waits.
+const saved = render({ json: exaWaiting, sharedKeyNames: ['exa'] });
+assert.match(saved, /sharedKey\.saved/);
+assert.doesNotMatch(saved, /type="password"|needsKey/);
+// A key the member typed in needs no shared one.
+assert.doesNotMatch(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"own"}}}}', sharedKeyNames: [] }), /sharedKey/);
+// Switched off, it asks for nothing.
+assert.doesNotMatch(
+  render({ json: '{"mcpServers":{"exa":{"disabled":true,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}', sharedKeyNames: [] }),
+  /sharedKey/,
+);
+// Every language has the shared key text.
+for (const locale of ['en', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
+  const texts = JSON.parse(readFileSync(new URL(`../locales/${locale}/team.json`, import.meta.url), 'utf8'));
+  for (const key of ['label', 'hint', 'saved', 'save', 'replace', 'remove', 'placeholder', 'error']) {
+    assert.ok(texts[`teamPage.mcp.sharedKey.${key}`], `no ${locale} text for sharedKey.${key}`);
+  }
+}
+
 // Broken JSON locks the switches, so a click cannot replace what was typed.
 const broken = render({ json: '{', error: 'invalid' });
 assert.ok(switches(broken).every(input => input.includes('disabled')));

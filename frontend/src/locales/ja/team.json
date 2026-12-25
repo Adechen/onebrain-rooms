@@ -141,5 +141,13 @@
   "teamPage.tabs.mcp": "MCP",
   "teamPage.tabs.permissions": "権限設定",
   "teamPage.tabs.skills": "Skills",
-  "teamPage.tabs.teamProtocol": "チームプロトコル"
+  "teamPage.tabs.teamProtocol": "チームプロトコル",
+  "teamPage.mcp.sharedKey.label": "{name} の API キー",
+  "teamPage.mcp.sharedKey.hint": "一度入力すれば、{name} をオンにしたすべてのメンバーがこのキーを使います。",
+  "teamPage.mcp.sharedKey.saved": "共有キーを保存済みです。{name} をオンにしたすべてのメンバーが使います。",
+  "teamPage.mcp.sharedKey.save": "保存",
+  "teamPage.mcp.sharedKey.replace": "変更",
+  "teamPage.mcp.sharedKey.remove": "削除",
+  "teamPage.mcp.sharedKey.placeholder": "API キーを貼り付け",
+  "teamPage.mcp.sharedKey.error": "保存できませんでした：{error}"
 }

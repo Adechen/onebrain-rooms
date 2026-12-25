@@ -264,6 +264,9 @@ pub struct ExecutionEnv {
     pub repo_context: RepoContext,
     pub commit_reminder: bool,
     pub commit_reminder_prompt: String,
+    /// Values that are not environment variables but must never show in a
+    /// run's output, such as shared MCP keys put into the run's servers.
+    extra_sensitive_values: Vec<String>,
 }
 
 impl ExecutionEnv {
@@ -277,7 +280,22 @@ impl ExecutionEnv {
             repo_context,
             commit_reminder,
             commit_reminder_prompt,
+            extra_sensitive_values: Vec::new(),
         }
+    }
+
+    /// Hide these values in the run's output too.
+    pub fn add_sensitive_values<I, S>(&mut self, values: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.extra_sensitive_values
+            .extend(values.into_iter().map(Into::into));
+    }
+
+    pub fn extra_sensitive_values(&self) -> &[String] {
+        &self.extra_sensitive_values
     }
 
     /// Insert an environment variable
@@ -321,6 +339,7 @@ impl ExecutionEnv {
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
         SensitiveValueRedactor::from_env(&vars)
+            .with_sensitive_values(self.extra_sensitive_values.iter())
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -385,6 +404,17 @@ mod tests {
 
             assert_eq!(redactor.redact(secret), "[redacted]", "secret={secret:?}");
         }
+    }
+
+    #[test]
+    fn sensitive_value_redactor_masks_values_added_to_the_env() {
+        let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
+        env.add_sensitive_values(["shared-mcp-key"]);
+        let redactor = env.sensitive_value_redactor();
+        assert_eq!(
+            redactor.redact("Bearer shared-mcp-key failed"),
+            "Bearer [redacted] failed"
+        );
     }
 
     #[test]

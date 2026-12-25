@@ -25,6 +25,7 @@ pub mod filesystem;
 pub mod filesystem_watcher;
 pub mod git_host;
 pub mod github;
+pub mod mcp_secrets;
 pub mod web_push;
 pub mod webarchive;
 pub use github::{

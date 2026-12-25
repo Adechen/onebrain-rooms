@@ -141,5 +141,13 @@
   "teamPage.tabs.mcp": "MCP",
   "teamPage.tabs.permissions": "權限設定",
   "teamPage.tabs.skills": "技能設定",
-  "teamPage.tabs.teamProtocol": "團隊協議"
+  "teamPage.tabs.teamProtocol": "團隊協議",
+  "teamPage.mcp.sharedKey.label": "{name} 的 API Key",
+  "teamPage.mcp.sharedKey.hint": "填一次就好，所有開啟 {name} 的成員都會用這把 Key。",
+  "teamPage.mcp.sharedKey.saved": "已設定共用 Key，所有開啟 {name} 的成員都會使用。",
+  "teamPage.mcp.sharedKey.save": "儲存",
+  "teamPage.mcp.sharedKey.replace": "更換",
+  "teamPage.mcp.sharedKey.remove": "移除",
+  "teamPage.mcp.sharedKey.placeholder": "貼上 API Key",
+  "teamPage.mcp.sharedKey.error": "無法儲存：{error}"
 }

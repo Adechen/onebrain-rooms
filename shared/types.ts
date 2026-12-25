@@ -1002,6 +1002,10 @@ export type PushStatusResponse = { subscribed: boolean, };
 
 export type PushTestResponse = { delivered: number, };
 
+export type McpSecretNamesResponse = { names: Array<string>, };
+
+export type McpSecretValueRequest = { value: string, };
+
 export type BrainRecallForgetRequest = { session_id: string, };
 
 export type BrainRecallForgetResponse = { session_id: string, deleted_messages: number, };

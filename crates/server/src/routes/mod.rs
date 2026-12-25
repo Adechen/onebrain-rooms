@@ -18,6 +18,7 @@ pub mod github;
 pub mod health;
 pub mod images;
 pub mod inbox;
+pub mod mcp_secrets;
 pub mod onboarding;
 pub mod output_validation;
 pub mod project_builds;
@@ -85,6 +86,7 @@ pub(crate) fn application(deployment: DeploymentImpl) -> Router {
         .merge(build_stats::router())
         .merge(inbox::router())
         .merge(push::router())
+        .merge(mcp_secrets::router())
         .merge(admin::router())
         .nest("/images", images::routes())
         .layer(ValidateRequestHeaderLayer::custom(

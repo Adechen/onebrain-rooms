@@ -141,5 +141,13 @@
   "teamPage.tabs.mcp": "MCP",
   "teamPage.tabs.permissions": "Autorisations",
   "teamPage.tabs.skills": "Compétences",
-  "teamPage.tabs.teamProtocol": "Protocole d'équipe"
+  "teamPage.tabs.teamProtocol": "Protocole d'équipe",
+  "teamPage.mcp.sharedKey.label": "Clé API {name}",
+  "teamPage.mcp.sharedKey.hint": "Saisissez-la une fois : chaque membre qui active {name} utilise cette clé.",
+  "teamPage.mcp.sharedKey.saved": "Une clé partagée est enregistrée : chaque membre qui active {name} l'utilise.",
+  "teamPage.mcp.sharedKey.save": "Enregistrer",
+  "teamPage.mcp.sharedKey.replace": "Remplacer",
+  "teamPage.mcp.sharedKey.remove": "Supprimer",
+  "teamPage.mcp.sharedKey.placeholder": "Collez la clé API",
+  "teamPage.mcp.sharedKey.error": "Enregistrement impossible : {error}"
 }

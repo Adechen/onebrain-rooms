@@ -141,5 +141,13 @@
   "teamPage.tabs.mcp": "MCP",
   "teamPage.tabs.permissions": "권한 설정",
   "teamPage.tabs.skills": "Skills",
-  "teamPage.tabs.teamProtocol": "팀 프로토콜"
+  "teamPage.tabs.teamProtocol": "팀 프로토콜",
+  "teamPage.mcp.sharedKey.label": "{name} API 키",
+  "teamPage.mcp.sharedKey.hint": "한 번만 입력하면 {name}를 켠 모든 멤버가 이 키를 사용합니다.",
+  "teamPage.mcp.sharedKey.saved": "공유 키가 저장되어 있습니다. {name}를 켠 모든 멤버가 사용합니다.",
+  "teamPage.mcp.sharedKey.save": "저장",
+  "teamPage.mcp.sharedKey.replace": "변경",
+  "teamPage.mcp.sharedKey.remove": "삭제",
+  "teamPage.mcp.sharedKey.placeholder": "API 키 붙여넣기",
+  "teamPage.mcp.sharedKey.error": "저장할 수 없습니다: {error}"
 }

@@ -200,7 +200,12 @@ pub async fn build_effective_member_executor_for_run(
     env: &mut ExecutionEnv,
 ) -> Result<(EffectiveMemberExecutionConfig, CodingAgent, PreparedMcpRun)> {
     let (resolved, mut executor) = build_effective_member_executor(agent, session_agent, env)?;
-    let mut member_mcp = freeze_member_mcp_snapshot(session_agent)?.without_placeholder_headers();
+    let (member_mcp, shared_keys) = super::mcp_secrets::resolve_shared_keys(
+        freeze_member_mcp_snapshot(session_agent)?,
+        &load_shared_mcp_keys(),
+    );
+    env.add_sensitive_values(shared_keys);
+    let mut member_mcp = member_mcp.without_placeholder_headers();
     if member_mcp.codegraph_server().is_none() || !super::code_index::is_usable(current_dir).await {
         member_mcp = member_mcp.without_codegraph();
     }
@@ -278,6 +283,15 @@ fn with_brain_recall(
         injected = true;
     }
     (canonical, injected)
+}
+
+/// The shared MCP keys, or none when they cannot be read: the servers that
+/// need one then wait for a key, as they do before one is saved.
+fn load_shared_mcp_keys() -> std::collections::BTreeMap<String, String> {
+    super::mcp_secrets::load().unwrap_or_else(|error| {
+        tracing::warn!(%error, "shared MCP keys are unreadable");
+        Default::default()
+    })
 }
 
 fn freeze_member_mcp_snapshot(session_agent: &ChatSessionAgent) -> Result<MemberMcpConfig> {

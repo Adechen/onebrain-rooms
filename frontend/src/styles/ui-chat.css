@@ -326,3 +326,6 @@ strong .cjk-halt-close, b .cjk-halt-close,
 strong .cjk-halt-open, b .cjk-halt-open,
 .cjk-halt-open.cjk-halt-cross { font-feature-settings: normal; letter-spacing: -0.5em; }
 html:lang(ko) .cjk-halt { font-family: "Apple SD Gothic Neo", sans-serif; }
+.ui-mcp-key { display: grid; gap: 4px; padding: 8px; border: 1px dashed var(--hairline); border-radius: 8px; }
+.ui-mcp-key-input { display: flex; gap: 6px; }
+.ui-mcp-key-input input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: 6px; font-size: 12px; background: var(--surface-1); color: var(--ink); }
