@@ -36,6 +36,24 @@ export const isImeComposingKey = (event: {
   event.keyCode === 229;
 
 /**
+ * Whether the device types on an on-screen keyboard (phone, tablet). Its
+ * return key is the only way to start a new line, so it must not send.
+ */
+export const isTouchKeyboard = (): boolean =>
+  typeof window !== 'undefined' &&
+  !('__TAURI__' in window) &&
+  Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+
+/**
+ * Whether Enter sends the message: plain Enter on a hardware keyboard does;
+ * Shift+Enter and the on-screen keyboard's return key add a new line.
+ */
+export const enterSends = (
+  event: { key: string; shiftKey: boolean },
+  touchKeyboard: boolean,
+): boolean => event.key === 'Enter' && !event.shiftKey && !touchKeyboard;
+
+/**
  * Replace the `@` word before the cursor (or the selection) with `handle`,
  * adding a space before it when glued to text and after it unless one is
  * already there.

@@ -58,10 +58,12 @@ import {
   isWebArchive,
 } from './chatAttachmentUtils';
 import {
+  enterSends,
   filterMentionMembers,
   insertMentionText,
   isBroadcastHandle,
   isImeComposingKey,
+  isTouchKeyboard,
   mentionQueryAt,
 } from './mentionPicker';
 
@@ -470,6 +472,8 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
     }
   };
 
+  const [touchKeyboard] = useState(isTouchKeyboard);
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter while choosing an IME candidate picks the word, nothing more.
     if (isImeComposingKey(event)) return;
@@ -531,7 +535,8 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
       }
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    // On a phone the return key adds a new line; the send button sends.
+    if (enterSends(event, touchKeyboard)) {
       event.preventDefault();
       void submit();
     }
@@ -721,6 +726,7 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
             }
           }}
           onKeyDown={handleKeyDown}
+          enterKeyHint={touchKeyboard ? 'enter' : 'send'}
           onPaste={(event) => {
             const pastedFiles = getClipboardFiles(event.clipboardData);
             if (pastedFiles.length === 0) return;

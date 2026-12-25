@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  enterSends,
   filterMentionMembers,
   insertMentionText,
   isBroadcastHandle,
@@ -58,5 +59,13 @@ assert.equal(isImeComposingKey({ key: 'Enter', nativeEvent: { isComposing: true 
 assert.equal(isImeComposingKey({ key: 'Enter', keyCode: 229 }), true, 'WebKit after compositionend');
 assert.equal(isImeComposingKey({ key: 'Process' }), true);
 assert.equal(isImeComposingKey({ key: 'Enter', keyCode: 13, nativeEvent: { isComposing: false } }), false);
+
+
+// A hardware keyboard sends on Enter; Shift+Enter and a phone's return key
+// add a new line instead, since the phone has no Shift+Enter.
+assert.ok(enterSends({ key: 'Enter', shiftKey: false }, false));
+assert.ok(!enterSends({ key: 'Enter', shiftKey: true }, false));
+assert.ok(!enterSends({ key: 'Enter', shiftKey: false }, true), 'phone return key adds a line');
+assert.ok(!enterSends({ key: 'a', shiftKey: false }, false));
 
 console.log('mention picker tests passed');
