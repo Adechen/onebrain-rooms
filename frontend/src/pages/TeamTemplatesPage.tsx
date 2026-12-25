@@ -1013,8 +1013,12 @@ const getMemberRoleToneClassName = (
   index: number,
 ): string => memberRoleToneClassNames[getMemberToneIndex(member, index)];
 
-const getMemberRoleKey = (member: ChatMemberPreset): string => {
-  const normalized = (member.id || member.name || "agent")
+export const getMemberRoleKey = (
+  member: Pick<ChatMemberPreset, "id" | "name">,
+): string => {
+  // Generated ids ("custom_…") mean nothing to a reader; show the name instead.
+  const source = member.id && !member.id.startsWith("custom_") ? member.id : member.name;
+  const normalized = (source || member.id || "agent")
     .trim()
     .replace(/[\s-]+/g, "_")
     .replace(/[^a-zA-Z0-9_]/g, "")

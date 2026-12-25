@@ -14,6 +14,7 @@ import {
 } from '../context/WorkspaceContext';
 import type { Locale } from '../types';
 import {
+  getMemberRoleKey,
   addCustomMemberDraft,
   commitMemberSystemPromptDraft,
   commitTeamProtocolDraft,
@@ -591,6 +592,11 @@ check(
     ) &&
     rootElement.textContent?.includes('中文团队') === true,
   uiRequests,
+);
+check(
+  'members with a generated id are labelled by name',
+  getMemberRoleKey({ id: 'custom_my2g93dg_ao1uk1', name: 'antigravity' }) === 'antigravity' &&
+    getMemberRoleKey({ id: 'rehearsal_host', name: 'host' }) === 'rehearsal_host',
 );
 const createGroupButton = Array.from(rootElement.querySelectorAll('button')).find(
   (button) => button.textContent?.includes('Start a group from this template'),
