@@ -39,7 +39,7 @@ assert.match(translated, /Playwright<small>自動操作瀏覽器<\/small>/);
 assert.doesNotMatch(translated, /Browser automation|serverDesc/);
 
 // A server that still has the sample key says so.
-assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }), /needsKey/);
+assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}', sharedKeyNames: [] }), /needsKey/);
 // Switched off, it keeps the sample key but needs none until switched back on.
 assert.doesNotMatch(
   render({ json: '{"mcpServers":{"exa":{"disabled":true,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}' }),
@@ -122,6 +122,11 @@ assert.ok(isOpen(render({ json: exaWaiting, sharedKeyNames: [] })), 'a missing k
 assert.ok(!isOpen(render({ json: exaWaiting, sharedKeyNames: ['exa'] })), 'a saved shared key does not');
 assert.ok(isOpen(render({ json: '{', error: 'invalid' })), 'bad JSON opens it');
 assert.ok(isOpen(render({ catalog: null, catalogError: 'down' })), 'no catalog opens it');
+// While the catalog or the saved keys load, a key they may cover is not missing.
+assert.ok(!isOpen(render({ json: exaWaiting })), 'stays folded while saved keys load');
+assert.doesNotMatch(render({ json: exaWaiting }), /teamPage\.mcp\.needsKey/);
+assert.ok(!isOpen(render({ json: exaWaiting, catalog: null, sharedKeyNames: ['exa'] })), 'stays folded while the catalog loads');
+assert.ok(isOpen(render({ json: exaWaiting, catalog: null, catalogError: 'down', sharedKeyNames: [] })));
 
 // Every built-in server is described in every language. CodeGraph is added by the server.
 const builtin = Object.keys(JSON.parse(source('../../../crates/executors/default_mcp.json')));

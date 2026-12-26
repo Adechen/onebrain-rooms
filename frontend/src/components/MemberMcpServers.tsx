@@ -126,13 +126,15 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
   /** The shared keys already saved; read from the server when not given. */
   sharedKeyNames?: string[];
 }) {
-  const [savedKeys, setSavedKeys] = useState<string[]>(sharedKeyNames ?? []);
+  // `null` until the saved keys are known, so a key that is already saved is
+  // not reported missing while they load.
+  const [savedKeys, setSavedKeys] = useState<string[] | null>(sharedKeyNames ?? null);
   useEffect(() => {
     if (sharedKeyNames) return;
     let alive = true;
     listMcpSecretNames()
       .then(names => alive && setSavedKeys(names))
-      .catch(() => {});
+      .catch(() => alive && setSavedKeys([]));
     return () => { alive = false; };
   }, [sharedKeyNames]);
   const preconfigured = (catalog?.preconfigured ?? {}) as Record<string, JsonValue>;
@@ -143,8 +145,11 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
     SHAREABLE_NAME.test(key),
   );
   // Half-typed JSON lists no servers, so it is checked as text.
+  // Whether a shared key covers a server is only known once both the catalog
+  // and the saved keys have loaded.
+  const keysKnown = savedKeys !== null && (catalog !== null || !!catalogError);
   const stillWaiting = needingKey.length > 0
-    ? needingKey.some(key => !(shareable.includes(key) && savedKeys.includes(key)))
+    ? keysKnown && needingKey.some(key => !(shareable.includes(key) && savedKeys.includes(key)))
     : memberMcpNeedsKey(json, KEY_PLACEHOLDER);
   const meta = (preconfigured.meta ?? {}) as Record<string, ServerMeta | undefined>;
   const enabled = configuredMemberMcpCatalogServerKeys(catalog, json);
@@ -194,10 +199,10 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
           key={key}
           name={key}
           label={meta[key]?.name || key}
-          saved={savedKeys.includes(key)}
+          saved={!!savedKeys?.includes(key)}
           disabled={disabled}
           onSaved={saved => setSavedKeys(names =>
-            saved ? [...new Set([...names, key])] : names.filter(name => name !== key))}
+            saved ? [...new Set([...(names ?? []), key])] : (names ?? []).filter(name => name !== key))}
           t={t}
         />
       ))}
