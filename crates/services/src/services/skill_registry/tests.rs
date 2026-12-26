@@ -400,6 +400,78 @@ Open the page and inspect it carefully.
         assert!(universal_only.compatible_agents.0.is_empty());
     }
 
+    #[tokio::test]
+    async fn sync_discovered_global_skills_follows_an_edited_local_skill_file() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let skill_dir = temp_dir
+            .path()
+            .join(".claude")
+            .join("skills")
+            .join("anytype-api");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let write = |description: &str, body: &str| {
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: anytype-api\ndescription: {description}\n---\n\n{body}\n"),
+            )
+            .expect("write skill file");
+        };
+        write("Call Anytype's local HTTP API.", "Use curl.");
+
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("connect sqlite");
+        sqlx::query(
+            r#"CREATE TABLE chat_skills (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                trigger_type TEXT NOT NULL,
+                trigger_keywords TEXT NOT NULL DEFAULT '[]',
+                enabled BOOLEAN NOT NULL DEFAULT 1,
+                source TEXT NOT NULL DEFAULT 'local',
+                source_url TEXT,
+                version TEXT NOT NULL DEFAULT '1.0.0',
+                author TEXT,
+                tags TEXT NOT NULL DEFAULT '[]',
+                category TEXT,
+                compatible_agents TEXT NOT NULL DEFAULT '[]',
+                download_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("create chat_skills table");
+
+        sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("initial sync succeeds");
+        let created = ChatSkill::find_all(&pool).await.expect("list skills");
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].description, "Call Anytype's local HTTP API.");
+
+        // Nothing changed: no update.
+        let unchanged = sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("unchanged sync succeeds");
+        assert_eq!(unchanged, 0);
+
+        write("直接呼叫 Anytype 本機 HTTP API。", "改用 curl。");
+        let resynced = sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("resync succeeds");
+        assert_eq!(resynced, 1);
+        let refreshed = ChatSkill::find_by_id(&pool, created[0].id)
+            .await
+            .expect("load skill")
+            .expect("skill exists");
+        assert_eq!(refreshed.description, "直接呼叫 Anytype 本機 HTTP API。");
+        assert!(refreshed.content.contains("改用 curl。"));
+    }
+
     #[test]
     fn embedded_skill_files_are_available() {
         use super::{get_embedded_skill_files, has_embedded_skill_files};

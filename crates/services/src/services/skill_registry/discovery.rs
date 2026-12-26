@@ -83,15 +83,42 @@ impl DiscoveredSkillDraft {
     }
 }
 
-fn discovered_skill_needs_refresh(skill: &ChatSkill, discovered: &DiscoveredSkillDraft) -> bool {
-    skill.compatible_agents.0 != discovered.sorted_compatible_agents()
+/// A skill found on disk (source "local") follows its SKILL.md: an edited
+/// description or body is picked up on the next sync. Skills installed from
+/// a registry or URL keep the text they were installed with.
+fn follows_skill_file(skill: &ChatSkill) -> bool {
+    skill.source == "local"
 }
 
-fn discovered_skill_refresh_update(discovered: &DiscoveredSkillDraft) -> UpdateChatSkill {
+fn discovered_text_changes(
+    skill: &ChatSkill,
+    discovered: &DiscoveredSkillDraft,
+) -> (Option<String>, Option<String>) {
+    if !follows_skill_file(skill) {
+        return (None, None);
+    }
+    let description = (!discovered.description.is_empty()
+        && skill.description != discovered.description)
+        .then(|| discovered.description.clone());
+    let content = (!discovered.content.is_empty() && skill.content != discovered.content)
+        .then(|| discovered.content.clone());
+    (description, content)
+}
+
+fn discovered_skill_needs_refresh(skill: &ChatSkill, discovered: &DiscoveredSkillDraft) -> bool {
+    skill.compatible_agents.0 != discovered.sorted_compatible_agents()
+        || discovered_text_changes(skill, discovered) != (None, None)
+}
+
+fn discovered_skill_refresh_update(
+    skill: &ChatSkill,
+    discovered: &DiscoveredSkillDraft,
+) -> UpdateChatSkill {
+    let (description, content) = discovered_text_changes(skill, discovered);
     UpdateChatSkill {
         name: None,
-        description: None,
-        content: None,
+        description,
+        content,
         trigger_type: None,
         trigger_keywords: None,
         enabled: None,
@@ -155,9 +182,12 @@ async fn sync_discovered_global_skills_at_home_dir(
         let slug = slugify_skill_name(&skill.name);
         if let Some(existing) = existing_by_slug.get_mut(&slug) {
             if discovered_skill_needs_refresh(existing, &skill) {
-                let updated =
-                    ChatSkill::update(pool, existing.id, &discovered_skill_refresh_update(&skill))
-                        .await?;
+                let updated = ChatSkill::update(
+                    pool,
+                    existing.id,
+                    &discovered_skill_refresh_update(existing, &skill),
+                )
+                .await?;
                 *existing = updated;
                 synced_count += 1;
             }
