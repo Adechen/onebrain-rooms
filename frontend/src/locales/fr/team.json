@@ -123,6 +123,7 @@
   "teamPage.skills.addTitle": "Compétences sélectionnées",
   "teamPage.skills.desc": "Choisissez les compétences installées que ce membre peut utiliser",
   "teamPage.skills.installedTitle": "Compétences installées",
+  "teamPage.skills.missing": "N’est plus installée. Désactivez-la, sinon les exécutions de ce membre ne démarreront pas.",
   "teamPage.skills.loading": "Chargement des compétences pour cet environnement d'exécution…",
   "teamPage.skills.noneAdded": "Aucune compétence sélectionnée",
   "teamPage.skills.noneInstalled": "Aucune compétence installée pour cet environnement d'exécution",

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { formatCompactNumber } from '@/lib/buildStatsUtils';
 import { useWorkspace } from '@/context/WorkspaceContext';
-import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, memberMcpCatalogApi, projectApi, sessionAgentsApi } from '@/lib/api';
+import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, memberMcpCatalogApi, projectApi, sessionAgentsApi, skillsApi } from '@/lib/api';
 import { memberMcpServersJson, parseMemberMcpServers, presentMemberMcpError } from '@/pages/team/memberMcpConfig';
-import type { AgentRuntimeStatus, BackendChatAgent, BackendChatSessionAgent, McpConfig } from '@/types';
+import type { AgentRuntimeStatus, BackendChatAgent, BackendChatSessionAgent, BackendChatSkill, McpConfig } from '@/types';
 import { MemberMcpServers } from './MemberMcpServers';
+import { MemberSkills } from './MemberSkills';
 import { ProjectCodeIndexSettings } from './ProjectCodeIndexSettings';
 import type {
   BaseCodingAgent,
@@ -33,6 +34,10 @@ const EFFORT_LABELS: Record<string, { zh: string; zhTW?: string; en: string }> =
 };
 
 const MAX_FAILOVER_CHAIN = 5;
+
+function sameIds(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every(id => right.includes(id));
+}
 
 function normalizeFailoverConfig(
   config: MemberFailoverConfig | null | undefined,
@@ -66,6 +71,10 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
   const [mcpCatalog, setMcpCatalog] = useState<McpConfig | null>(null);
   const [mcpCatalogError, setMcpCatalogError] = useState<string | null>(null);
   const [mcpJson, setMcpJson] = useState('');
+  const [skills, setSkills] = useState<BackendChatSkill[]>([]);
+  const [skillsLoading, setSkillsLoading] = useState(true);
+  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const [skillIds, setSkillIds] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -102,6 +111,7 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
         if (runtimeList) setRuntimes(runtimeList.runners);
         setRole(agent.system_prompt);
         if (projectMember) setMcpJson(memberMcpServersJson(projectMember));
+        setSkillIds(projectMember?.allowed_skill_ids ?? member.allowed_skill_ids ?? []);
         const config = projectMember?.execution_config ?? member.execution_config;
         setModel(config?.model_name ?? (projectMember ? '' : agent.model_name ?? ''));
         setEffort(config?.thinking_effort ?? '');
@@ -131,6 +141,19 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
       .catch(err => { if (active) setMcpCatalogError(err instanceof Error ? err.message : String(err)); });
     return () => { active = false; };
   }, []);
+
+  // Skills are installed per runtime, so the list follows the member's runner.
+  useEffect(() => {
+    if (!primaryRunner) return;
+    let active = true;
+    setSkillsLoading(true);
+    setSkillsError(null);
+    skillsApi.listNative(primaryRunner)
+      .then(items => { if (active) setSkills(items.map(item => item.skill)); })
+      .catch(err => { if (active) setSkillsError(err instanceof Error ? err.message : String(err)); })
+      .finally(() => { if (active) setSkillsLoading(false); });
+    return () => { active = false; };
+  }, [primaryRunner]);
 
   const mcpError = useMemo(() => {
     try {
@@ -247,25 +270,25 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
         const currentFailover = normalizeFailoverConfig(current.failover);
         const failoverChanged = JSON.stringify(nextFailover) !== JSON.stringify(currentFailover);
         const mcpChanged = mcpJson !== memberMcpServersJson(projectMember);
-        if (
-          chosenModel !== (current.model_name ?? '')
+        const skillsChanged = !sameIds(skillIds, projectMember.allowed_skill_ids);
+        const configChanged = chosenModel !== (current.model_name ?? '')
           || chosenEffort !== (current.thinking_effort ?? '')
           || failoverChanged
-          || mcpChanged
-        ) {
+          || mcpChanged;
+        if (configChanged || skillsChanged) {
           await projectApi.updateMember(projectMember.project_id, projectMember.id, {
             role: null,
             display_order: null,
             default_workspace_path: null,
             is_default: null,
-            allowed_skill_ids: null,
-            execution_config: {
+            allowed_skill_ids: skillsChanged ? skillIds : null,
+            execution_config: configChanged ? {
               ...current,
               model_name: chosenModel || null,
               thinking_effort: chosenEffort || null,
               failover: nextFailover,
               ...(mcpChanged ? { mcp: { mcpServers: parseMemberMcpServers(mcpJson) } } : {}),
-            },
+            } : null,
           });
         }
       } else {
@@ -274,10 +297,11 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
         const currentFailover = normalizeFailoverConfig(current.failover);
         const modelChanged = chosenModel !== currentModel || chosenEffort !== (current.thinking_effort ?? '');
         const failoverChanged = JSON.stringify(nextFailover) !== JSON.stringify(currentFailover);
-        if (modelChanged || failoverChanged) {
+        const skillsChanged = !sameIds(skillIds, member.allowed_skill_ids ?? []);
+        if (modelChanged || failoverChanged || skillsChanged) {
           await sessionAgentsApi.update(activeSessionId, member.id, {
             workspace_path: null,
-            allowed_skill_ids: null,
+            allowed_skill_ids: skillsChanged ? skillIds : null,
             model: modelChanged ? { model_name: chosenModel || null, thinking_effort: chosenEffort || null } : undefined,
             ...(failoverChanged ? { failover: nextFailover } : {}),
           });
@@ -450,6 +474,8 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
               <Plus size={13} /> {zh ? (locale === 'zh-TW' ? '新增接力檔位' : '添加接力档位') : 'Add fallback'}
             </button>
           </section>
+          <MemberSkills skills={skills} loading={skillsLoading} error={skillsError} selected={skillIds}
+            disabled={saving} onChange={setSkillIds} t={t} />
           {profile.projectMember ? <>
             <MemberMcpServers catalog={mcpCatalog} catalogError={mcpCatalogError} json={mcpJson}
               error={mcpError} disabled={saving} onChange={setMcpJson} t={t} />

@@ -123,6 +123,7 @@
   "teamPage.skills.addTitle": "已选择的技能",
   "teamPage.skills.desc": "选择该成员可以使用的已安装技能",
   "teamPage.skills.installedTitle": "已安装的技能",
+  "teamPage.skills.missing": "已不再安装。请关闭，否则这个成员无法开始运行。",
   "teamPage.skills.loading": "正在加载该运行时的技能…",
   "teamPage.skills.noneAdded": "尚未选择技能",
   "teamPage.skills.noneInstalled": "该运行时暂无已安装技能",

@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { BackendChatSkill } from '@/types';
+import { MemberSkills, missingSkillIds, toggleSkillId } from './MemberSkills';
+
+const skill = (id: string, name: string, description = ''): BackendChatSkill => ({
+  id, name, description, content: '', trigger_type: 'manual', trigger_keywords: [], enabled: true,
+  source: 'native', source_url: null, version: '1', author: null, tags: [],
+} as unknown as BackendChatSkill);
+const installed = [skill('a', 'namecard-lookup', 'Business cards'), skill('b', 'xref-lookup')];
+const render = (props: Partial<Parameters<typeof MemberSkills>[0]>) =>
+  renderToStaticMarkup(
+    <MemberSkills skills={installed} loading={false} error={null} selected={[]}
+      disabled={false} onChange={() => {}} t={key => key} {...props} />,
+  );
+const switches = (markup: string) => markup.match(/<input[^>]*role="switch"[^>]*>/g) ?? [];
+
+// One switch per installed skill, with its description.
+const off = render({});
+assert.equal(switches(off).length, 2);
+assert.ok(switches(off).every(input => !input.includes('checked')));
+assert.ok(off.includes('namecard-lookup') && off.includes('Business cards'));
+
+// A selected skill shows as on.
+assert.equal(switches(render({ selected: ['b'] })).filter(input => input.includes('checked')).length, 1);
+
+// A selected skill that is gone stays listed, on, so it can be cleared.
+const gone = render({ selected: ['a', 'zzz'] });
+assert.equal(switches(gone).length, 3);
+assert.ok(gone.includes('zzz') && gone.includes('teamPage.skills.missing'));
+assert.deepEqual(missingSkillIds(['a', 'zzz'], installed), ['zzz']);
+
+// Loading, errors and an empty runtime say so instead of listing switches.
+assert.ok(render({ loading: true }).includes('teamPage.skills.loading'));
+assert.equal(switches(render({ loading: true, selected: ['zzz'] })).length, 0);
+assert.ok(render({ error: 'boom' }).includes('boom'));
+assert.ok(render({ skills: [] }).includes('teamPage.skills.noneInstalled'));
+
+// Toggling adds a skill at the end and removes it again.
+assert.deepEqual(toggleSkillId(['a'], 'b'), ['a', 'b']);
+assert.deepEqual(toggleSkillId(['a', 'b'], 'a'), ['b']);
+
+console.log('MemberSkills tests passed');
