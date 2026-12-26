@@ -101,9 +101,16 @@ pub fn merge_paths(primary: impl AsRef<OsStr>, secondary: impl AsRef<OsStr>) -> 
 pub async fn user_path() -> OsString {
     let existing = std::env::var_os("PATH").unwrap_or_default();
     match get_fresh_path().await {
-        Some(fresh) => merge_paths(OsString::from(fresh), &existing),
+        Some(fresh) => user_path_ahead(&fresh, &existing),
         None => existing,
     }
+}
+
+/// The user's PATH first, then entries only this process has. Keeping the
+/// process PATH first would leave Finder's `/usr/bin` ahead of Homebrew, so
+/// `python3` would be the old system Python rather than the user's.
+fn user_path_ahead(fresh: &str, existing: &OsStr) -> OsString {
+    merge_paths(OsString::from(fresh), existing)
 }
 
 async fn refresh_path() -> bool {
@@ -125,8 +132,7 @@ async fn refresh_path() -> bool {
         return false;
     };
     let existing = std::env::var_os("PATH").unwrap_or_default();
-    let refreshed_os = OsString::from(&refreshed);
-    let merged = merge_paths(&existing, refreshed_os);
+    let merged = user_path_ahead(&refreshed, &existing);
     if merged == existing {
         return false;
     }
@@ -630,6 +636,19 @@ mod tests {
             Some("/Users/ming/.nvm/versions/node/v22.22.2/bin:/Users/ming/.local/bin:/usr/bin")
         );
         assert_eq!(extract_marked_path("no markers here"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn user_path_ahead_puts_the_shell_path_before_finder_defaults() {
+        let merged = user_path_ahead(
+            "/opt/homebrew/bin:/usr/bin:/bin",
+            OsStr::new("/usr/bin:/bin:/usr/sbin"),
+        );
+        assert_eq!(
+            merged,
+            OsString::from("/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin")
+        );
     }
 
     fn make_temp_dir(label: &str) -> PathBuf {
