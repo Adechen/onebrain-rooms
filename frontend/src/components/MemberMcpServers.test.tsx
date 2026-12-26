@@ -110,6 +110,19 @@ assert.match(render({ catalog: null, catalogError: 'offline' }), /mcpCatalogUnav
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 assert.match(source('./AgentProfileSheet.tsx'), /<MemberMcpServers /);
 
+// Folded by default, with how many servers run and their names, the user's
+// own servers included; anything to fix opens it.
+const isOpen = (markup: string) => /<details class="ui-skill-list"[^>]*\sopen/.test(markup);
+assert.ok(!isOpen(off));
+assert.match(off, /teamPage\.mcp\.summary/);
+const mixed = render({ json: '{"mcpServers":{"playwright":{"command":"npx"},"mine":{"command":"tool"},"exa":{"disabled":true,"command":"npx"}}}' });
+assert.ok(!isOpen(mixed));
+assert.match(mixed, /<summary>teamPage\.mcp\.summary<small>Playwright, mine<\/small><\/summary>/);
+assert.ok(isOpen(render({ json: exaWaiting, sharedKeyNames: [] })), 'a missing key opens it');
+assert.ok(!isOpen(render({ json: exaWaiting, sharedKeyNames: ['exa'] })), 'a saved shared key does not');
+assert.ok(isOpen(render({ json: '{', error: 'invalid' })), 'bad JSON opens it');
+assert.ok(isOpen(render({ catalog: null, catalogError: 'down' })), 'no catalog opens it');
+
 // Every built-in server is described in every language. CodeGraph is added by the server.
 const builtin = Object.keys(JSON.parse(source('../../../crates/executors/default_mcp.json')));
 for (const locale of ['en', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {

@@ -73,6 +73,21 @@ const memberServers = (
   return isServerObject(servers) ? servers : null;
 };
 
+/**
+ * Every server the member will start, built-in or the user's own. JSON that
+ * does not parse lists none.
+ */
+export const activeMemberMcpServerKeys = (json: string): string[] => {
+  try {
+    const servers = memberServers(parseMemberMcpDocument(json));
+    return servers
+      ? Object.keys(servers).filter((key) => serverSwitchedOn(servers[key]))
+      : [];
+  } catch {
+    return [];
+  }
+};
+
 export const configuredMemberMcpCatalogServerKeys = (
   catalog: McpConfig | null,
   json: string,

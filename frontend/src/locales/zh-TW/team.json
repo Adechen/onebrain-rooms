@@ -88,6 +88,7 @@
   "teamPage.mcp.serverDesc.devonthink": "透過 DEVONthink 內建的 MCP，搜尋、讀取和歸檔你 DEVONthink 資料庫裡的文件。需要安裝在 /Applications 的 DEVONthink 4.3 以上版本並保持開啟，不用 Key。",
   "teamPage.mcp.serverDesc.notion": "搜尋、讀取和編輯已分享給你 Integration 的 Notion 頁面與資料庫。需要你自己的 Integration Token（ntn_…，在 notion.so/profile/integrations 建立），並先把要用的頁面分享給這個 Integration。",
   "teamPage.mcp.serverDesc.codegraph": "程式碼知識圖譜，一次查詢定義、呼叫端與影響範圍。只在已建立 .codegraph/ 索引的工作區啟動。",
+  "teamPage.mcp.summary": "已啟用 {count} 個 — 點開調整",
   "teamPage.mcp.title": "MCP 設定",
   "teamPage.notice.mainAgentChanged": "{name} 已設為主 Agent",
   "teamPage.notice.memberAdded": "{name} 已新增到專案",

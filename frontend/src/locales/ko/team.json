@@ -88,6 +88,7 @@
   "teamPage.mcp.serverDesc.devonthink": "DEVONthink 내장 MCP로 DEVONthink 데이터베이스의 문서를 검색, 읽기, 정리합니다. /Applications에 설치된 DEVONthink 4.3 이상을 켜 두어야 하며 키는 필요 없습니다.",
   "teamPage.mcp.serverDesc.notion": "Integration에 공유된 Notion 페이지와 데이터베이스를 검색, 읽기, 편집합니다. 본인의 Integration 토큰(ntn_…, notion.so/profile/integrations에서 생성)이 필요하며, 사용할 페이지를 먼저 Integration에 공유하세요.",
   "teamPage.mcp.serverDesc.codegraph": "코드 지식 그래프로 정의, 호출자, 영향 범위를 한 번에 조회합니다. .codegraph/ 인덱스가 있는 워크스페이스에서만 시작됩니다.",
+  "teamPage.mcp.summary": "{count}개 켜짐 — 열어서 변경",
   "teamPage.mcp.title": "MCP 구성",
   "teamPage.notice.mainAgentChanged": "{name}이(가) 메인 Agent로 설정되었습니다",
   "teamPage.notice.memberAdded": "{name}이(가) 프로젝트에 추가되었습니다",

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { listMcpSecretNames, removeMcpSecret, saveMcpSecret } from '@/lib/mcpSecretsApi';
 import {
+  activeMemberMcpServerKeys,
   configuredMemberMcpCatalogServerKeys,
   memberMcpNeedsKey,
   memberMcpServersNeedingKey,
@@ -154,9 +155,20 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
     return translated === descKey ? meta[key]?.description : translated;
   };
 
+  const active = activeMemberMcpServerKeys(json);
+  const activeNames = active.map(key => meta[key]?.name || key);
+  // Folded by default, like the skills list. Anything the user has to fix
+  // opens it: a missing key, JSON that does not parse, or no catalog.
+  const needsAttention = stillWaiting || !!error || !!catalogError;
+
   return (
     <section className="ui-failover-box" aria-label={t('teamPage.mcp.title')}>
       <div className="ui-failover-head"><span>{t('teamPage.mcp.title')}</span></div>
+      <details className="ui-skill-list" open={needsAttention}>
+      <summary>
+        {t('teamPage.mcp.summary', { count: active.length })}
+        {activeNames.length > 0 && <small>{activeNames.join(', ')}</small>}
+      </summary>
       <p className="ui-mcp-note">{t('teamPage.mcp.switchHint')}</p>
       {catalogError ? (
         <p role="alert" className="ui-mcp-error">{t('teamPage.error.mcpCatalogUnavailable', { error: catalogError })}</p>
@@ -204,6 +216,7 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
         />
       </details>
       {error && <p role="alert" className="ui-mcp-error">{t('teamPage.mcp.error', { error })}</p>}
+      </details>
     </section>
   );
 }

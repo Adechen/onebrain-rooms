@@ -88,6 +88,7 @@
   "teamPage.mcp.serverDesc.devonthink": "Search, read and file documents in your DEVONthink databases through DEVONthink's own MCP server. Needs DEVONthink 4.3 or later in /Applications, running; no key.",
   "teamPage.mcp.serverDesc.notion": "Search, read and edit the Notion pages and databases shared with your integration. Needs your own integration token (ntn_…, from notion.so/profile/integrations); share the pages with the integration first.",
   "teamPage.mcp.serverDesc.codegraph": "Code knowledge graph: definitions, callers and impact in one call. Starts only in a workspace with a .codegraph/ index.",
+  "teamPage.mcp.summary": "{count} on — open to change",
   "teamPage.mcp.title": "MCP configuration",
   "teamPage.notice.mainAgentChanged": "{name} is now the main agent.",
   "teamPage.notice.memberAdded": "{name} was added to the project.",
