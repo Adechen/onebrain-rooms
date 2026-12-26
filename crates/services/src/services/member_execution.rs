@@ -337,13 +337,36 @@ async fn resolve_member_native_skill_paths(
         .map_err(|error| {
             anyhow!("invalid member configuration: failed to resolve Skill Registry: {error}")
         })?;
-    let roots = canonical_existing_roots(executor.native_skill_discovery_roots()).await?;
+    let roots = canonical_existing_roots(trusted_skill_roots(executor)).await?;
     let installed = installed
         .into_iter()
         .filter(|item| item.enabled)
         .map(|item| (item.skill.id.to_string(), PathBuf::from(item.native_path)))
         .collect::<Vec<_>>();
     resolve_requested_native_skill_paths(&requested, &installed, &roots).await
+}
+
+/// Where an authorized `SKILL.md` may really live: the member's own skill
+/// folders plus every other runtime's. A skill shared by linking one runtime's
+/// folder to another's (`~/.claude/skills/x` -> `~/.agents/skills/x`) stays
+/// inside these; a link to anywhere else is still refused.
+fn trusted_skill_roots(executor: &CodingAgent) -> Vec<PathBuf> {
+    use strum::VariantNames;
+
+    let configs = ExecutorConfigs::get_cached();
+    let mut roots = executor.native_skill_discovery_roots();
+    for name in CodingAgent::VARIANTS {
+        let Ok(runner) = BaseCodingAgent::from_str(name) else {
+            continue;
+        };
+        let other = configs.get_coding_agent_or_default(&ExecutorProfileId::new(runner));
+        for root in other.native_skill_discovery_roots() {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 async fn resolve_requested_native_skill_paths(
@@ -908,6 +931,50 @@ mod tests {
             .await
             .expect_err("escape must fail");
         assert!(error.to_string().contains("escapes the Skill Registry"));
+    }
+
+    #[tokio::test]
+    async fn native_skill_linked_from_another_runtimes_folder_is_allowed() {
+        let temp = tempfile::tempdir().expect("skill registries");
+        let claude_root = temp.path().join("claude-skills");
+        let shared_root = temp.path().join("agents-skills");
+        let shared_skill = shared_root.join("namecard-lookup");
+        tokio::fs::create_dir_all(&claude_root)
+            .await
+            .expect("claude root");
+        tokio::fs::create_dir_all(&shared_skill)
+            .await
+            .expect("shared skill");
+        tokio::fs::write(shared_skill.join("SKILL.md"), "shared")
+            .await
+            .expect("shared SKILL.md");
+        std::os::unix::fs::symlink(&shared_skill, claude_root.join("namecard-lookup"))
+            .expect("skill link");
+        let link = claude_root.join("namecard-lookup").join("SKILL.md");
+
+        let only_own = canonical_existing_roots(vec![claude_root.clone()])
+            .await
+            .expect("own root");
+        assert!(validate_native_skill_path(&link, &only_own).await.is_err());
+
+        let both = canonical_existing_roots(vec![claude_root, shared_root])
+            .await
+            .expect("both roots");
+        let resolved = validate_native_skill_path(&link, &both)
+            .await
+            .expect("a link between skill folders is allowed");
+        assert!(resolved.ends_with("agents-skills/namecard-lookup/SKILL.md"));
+    }
+
+    #[test]
+    fn trusted_skill_roots_cover_every_runtimes_skill_folder() {
+        let profiles = ExecutorConfigs::from_defaults();
+        let claude =
+            profiles.get_coding_agent_or_default(&ExecutorProfileId::new(RunnerKind::ClaudeCode));
+        let roots = trusted_skill_roots(&claude);
+        let home = dirs::home_dir().expect("home");
+        assert!(roots.contains(&home.join(".claude").join("skills")));
+        assert!(roots.contains(&home.join(".agents").join("skills")));
     }
 
     #[test]
