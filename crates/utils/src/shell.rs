@@ -101,16 +101,24 @@ pub fn merge_paths(primary: impl AsRef<OsStr>, secondary: impl AsRef<OsStr>) -> 
 pub async fn user_path() -> OsString {
     let existing = std::env::var_os("PATH").unwrap_or_default();
     match get_fresh_path().await {
-        Some(fresh) => user_path_ahead(&fresh, &existing),
+        Some(fresh) => merge_paths(OsString::from(fresh), &existing),
         None => existing,
     }
 }
 
-/// The user's PATH first, then entries only this process has. Keeping the
-/// process PATH first would leave Finder's `/usr/bin` ahead of Homebrew, so
-/// `python3` would be the old system Python rather than the user's.
-fn user_path_ahead(fresh: &str, existing: &OsStr) -> OsString {
-    merge_paths(OsString::from(fresh), existing)
+/// On Unix the login shell's PATH goes first: an app opened from Finder starts
+/// with `/usr/bin` ahead of Homebrew, so `python3` would otherwise be the old
+/// system Python rather than the user's. On Windows the refreshed PATH is the
+/// registry's user entries followed by the machine's, so the process PATH and
+/// system directories stay first, as before.
+const REFRESHED_PATH_FIRST: bool = !cfg!(windows);
+
+fn refreshed_process_path(existing: &OsStr, refreshed: &str, refreshed_first: bool) -> OsString {
+    if refreshed_first {
+        merge_paths(OsString::from(refreshed), existing)
+    } else {
+        merge_paths(existing, OsString::from(refreshed))
+    }
 }
 
 async fn refresh_path() -> bool {
@@ -132,7 +140,7 @@ async fn refresh_path() -> bool {
         return false;
     };
     let existing = std::env::var_os("PATH").unwrap_or_default();
-    let merged = user_path_ahead(&refreshed, &existing);
+    let merged = refreshed_process_path(&existing, &refreshed, REFRESHED_PATH_FIRST);
     if merged == existing {
         return false;
     }
@@ -638,17 +646,25 @@ mod tests {
         assert_eq!(extract_marked_path("no markers here"), None);
     }
 
-    #[cfg(not(windows))]
+    fn joined(parts: &[&str]) -> OsString {
+        std::env::join_paths(parts).expect("join paths")
+    }
+
     #[test]
-    fn user_path_ahead_puts_the_shell_path_before_finder_defaults() {
-        let merged = user_path_ahead(
-            "/opt/homebrew/bin:/usr/bin:/bin",
-            OsStr::new("/usr/bin:/bin:/usr/sbin"),
+    fn refreshed_path_goes_first_on_unix_and_last_on_windows() {
+        let existing = joined(&["/usr/bin", "/bin", "/usr/sbin"]);
+        let refreshed = joined(&["/opt/homebrew/bin", "/usr/bin", "/bin"]);
+        let refreshed = refreshed.to_str().expect("utf-8 path");
+
+        assert_eq!(
+            refreshed_process_path(&existing, refreshed, true),
+            joined(&["/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin"])
         );
         assert_eq!(
-            merged,
-            OsString::from("/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin")
+            refreshed_process_path(&existing, refreshed, false),
+            joined(&["/usr/bin", "/bin", "/usr/sbin", "/opt/homebrew/bin"])
         );
+        assert_eq!(REFRESHED_PATH_FIRST, !cfg!(windows));
     }
 
     fn make_temp_dir(label: &str) -> PathBuf {
