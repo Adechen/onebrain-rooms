@@ -6,7 +6,7 @@ import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, memberMcpCatalogApi, p
 import { memberMcpServersJson, parseMemberMcpServers, presentMemberMcpError } from '@/pages/team/memberMcpConfig';
 import type { AgentRuntimeStatus, BackendChatAgent, BackendChatSessionAgent, BackendChatSkill, McpConfig } from '@/types';
 import { MemberMcpServers } from './MemberMcpServers';
-import { MemberSkills } from './MemberSkills';
+import { MemberSkills, usableSkills } from './MemberSkills';
 import { ProjectCodeIndexSettings } from './ProjectCodeIndexSettings';
 import type {
   BaseCodingAgent,
@@ -149,7 +149,7 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
     setSkillsLoading(true);
     setSkillsError(null);
     skillsApi.listNative(primaryRunner)
-      .then(items => { if (active) setSkills(items.map(item => item.skill)); })
+      .then(items => { if (active) setSkills(usableSkills(items)); })
       .catch(err => { if (active) setSkillsError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { if (active) setSkillsLoading(false); });
     return () => { active = false; };

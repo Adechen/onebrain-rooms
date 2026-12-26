@@ -933,6 +933,7 @@ mod tests {
         assert!(error.to_string().contains("escapes the Skill Registry"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn native_skill_linked_from_another_runtimes_folder_is_allowed() {
         let temp = tempfile::tempdir().expect("skill registries");

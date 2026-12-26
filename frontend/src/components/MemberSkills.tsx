@@ -1,8 +1,17 @@
-import type { BackendChatSkill } from '@/types';
+import type { BackendChatSkill, InstalledNativeSkill } from '@/types';
 
 type Translate = (key: string, replacements?: Record<string, string | number>) => string;
 
-/** Ids selected for the member that the runtime no longer has installed. */
+/**
+ * The skills a member can be given: a skill turned off for the runtime is
+ * skipped by the run, so it is not offered. One already selected shows as
+ * missing, so it can be cleared.
+ */
+export function usableSkills(items: InstalledNativeSkill[]): BackendChatSkill[] {
+  return items.filter(item => item.enabled).map(item => item.skill);
+}
+
+/** Ids selected for the member that the runtime does not offer. */
 export function missingSkillIds(selected: string[], installed: BackendChatSkill[]): string[] {
   const known = new Set(installed.map(skill => skill.id));
   return selected.filter(id => !known.has(id));
