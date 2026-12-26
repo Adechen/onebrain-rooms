@@ -4,6 +4,7 @@ import {
   configuredMemberMcpCatalogServerKeys,
   memberMcpNeedsKey,
   memberMcpServersNeedingKey,
+  memberMcpSharedKeyServers,
   toggleMemberMcpCatalogServer,
 } from '@/pages/team/memberMcpConfig';
 import type { JsonValue, McpConfig } from '@/types';
@@ -135,10 +136,10 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
   }, [sharedKeyNames]);
   const preconfigured = (catalog?.preconfigured ?? {}) as Record<string, JsonValue>;
   const needingKey = memberMcpServersNeedingKey(json, KEY_PLACEHOLDER);
-  // Only a built-in server is given a shared key; the server checks that its
-  // entry is unchanged before putting the key in.
-  const shareable = needingKey.filter(
-    key => key !== 'meta' && key in preconfigured && SHAREABLE_NAME.test(key),
+  // Only an unchanged built-in server is given a shared key, as the server
+  // decides; an edited one waits for a key typed into it.
+  const shareable = memberMcpSharedKeyServers(catalog, json, KEY_PLACEHOLDER).filter(key =>
+    SHAREABLE_NAME.test(key),
   );
   // Half-typed JSON lists no servers, so it is checked as text.
   const stillWaiting = needingKey.length > 0

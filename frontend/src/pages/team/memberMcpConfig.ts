@@ -125,6 +125,69 @@ export const memberMcpServersNeedingKey = (json: string, placeholder: string): s
   }
 };
 
+const jsonEqual = (a: JsonValue | undefined, b: JsonValue | undefined): boolean => {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => jsonEqual(item, b[i]));
+  }
+  if (isServerObject(a) && isServerObject(b)) {
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every((key) => jsonEqual(a[key], b[key]));
+  }
+  return a === b;
+};
+
+const CATALOG_SWITCH_FIELDS = ['enabled', 'disabled'];
+const CATALOG_MAP_FIELDS = ['env', 'headers'];
+
+/**
+ * The backend's `is_unchanged_catalog_server`: the built-in server of this
+ * name, starting the same program with the same arguments or reaching the
+ * same address, with no field, variable or header the catalog lacks. Only
+ * such a server is given a shared key.
+ */
+export const isUnchangedCatalogServer = (
+  catalog: McpConfig | null,
+  name: string,
+  server: JsonValue | undefined,
+): boolean => {
+  const preconfigured = catalog?.preconfigured;
+  const builtin = name !== 'meta' && isServerObject(preconfigured) ? preconfigured[name] : undefined;
+  if (!isServerObject(builtin) || !isServerObject(server)) return false;
+  const fieldsKnown = Object.keys(server).every(
+    (field) => field in builtin || CATALOG_SWITCH_FIELDS.includes(field),
+  );
+  const sameLaunch = Object.entries(builtin)
+    .filter(([field]) => !CATALOG_MAP_FIELDS.includes(field))
+    .every(([field, value]) => jsonEqual(server[field], value));
+  const mapsKnown = CATALOG_MAP_FIELDS.every((field) => {
+    const map = server[field];
+    if (map === undefined) return true;
+    const allowed = builtin[field];
+    return (
+      isServerObject(map) &&
+      Object.keys(map).every((key) => isServerObject(allowed) && key in allowed)
+    );
+  });
+  return fieldsKnown && sameLaunch && mapsKnown;
+};
+
+/** The servers waiting for a key that a shared key would fill in. */
+export const memberMcpSharedKeyServers = (
+  catalog: McpConfig | null,
+  json: string,
+  placeholder: string,
+): string[] => {
+  try {
+    const servers = memberServers(parseMemberMcpDocument(json));
+    if (!servers) return [];
+    return memberMcpServersNeedingKey(json, placeholder).filter((name) =>
+      isUnchangedCatalogServer(catalog, name, servers[name]),
+    );
+  } catch {
+    return [];
+  }
+};
+
 /**
  * Switch a built-in server on or off. Off keeps the entry, with the key the
  * user typed into it, and only marks it `disabled`; on clears that mark, or

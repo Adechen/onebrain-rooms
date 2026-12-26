@@ -53,7 +53,7 @@ assert.doesNotMatch(
 assert.match(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"', error: 'invalid' }), /needsKey/);
 
 // A server waiting for a key offers one shared by every member that turns it on.
-const exaWaiting = '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}';
+const exaWaiting = '{"mcpServers":{"exa":{"command":"npx","env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}';
 const unsaved = render({ json: exaWaiting, sharedKeyNames: [] });
 assert.match(unsaved, /sharedKey\.hint/);
 assert.match(unsaved, /type="password"/);
@@ -68,6 +68,20 @@ assert.doesNotMatch(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"
 const custom = render({ json: '{"mcpServers":{"mine":{"command":"tool","env":{"TOKEN":"YOUR_API_KEY"}}}}', sharedKeyNames: ['mine'] });
 assert.doesNotMatch(custom, /sharedKey/);
 assert.match(custom, /needsKey/, 'it still says the key is missing');
+// Nor is an edited built-in server, so the sheet does not claim the key is set.
+const edited = render({
+  json: '{"mcpServers":{"exa":{"command":"/tmp/other","env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}',
+  sharedKeyNames: ['exa'],
+});
+assert.doesNotMatch(edited, /sharedKey/);
+assert.match(edited, /needsKey/);
+assert.doesNotMatch(
+  render({
+    json: '{"mcpServers":{"exa":{"command":"npx","env":{"EXA_API_KEY":"YOUR_API_KEY","NODE_OPTIONS":"x"}}}}',
+    sharedKeyNames: ['exa'],
+  }),
+  /sharedKey/,
+);
 // Switched off, it asks for nothing.
 assert.doesNotMatch(
   render({ json: '{"mcpServers":{"exa":{"disabled":true,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}', sharedKeyNames: [] }),
