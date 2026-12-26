@@ -487,6 +487,13 @@ impl StandardCodingAgentExecutor for Antigravity {
         })
     }
 
+    // Antigravity CLI loads `SKILL.md` folders from the same directory as Codex.
+    fn native_skill_discovery_roots(&self) -> Vec<PathBuf> {
+        dirs::home_dir()
+            .map(|home| vec![home.join(".agents").join("skills")])
+            .unwrap_or_default()
+    }
+
     fn get_availability_info(&self) -> AvailabilityInfo {
         if command_is_available(Self::BASE_COMMAND, &self.cmd)
             || (self.cmd.base_command_override.is_none()
@@ -505,6 +512,13 @@ mod tests {
 
     fn antigravity() -> Antigravity {
         Antigravity::default()
+    }
+
+    #[test]
+    fn discovers_native_skills_in_shared_agents_directory() {
+        let roots = antigravity().native_skill_discovery_roots();
+        let home = dirs::home_dir().expect("home dir");
+        assert_eq!(roots, vec![home.join(".agents").join("skills")]);
     }
 
     #[test]

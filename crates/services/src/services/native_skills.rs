@@ -205,6 +205,13 @@ static RUNNER_COMPAT_MAP: Lazy<Vec<(&'static str, AgentCompatEntry)>> = Lazy::ne
                 agent_dir_id: "agents",
             },
         ),
+        (
+            "ANTIGRAVITY",
+            AgentCompatEntry {
+                compatible_id: "antigravity",
+                agent_dir_id: "agents",
+            },
+        ),
     ]
 });
 
@@ -340,4 +347,16 @@ pub async fn auto_allow_builtin_skills(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_shares_the_agents_skill_directory() {
+        let entry = runner_compat_entry(BaseCodingAgent::Antigravity).expect("antigravity entry");
+        assert_eq!(entry.compatible_id, "antigravity");
+        assert_eq!(entry.agent_dir_id, "agents");
+    }
 }
