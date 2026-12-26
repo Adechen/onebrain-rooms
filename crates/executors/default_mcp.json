@@ -59,6 +59,12 @@
       "OPENAPI_MCP_HEADERS": "{\"Authorization\":\"Bearer YOUR_API_KEY\", \"Anytype-Version\":\"2025-11-08\"}"
     }
   },
+  "devonthink": {
+    "command": "/Applications/DEVONthink.app/Contents/Library/LoginItems/DEVONthink MCP.app/Contents/MacOS/DEVONthink MCP",
+    "args": [
+      "--stdio"
+    ]
+  },
   "meta": {
     "context7": {
       "name": "Context7",
@@ -100,10 +106,11 @@
       "name": "Anytype",
       "description": "Read and edit your Anytype spaces, objects and lists. Needs the Anytype app open and your own API key in place of YOUR_API_KEY",
       "url": "https://github.com/anyproto/anytype-mcp"
+    },
+    "devonthink": {
+      "name": "DEVONthink",
+      "description": "Search, read and file documents in your DEVONthink databases through DEVONthink 4's own MCP server. Needs DEVONthink 4.3 or later installed in /Applications and running; no key",
+      "url": "https://www.devontechnologies.com/apps/devonthink"
     }
   }
 }
-
-
-
-
