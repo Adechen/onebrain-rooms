@@ -369,8 +369,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
               Object.fromEntries(ids.map((id, i) => [id, lists[i]])),
             ) ?? nextId;
         }
-        // The user may have picked a project while the chats loaded.
-        if (!ids.includes(selectedProjectIdRef.current)) {
+        // The user may have picked or created a project while the chats loaded.
+        if (selectedProjectIdRef.current === currentProjectId) {
           setSelectedProjectId(nextId);
         }
       } else if (projects.length === 0 && currentProjectId) {

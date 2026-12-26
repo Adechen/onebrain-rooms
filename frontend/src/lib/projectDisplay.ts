@@ -47,3 +47,13 @@ export const projectDisplayDescription = (
   project.description === LEGACY_MIGRATION_PROJECT_MARKER
     ? ""
     : project.description ?? "";
+
+/**
+ * The name to store when the edit form is saved. A name the user left as
+ * shown keeps its stored value, so a translated default stays a default.
+ */
+export const projectNameToSave = (
+  storedName: string,
+  shownName: string,
+  typedName: string,
+): string => (typedName.trim() === shownName.trim() ? storedName : typedName);

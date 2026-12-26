@@ -7,6 +7,7 @@ import {
   isLegacyMigrationProject,
   projectDisplayDescription,
   projectDisplayName,
+  projectNameToSave,
 } from "./projectDisplay";
 
 let failures = 0;
@@ -70,6 +71,23 @@ check(
 check(
   "a migrated project found by id keeps its own description",
   projectDisplayDescription({ ...migratedProject, description: "mine" }) === "mine",
+);
+
+const en = (key: string) =>
+  key === "sidebar.project.legacyName" ? "Earlier chats" : key;
+const shown = projectDisplayName(migratedProject, zhTW);
+const savedUnchanged = {
+  ...migratedProject,
+  name: projectNameToSave(migratedProject.name, shown, shown),
+};
+check(
+  "saving with the name unchanged keeps it following the language",
+  savedUnchanged.name === migratedProject.name &&
+    projectDisplayName(savedUnchanged, en) === "Earlier chats",
+);
+check(
+  "a typed name is saved",
+  projectNameToSave(migratedProject.name, shown, "主工作區") === "主工作區",
 );
 
 if (failures > 0) {

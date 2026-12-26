@@ -65,6 +65,7 @@ import { formatNumber } from "@/lib/buildStatsUtils";
 import {
   projectDisplayDescription,
   projectDisplayName,
+  projectNameToSave,
 } from "@/lib/projectDisplay";
 import { sanitizeProjectName } from "@/lib/projectName";
 import {
@@ -84,6 +85,8 @@ import type {
 type EditableProjectDraft = {
   id: string;
   name: string;
+  /** The name as stored, sent back unless the user changes the shown one. */
+  storedName: string;
   description: string | null;
   status: string | null;
   defaultWorkspacePath: string | null;
@@ -1087,8 +1090,8 @@ export function ProjectSidebar({
     return {
       id: project.id,
       name: apiProject ? projectDisplayName(apiProject, t) : project.label,
-      // The migration marker is not the user's description.
-      description: apiProject ? projectDisplayDescription(apiProject) || null : null,
+      storedName: apiProject?.name ?? project.label,
+      description: apiProject?.description ?? null,
       status: apiProject?.status ?? "active",
       defaultWorkspacePath:
         apiProject?.default_workspace_path ?? project.repository ?? null,
@@ -1593,7 +1596,7 @@ export function ProjectSidebar({
       if (editingProject) {
         if (!onUpdateProject) return;
         await onUpdateProject(editingProject.id, {
-          name,
+          name: projectNameToSave(editingProject.storedName, editingProject.name, name),
           description: editingProject.description,
           status: editingProject.status ?? "active",
           default_workspace_path: workspacePath,
