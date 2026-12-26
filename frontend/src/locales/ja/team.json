@@ -86,6 +86,7 @@
   "teamPage.mcp.serverDesc.chrome": "いま開いている Chrome（ログイン済みのサイトを含む）を直接操作します。Chrome 144 以上が必要で、chrome://inspect/#remote-debugging でリモートデバッグを有効にしてください。メンバーはこのブラウザであなたができることをすべて行えるため、信頼できるメンバーにだけ有効にしてください。",
   "teamPage.mcp.serverDesc.anytype": "Anytype のスペース、オブジェクト、リストを読み書きします。Anytype アプリを起動したまま、詳細設定の YOUR_API_KEY をご自身の API キーに置き換えてください（npx -y @anyproto/anytype-mcp get-key で取得できます）。",
   "teamPage.mcp.serverDesc.devonthink": "DEVONthink 内蔵の MCP で、DEVONthink データベースの書類を検索・閲覧・整理します。/Applications にある DEVONthink 4.3 以降を起動しておく必要があります。キーは不要です。",
+  "teamPage.mcp.serverDesc.notion": "インテグレーションに共有された Notion のページとデータベースを検索・閲覧・編集します。ご自身のインテグレーショントークン（ntn_…、notion.so/profile/integrations で作成）が必要で、使うページを先にインテグレーションと共有してください。",
   "teamPage.mcp.serverDesc.codegraph": "コードのナレッジグラフ。定義、呼び出し元、影響範囲を一度に調べます。.codegraph/ インデックスがあるワークスペースでのみ起動します。",
   "teamPage.mcp.title": "MCP 設定",
   "teamPage.notice.mainAgentChanged": "{name} をメイン Agent に設定しました",

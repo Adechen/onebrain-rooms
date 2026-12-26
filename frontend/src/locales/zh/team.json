@@ -86,6 +86,7 @@
   "teamPage.mcp.serverDesc.chrome": "直接操作你当前打开的 Chrome（包括已登录的网站）。需要 Chrome 144 以上，并在 chrome://inspect/#remote-debugging 开启远程调试。成员能看到、做到你在这个浏览器里能做的一切，请只开给信任的成员。",
   "teamPage.mcp.serverDesc.anytype": "读取和编辑你的 Anytype 空间、对象与列表。需要打开 Anytype 应用，并在高级设置把 YOUR_API_KEY 换成你的 API 密钥（可用 npx -y @anyproto/anytype-mcp get-key 获取）。",
   "teamPage.mcp.serverDesc.devonthink": "通过 DEVONthink 内置的 MCP，搜索、读取和归档你 DEVONthink 数据库里的文件。需要安装在 /Applications 的 DEVONthink 4.3 及以上版本并保持打开，无需 Key。",
+  "teamPage.mcp.serverDesc.notion": "搜索、读取和编辑已分享给你 Integration 的 Notion 页面与数据库。需要你自己的 Integration Token（ntn_…，在 notion.so/profile/integrations 创建），并先把要用的页面分享给这个 Integration。",
   "teamPage.mcp.serverDesc.codegraph": "代码知识图谱，一次查询定义、调用方与影响范围。只在已建立 .codegraph/ 索引的工作区启动。",
   "teamPage.mcp.title": "MCP 配置",
   "teamPage.notice.mainAgentChanged": "{name} 已设为主 Agent",

@@ -65,6 +65,16 @@
       "--stdio"
     ]
   },
+  "notion": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@notionhq/notion-mcp-server"
+    ],
+    "env": {
+      "NOTION_TOKEN": "YOUR_API_KEY"
+    }
+  },
   "meta": {
     "context7": {
       "name": "Context7",
@@ -111,6 +121,11 @@
       "name": "DEVONthink",
       "description": "Search, read and file documents in your DEVONthink databases through DEVONthink 4's own MCP server. Needs DEVONthink 4.3 or later installed in /Applications and running; no key",
       "url": "https://www.devontechnologies.com/apps/devonthink"
+    },
+    "notion": {
+      "name": "Notion",
+      "description": "Search, read and edit the Notion pages and databases shared with your integration. Needs your own integration token (ntn_...) in place of YOUR_API_KEY",
+      "url": "https://github.com/makenotion/notion-mcp-server"
     }
   }
 }

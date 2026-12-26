@@ -86,6 +86,7 @@
   "teamPage.mcp.serverDesc.chrome": "Trabaja en la ventana de Chrome que ya tienes abierta, con tus sesiones iniciadas. Necesita Chrome 144+ y la depuración remota activada en chrome://inspect/#remote-debugging. Los miembros pueden ver y hacer todo lo que tú puedes en ese navegador: actívalo solo para miembros de confianza.",
   "teamPage.mcp.serverDesc.anytype": "Lee y edita tus espacios, objetos y listas de Anytype. Necesita la app de Anytype abierta y tu propia clave API en lugar de YOUR_API_KEY (consíguela con: npx -y @anyproto/anytype-mcp get-key).",
   "teamPage.mcp.serverDesc.devonthink": "Busca, lee y archiva documentos de tus bases de DEVONthink mediante el servidor MCP integrado de DEVONthink. Necesita DEVONthink 4.3 o posterior en /Applications, abierto; sin clave.",
+  "teamPage.mcp.serverDesc.notion": "Busca, lee y edita las páginas y bases de Notion compartidas con tu integración. Necesita tu propio token de integración (ntn_…, creado en notion.so/profile/integrations); comparte antes las páginas con la integración.",
   "teamPage.mcp.serverDesc.codegraph": "Grafo de conocimiento del código: definiciones, llamadas e impacto en una sola consulta. Solo se inicia en un espacio de trabajo con un índice .codegraph/.",
   "teamPage.mcp.title": "Configuración MCP",
   "teamPage.notice.mainAgentChanged": "{name} ahora es el agente principal",
