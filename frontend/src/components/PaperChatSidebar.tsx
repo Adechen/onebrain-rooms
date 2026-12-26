@@ -138,7 +138,7 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
             <button type="button" className="paper-icon-button paper-list-collapse" aria-label={zh ? (locale === 'zh-TW' ? '收起對話列表' : '收起会话列表') : 'Hide conversations'} title={zh ? (locale === 'zh-TW' ? '收起對話列表（點左側「我」展開）' : '收起会话列表（点左侧「我」展开）') : 'Hide conversations (click Me to show)'} onClick={() => setListCollapsed(true)}><ChevronsLeft size={19} /></button>
           </div>
           {projects.length > 1 && <label className="paper-project-picker"><FolderKanban size={15} /><select aria-label={zh ? (locale === 'zh-TW' ? '選擇專案' : '选择项目') : 'Choose project'} value={selectedProjectId} onChange={event => { setSelectedMemberId(null); setSelectedProjectId(event.target.value); }}>
-            {projects.map(project => <option key={project.id} value={project.id}>{projectDisplayName(project)}</option>)}
+            {projects.map(project => <option key={project.id} value={project.id}>{projectDisplayName(project, t)}</option>)}
           </select></label>}
           <div className="paper-conversation-tabs" role="tablist" aria-label={zh ? (locale === 'zh-TW' ? '聊天與通訊錄' : '聊天与通讯录') : 'Chats and contacts'}>
             <button type="button" role="tab" aria-selected={tab === 'chats'} aria-controls={`${panelId}-paper-chats-panel`} id={`${panelId}-paper-chats-tab`} onClick={() => { setTab('chats'); setSelectedMemberId(null); }}><MessageCircle size={17} />{zh ? '聊天' : 'Chats'}</button>

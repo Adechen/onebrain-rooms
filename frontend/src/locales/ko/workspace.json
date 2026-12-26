@@ -139,6 +139,7 @@
   "sidebar.aria.openHistory": "히스토리 열기",
   "sidebar.aria.openNotifications": "알림 열기",
   "sidebar.aria.openProjectSwitcher": "프로젝트 전환기 열기",
+  "sidebar.project.legacyName": "이전 대화",
   "sidebar.aria.projectNavigation": "프로젝트 내비게이션",
   "sidebar.assignTeam": "팀 할당",
   "sidebar.assignTeamPlaceholder": "팀 프리셋 선택",

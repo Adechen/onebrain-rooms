@@ -268,8 +268,9 @@ const projectMonogram = (name: string): string => {
 const projectDisplayFromApi = (
   project: Project,
   selectedProjectId?: string,
+  t?: (key: string) => string,
 ): SidebarProjectDisplay => {
-  const label = projectDisplayName(project);
+  const label = projectDisplayName(project, t);
   return {
     id: project.id,
     label,
@@ -560,10 +561,10 @@ export function ProjectSidebar({
     () =>
       projects.length > 0
         ? projects.map((project) =>
-            projectDisplayFromApi(project, selectedProjectId),
+            projectDisplayFromApi(project, selectedProjectId, t),
           )
         : (shellOptions?.projects ?? []),
-    [projects, selectedProjectId, shellOptions],
+    [projects, selectedProjectId, shellOptions, t],
   );
   const activeProject = useMemo(
     () =>
@@ -1085,8 +1086,9 @@ export function ProjectSidebar({
     const apiProject = projects.find((item) => item.id === project.id);
     return {
       id: project.id,
-      name: apiProject ? projectDisplayName(apiProject) : project.label,
-      description: apiProject?.description ?? null,
+      name: apiProject ? projectDisplayName(apiProject, t) : project.label,
+      // The migration marker is not the user's description.
+      description: apiProject ? projectDisplayDescription(apiProject) || null : null,
       status: apiProject?.status ?? "active",
       defaultWorkspacePath:
         apiProject?.default_workspace_path ?? project.repository ?? null,

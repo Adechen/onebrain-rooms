@@ -4,6 +4,7 @@ import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
 import { createSameTickRequests } from '@/lib/sameTickRequests';
 import { sessionsToList } from '@/lib/projectSessions';
+import { mostRecentlyActiveProjectId } from '@/lib/recentProject';
 import { useDispatchAcknowledgements } from './workspace/useWorkspaceChatRuntime';
 import React, {
   createContext,
@@ -353,7 +354,25 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         projects.length > 0 &&
         !projects.some((project) => project.id === currentProjectId)
       ) {
-        setSelectedProjectId(projects[0].id);
+        // The remembered project is gone, or was never stored for this
+        // address (the desktop app gets a new port each launch): open the
+        // project last chatted in rather than the newest one.
+        const ids = projects.map((project) => project.id);
+        let nextId = ids[0];
+        if (ids.length > 1) {
+          const lists = await Promise.all(
+            ids.map((id) => projectApi.listSessions(id).catch(() => [])),
+          );
+          nextId =
+            mostRecentlyActiveProjectId(
+              ids,
+              Object.fromEntries(ids.map((id, i) => [id, lists[i]])),
+            ) ?? nextId;
+        }
+        // The user may have picked a project while the chats loaded.
+        if (!ids.includes(selectedProjectIdRef.current)) {
+          setSelectedProjectId(nextId);
+        }
       } else if (projects.length === 0 && currentProjectId) {
         setSelectedProjectId('');
       }

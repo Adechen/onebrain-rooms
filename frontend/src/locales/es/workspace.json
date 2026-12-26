@@ -139,6 +139,7 @@
   "sidebar.aria.openHistory": "Abrir historial",
   "sidebar.aria.openNotifications": "Abrir notificaciones",
   "sidebar.aria.openProjectSwitcher": "Abrir selector de proyecto",
+  "sidebar.project.legacyName": "Conversaciones anteriores",
   "sidebar.aria.projectNavigation": "Navegación del proyecto",
   "sidebar.assignTeam": "Asignar equipo",
   "sidebar.assignTeamPlaceholder": "Seleccionar un preset de equipo",

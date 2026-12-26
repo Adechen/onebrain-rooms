@@ -1940,7 +1940,7 @@ function WorkspaceLayout() {
       (project) => project.id === projectId,
     );
     const projectName = selectedProject
-      ? projectDisplayName(selectedProject)
+      ? projectDisplayName(selectedProject, t)
       : projectId;
     showToast(
       translate("toast.projectSelected", `Switched to ${projectName}`, {
@@ -2088,7 +2088,7 @@ function WorkspaceLayout() {
   ) => {
     const project = await projectApi.updateProject(projectId, data);
     await refreshProjects();
-    const projectName = projectDisplayName(project);
+    const projectName = projectDisplayName(project, t);
     showToast(
       translate("toast.projectUpdated", `Updated ${projectName}`, {
         name: projectName,
@@ -2102,7 +2102,7 @@ function WorkspaceLayout() {
       (project) => project.id === projectId,
     );
     const projectName = deletingProject
-      ? projectDisplayName(deletingProject)
+      ? projectDisplayName(deletingProject, t)
       : projectId;
     await projectApi.deleteProject(projectId);
     if (selectedProjectId === projectId) {
@@ -2199,7 +2199,7 @@ function WorkspaceLayout() {
     (project) => project.id === selectedProjectId,
   );
   const activeProjectName = currentProject
-    ? projectDisplayName(currentProject)
+    ? projectDisplayName(currentProject, t)
     : shellOptions?.projects.find((project) => project.active)?.label;
   const activeProjectWorkspacePath =
     currentProject?.default_workspace_path ?? null;

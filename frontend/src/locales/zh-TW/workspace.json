@@ -141,6 +141,7 @@
   "sidebar.aria.openHistory": "開啟歷史記錄",
   "sidebar.aria.openNotifications": "開啟通知",
   "sidebar.aria.openProjectSwitcher": "開啟專案切換器",
+  "sidebar.project.legacyName": "舊版本會話",
   "sidebar.aria.projectNavigation": "專案導覽",
   "sidebar.assignTeam": "分配團隊",
   "sidebar.assignTeamPlaceholder": "選擇團隊預設",

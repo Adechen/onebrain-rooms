@@ -52,6 +52,26 @@ check(
     projectDisplayDescription(regularProject) === "Loaded from project API",
 );
 
+const zhTW = (key: string) =>
+  key === "sidebar.project.legacyName" ? "舊版本會話" : key;
+check(
+  "names migrated projects in the user's language",
+  projectDisplayName(migratedProject, zhTW) === "舊版本會話" &&
+    projectDisplayName({ ...migratedProject, name: "旧版本会话" }, zhTW) === "舊版本會話",
+);
+check(
+  "falls back when the language has no name",
+  projectDisplayName(migratedProject, (key) => key) === "旧版本会话",
+);
+check(
+  "keeps the name the user gave the migrated project",
+  projectDisplayName({ ...migratedProject, name: "主工作區" }, zhTW) === "主工作區",
+);
+check(
+  "a migrated project found by id keeps its own description",
+  projectDisplayDescription({ ...migratedProject, description: "mine" }) === "mine",
+);
+
 if (failures > 0) {
   // eslint-disable-next-line no-console
   console.error(`\n${failures} projectDisplay assertion(s) failed.`);

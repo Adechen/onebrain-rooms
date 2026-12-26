@@ -139,6 +139,7 @@
   "sidebar.aria.openHistory": "履歴を開く",
   "sidebar.aria.openNotifications": "通知を開く",
   "sidebar.aria.openProjectSwitcher": "プロジェクト切替を開く",
+  "sidebar.project.legacyName": "以前の会話",
   "sidebar.aria.projectNavigation": "プロジェクトナビゲーション",
   "sidebar.assignTeam": "チームを割り当て",
   "sidebar.assignTeamPlaceholder": "チームプリセットを選択",
