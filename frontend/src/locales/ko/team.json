@@ -127,6 +127,7 @@
   "teamPage.skills.loading": "이 런타임의 Skills를 불러오는 중…",
   "teamPage.skills.noneAdded": "선택된 Skill이 없습니다",
   "teamPage.skills.noneInstalled": "이 런타임에는 설치된 Skill이 없습니다",
+  "teamPage.skills.summary": "{count}개 선택됨 — 열어서 변경",
   "teamPage.skills.title": "Skills",
   "teamPage.state.dead": "실행 실패",
   "teamPage.state.idle": "대기 중",

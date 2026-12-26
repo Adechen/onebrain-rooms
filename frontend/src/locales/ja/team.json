@@ -127,6 +127,7 @@
   "teamPage.skills.loading": "この実行環境の Skills を読み込んでいます…",
   "teamPage.skills.noneAdded": "Skill は選択されていません",
   "teamPage.skills.noneInstalled": "この実行環境にはインストール済み Skill がありません",
+  "teamPage.skills.summary": "{count} 件を選択中 — 開いて変更",
   "teamPage.skills.title": "Skills",
   "teamPage.state.dead": "実行失敗",
   "teamPage.state.idle": "待機中",

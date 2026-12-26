@@ -127,6 +127,7 @@
   "teamPage.skills.loading": "正在載入該執行時的技能…",
   "teamPage.skills.noneAdded": "尚未選擇技能",
   "teamPage.skills.noneInstalled": "該執行時尚無已安裝技能",
+  "teamPage.skills.summary": "已選 {count} 個 — 點開調整",
   "teamPage.skills.title": "技能設定",
   "teamPage.state.dead": "執行失敗",
   "teamPage.state.idle": "空閒",

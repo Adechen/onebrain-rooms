@@ -127,6 +127,7 @@
   "teamPage.skills.loading": "Cargando habilidades para este entorno de ejecución…",
   "teamPage.skills.noneAdded": "No hay habilidades seleccionadas",
   "teamPage.skills.noneInstalled": "No hay habilidades instaladas para este entorno de ejecución",
+  "teamPage.skills.summary": "{count} seleccionadas — ábrelo para cambiar",
   "teamPage.skills.title": "Habilidades",
   "teamPage.state.dead": "Ejecución fallida",
   "teamPage.state.idle": "Inactivo",

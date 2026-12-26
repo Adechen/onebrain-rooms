@@ -127,6 +127,7 @@
   "teamPage.skills.loading": "Loading skills for this runtime...",
   "teamPage.skills.noneAdded": "No skills selected.",
   "teamPage.skills.noneInstalled": "No installed skills for this runtime.",
+  "teamPage.skills.summary": "{count} selected — open to change",
   "teamPage.skills.title": "Skills",
   "teamPage.state.dead": "Run failed",
   "teamPage.state.idle": "Idle",

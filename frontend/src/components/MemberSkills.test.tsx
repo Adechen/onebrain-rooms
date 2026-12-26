@@ -47,6 +47,16 @@ assert.equal(switches(turnedOff).length, 2);
 assert.ok(turnedOff.includes('teamPage.skills.missing'));
 assert.ok(!turnedOff.includes('xref-lookup'));
 
+// Folded by default, with the count and the chosen names in the summary;
+// a selected skill that is gone opens the list.
+const isOpen = (markup: string) => /<details[^>]*\sopen/.test(markup);
+assert.ok(!isOpen(off));
+const chosen = render({ selected: ['a', 'b'] });
+assert.ok(!isOpen(chosen));
+assert.ok(chosen.includes('teamPage.skills.summary'));
+assert.ok(/<summary>.*namecard-lookup, xref-lookup.*<\/summary>/.test(chosen));
+assert.ok(isOpen(gone));
+
 // Toggling adds a skill at the end and removes it again.
 assert.deepEqual(toggleSkillId(['a'], 'b'), ['a', 'b']);
 assert.deepEqual(toggleSkillId(['a', 'b'], 'a'), ['b']);
