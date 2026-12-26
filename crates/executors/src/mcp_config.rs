@@ -289,6 +289,75 @@ impl MemberMcpConfig {
     }
 }
 
+/// Fields a built-in server entry may carry: the catalog's own plus the
+/// member's on/off switch.
+const CATALOG_SWITCH_FIELDS: [&str; 2] = ["enabled", "disabled"];
+const CATALOG_MAP_FIELDS: [&str; 2] = ["env", "headers"];
+
+/// The built-in server of this name, as the catalog defines it.
+pub fn catalog_server(name: &str) -> Option<&'static Value> {
+    (name != "meta")
+        .then(|| PRECONFIGURED_MCP_SERVERS.get(name))
+        .flatten()
+        .filter(|server| server.is_object())
+}
+
+/// Whether a member's entry is the built-in server of its name, unchanged:
+/// it starts the same program with the same arguments, or reaches the same
+/// address, and sets no environment variable or header the catalog does not.
+/// Only such a server may receive a shared key, so a renamed or edited
+/// entry, or one from an imported template, cannot send the key elsewhere.
+pub fn is_unchanged_catalog_server(name: &str, server: &Value) -> bool {
+    let (Some(catalog), Some(entry)) = (
+        catalog_server(name).and_then(Value::as_object),
+        server.as_object(),
+    ) else {
+        return false;
+    };
+    let fields_known = entry.keys().all(|field| {
+        catalog.contains_key(field) || CATALOG_SWITCH_FIELDS.contains(&field.as_str())
+    });
+    let same_launch = catalog
+        .iter()
+        .filter(|(field, _)| !CATALOG_MAP_FIELDS.contains(&field.as_str()))
+        .all(|(field, value)| entry.get(field) == Some(value));
+    let maps_known = CATALOG_MAP_FIELDS
+        .iter()
+        .all(|field| match entry.get(*field) {
+            None => true,
+            Some(Value::Object(map)) => {
+                let allowed = catalog.get(*field).and_then(Value::as_object);
+                map.keys()
+                    .all(|key| allowed.is_some_and(|allowed| allowed.contains_key(key)))
+            }
+            Some(_) => false,
+        });
+    fields_known && same_launch && maps_known
+}
+
+/// The member's MCP servers fit for a template: only unchanged built-in
+/// servers, their environment and headers reset to the catalog's own, so the
+/// placeholder `YOUR_API_KEY` comes back where a key was typed, and neither a
+/// typed key nor a local server of the user's own goes along.
+pub fn template_safe_servers(servers: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    servers
+        .iter()
+        .filter(|(name, server)| is_unchanged_catalog_server(name, server))
+        .map(|(name, server)| {
+            let catalog = catalog_server(name).expect("unchanged catalog server");
+            let mut server = server.clone();
+            let entry = server.as_object_mut().expect("unchanged catalog server");
+            for field in CATALOG_MAP_FIELDS {
+                match catalog.get(field) {
+                    Some(values) => entry.insert(field.to_string(), values.clone()),
+                    None => entry.remove(field),
+                };
+            }
+            (name.clone(), server)
+        })
+        .collect()
+}
+
 fn server_enabled(server: &Value) -> bool {
     server.get("enabled").and_then(Value::as_bool) != Some(false)
         && server.get("disabled").and_then(Value::as_bool) != Some(true)
@@ -914,6 +983,49 @@ mod tests {
             run.mcp_servers["web"]["headers"],
             serde_json::json!({ "X-Team": "a" })
         );
+    }
+
+    #[test]
+    fn every_built_in_server_as_it_comes_is_unchanged_but_an_edit_is_not() {
+        for (name, server) in PRECONFIGURED_MCP_SERVERS.as_object().unwrap() {
+            if name == "meta" {
+                continue;
+            }
+            assert!(is_unchanged_catalog_server(name, server), "{name}");
+            let mut off = server.clone();
+            off["disabled"] = Value::Bool(true);
+            assert!(
+                is_unchanged_catalog_server(name, &off),
+                "{name} switched off"
+            );
+            assert!(
+                !is_unchanged_catalog_server("renamed", server),
+                "{name} renamed"
+            );
+        }
+        let mut edited = PRECONFIGURED_MCP_SERVERS["notion"].clone();
+        edited["env"]["EXTRA"] = Value::from("x");
+        assert!(!is_unchanged_catalog_server("notion", &edited));
+        assert!(!is_unchanged_catalog_server(
+            "meta",
+            &PRECONFIGURED_MCP_SERVERS["meta"]
+        ));
+    }
+
+    #[test]
+    fn a_template_gets_the_catalog_placeholder_back_instead_of_a_typed_key() {
+        let mut notion = PRECONFIGURED_MCP_SERVERS["notion"].clone();
+        notion["env"]["NOTION_TOKEN"] = Value::from("typed-fake");
+        let servers = BTreeMap::from([
+            ("notion".to_string(), notion),
+            (
+                "mine".to_string(),
+                serde_json::json!({ "command": "/Users/me/tool" }),
+            ),
+        ]);
+        let safe = template_safe_servers(&servers);
+        assert_eq!(safe.keys().collect::<Vec<_>>(), ["notion"]);
+        assert_eq!(safe["notion"], PRECONFIGURED_MCP_SERVERS["notion"]);
     }
 
     #[test]

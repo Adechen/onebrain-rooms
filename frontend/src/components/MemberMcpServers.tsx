@@ -133,13 +133,17 @@ export function MemberMcpServers({ catalog, catalogError, json, error, disabled,
       .catch(() => {});
     return () => { alive = false; };
   }, [sharedKeyNames]);
+  const preconfigured = (catalog?.preconfigured ?? {}) as Record<string, JsonValue>;
   const needingKey = memberMcpServersNeedingKey(json, KEY_PLACEHOLDER);
-  const shareable = needingKey.filter(key => SHAREABLE_NAME.test(key));
+  // Only a built-in server is given a shared key; the server checks that its
+  // entry is unchanged before putting the key in.
+  const shareable = needingKey.filter(
+    key => key !== 'meta' && key in preconfigured && SHAREABLE_NAME.test(key),
+  );
   // Half-typed JSON lists no servers, so it is checked as text.
   const stillWaiting = needingKey.length > 0
-    ? needingKey.some(key => !savedKeys.includes(key))
+    ? needingKey.some(key => !(shareable.includes(key) && savedKeys.includes(key)))
     : memberMcpNeedsKey(json, KEY_PLACEHOLDER);
-  const preconfigured = (catalog?.preconfigured ?? {}) as Record<string, JsonValue>;
   const meta = (preconfigured.meta ?? {}) as Record<string, ServerMeta | undefined>;
   const enabled = configuredMemberMcpCatalogServerKeys(catalog, json);
   // The catalog's own text is English only; `t` returns the key when it has none.

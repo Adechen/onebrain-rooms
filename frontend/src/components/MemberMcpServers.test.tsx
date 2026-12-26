@@ -64,6 +64,10 @@ assert.match(saved, /sharedKey\.saved/);
 assert.doesNotMatch(saved, /type="password"|needsKey/);
 // A key the member typed in needs no shared one.
 assert.doesNotMatch(render({ json: '{"mcpServers":{"exa":{"env":{"EXA_API_KEY":"own"}}}}', sharedKeyNames: [] }), /sharedKey/);
+// A server of the user's own is never given a shared key, so none is offered.
+const custom = render({ json: '{"mcpServers":{"mine":{"command":"tool","env":{"TOKEN":"YOUR_API_KEY"}}}}', sharedKeyNames: ['mine'] });
+assert.doesNotMatch(custom, /sharedKey/);
+assert.match(custom, /needsKey/, 'it still says the key is missing');
 // Switched off, it asks for nothing.
 assert.doesNotMatch(
   render({ json: '{"mcpServers":{"exa":{"disabled":true,"env":{"EXA_API_KEY":"YOUR_API_KEY"}}}}', sharedKeyNames: [] }),

