@@ -14,6 +14,11 @@ assert.equal(speakableText('前面。\n| 還在串流的列。'), '前面。');
 assert.equal(speakableText('上\n\n---\n\n下'), '上\n\n下');
 // Addresses, paths and hashes are shortened or dropped.
 assert.equal(speakableText('見 https://www.example.com/a/b?c=1 說明'), '見 example.com 說明');
+// What follows an address stays: Chinese punctuation, words with no space, a full stop.
+assert.equal(speakableText('詳見 https://example.com/docs。請先關閉電源。'), '詳見 example.com。請先關閉電源。');
+assert.equal(speakableText('網址https://example.com/a，然後重開'), '網址example.com，然後重開');
+assert.equal(speakableText('到https://example.com/a?b=1下載'), '到example.com下載');
+assert.equal(speakableText('See https://example.com/a. Then reboot.'), 'See example.com. Then reboot.');
 assert.equal(speakableText('改了 `frontend/src/lib/speech.ts` 和 /usr/bin/say'), '改了 speech.ts 和 say');
 assert.equal(speakableText('src/main.rs 跟 ./run.sh'), 'main.rs 跟 run.sh');
 // Slashes that are not paths stay.

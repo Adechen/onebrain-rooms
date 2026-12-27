@@ -37,13 +37,18 @@ const shortenPaths = (text: string) =>
       root || FILE_EXTENSION.test(name) ? name : path,
   );
 
-/** A web address is read as its site: `https://www.example.com/a?b` → `example.com`. */
+/**
+ * A web address is read as its site: `https://www.example.com/a?b` → `example.com`.
+ * Only ASCII URL characters belong to it, so Chinese punctuation and words
+ * right after it stay, and a trailing `.`, `,` and the like end the sentence.
+ */
 const shortenUrls = (text: string) =>
-  text.replace(/\bhttps?:\/\/[^\s<>()\]]+/g, (url) => {
+  text.replace(/\bhttps?:\/\/[\w\-.~:/?#@!$&'*+,;=%]+/g, (match) => {
+    const [, url, tail] = /^(.*?)([.,;:!?']*)$/.exec(match) ?? [match, match, ''];
     try {
-      return new URL(url).hostname.replace(/^www\./, '');
+      return new URL(url).hostname.replace(/^www\./, '') + tail;
     } catch {
-      return ' ';
+      return ` ${tail}`;
     }
   });
 

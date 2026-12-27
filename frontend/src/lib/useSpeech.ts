@@ -211,6 +211,11 @@ export const useSpeech = ({
   useEffect(() => {
     player.cancelAll();
   }, [player, settings.engine, settings.macosVoice, settings.profileId, settings.onlyToMe]);
+  // What was streamed under the other filter must not stand in for a
+  // finished reply (it may hold sends to other members).
+  useEffect(() => {
+    lastLive.clear();
+  }, [lastLive, settings.onlyToMe]);
   useEffect(() => {
     player.refreshRate();
   }, [player, settings.rate]);

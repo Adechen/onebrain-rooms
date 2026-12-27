@@ -477,6 +477,29 @@ for (const engine of ['macos', 'voicebox-0.6B'] as const) {
   assert.deepEqual(await drain(fakes), ['開頭。', '這是一句足夠長的中間句子喔對吧。', '短尾。']);
 }
 
+// 9c. Turning the filter on mid-reply: what was streamed without it (sends
+//     to other members) never stands in for the finished reply.
+{
+  const fakes = makeFakes();
+  const opts = { protocol: true };
+  await set({ muted: false, auto: true, engine: 'voicebox-0.6B', profileId: 'p1', onlyToMe: false });
+  await render('chat-9c', history, fakes, 'u1', opts);
+  await render('chat-9c', [...history, { key: 'r14', running: true, runId: 'r14', text: '' }], fakes, 'u1', opts);
+  await fakes.stream('r14', '[{"type":"send","to":"codex","content":"內部討論，不該念出來。"}');
+  await settle();
+  assert.equal(fakes.requests.length, 0, 'Voicebox waits for the whole reply');
+  await set({ onlyToMe: true });
+  await render(
+    'chat-9c',
+    [...history, { key: 'r14', running: false, runId: 'r14', to: 'codex', text: '@codex 內部討論，不該念出來。' }],
+    fakes,
+    'u1',
+    opts,
+  );
+  assert.deepEqual(await drain(fakes), [], 'nothing meant for codex is generated');
+  await set({ engine: 'macos' });
+}
+
 // 10. Speed applies to new audio and at once to what is playing.
 {
   const fakes = makeFakes();
