@@ -2064,6 +2064,9 @@ async fn context_reset_around_a_claim_never_leaves_a_resume_prompt() -> Result<(
         );
         if drop_session {
             ChatSessionAgent::update_agent_session_id(fixture.pool(), member_id, None).await?;
+            sqlx::query("UPDATE chat_agents SET system_prompt = 'changed before the claim'")
+                .execute(fixture.pool())
+                .await?;
         }
         runner.qa_release_delivery_claim();
         task.await.context("join dispatch")?;
@@ -2086,6 +2089,10 @@ async fn context_reset_around_a_claim_never_leaves_a_resume_prompt() -> Result<(
         prompts[1].contains("## Team Handoffs")
             && !prompts[1].contains("## New Since Your Last Turn"),
         "a fresh session got a prompt written for the old one"
+    );
+    ensure!(
+        prompts[1].contains("changed before the claim"),
+        "the run used the agent as it was before the claim"
     );
     Ok(())
 }

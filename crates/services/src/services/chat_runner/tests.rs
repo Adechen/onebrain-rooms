@@ -7680,6 +7680,101 @@ async fn a_claimed_delivery_keeps_the_members_cli_session() {
     );
 }
 
+#[tokio::test]
+async fn an_agents_runtime_does_not_change_under_a_busy_member() {
+    let db = setup_chat_runner_db().await;
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+    let agent = insert_test_chat_agent(&db, "shared").await;
+    let member = insert_test_session_agent(&db, session_id, agent.id).await;
+    // A second, idle member of the same agent must not be cleared alone.
+    let other_session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, other_session_id).await;
+    let idle = insert_test_session_agent(&db, other_session_id, agent.id).await;
+    for id in [member.id, idle.id] {
+        ChatSessionAgent::update_agent_session_id(&db.pool, id, Some("current".into()))
+            .await
+            .unwrap();
+    }
+    let message = chat::create_message(
+        &db.pool,
+        session_id,
+        ChatSenderType::User,
+        None,
+        "go on".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    QueuedMessageService::new()
+        .create_queued(
+            &db.pool,
+            &CreateQueuedMessage {
+                session_id,
+                session_agent_id: member.id,
+                agent_id: agent.id,
+                chat_message_id: message.id,
+            },
+        )
+        .await
+        .unwrap();
+    let change = db::models::chat_agent::UpdateChatAgent {
+        name: None,
+        runner_type: None,
+        system_prompt: None,
+        tools_enabled: None,
+        model_name: Some("another-model".to_string()),
+    };
+    let set = async |delivery: &str, state: ChatSessionAgentState| {
+        sqlx::query("UPDATE chat_message_queue SET status = ?1")
+            .bind(delivery)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        ChatSessionAgent::update_state(&db.pool, member.id, state)
+            .await
+            .unwrap();
+    };
+    let current = async || {
+        let agent = ChatAgent::find_by_id(&db.pool, agent.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut sessions = Vec::new();
+        for id in [member.id, idle.id] {
+            let row = ChatSessionAgent::find_by_id(&db.pool, id).await.unwrap();
+            sessions.push(row.unwrap().agent_session_id);
+        }
+        (agent.model_name, sessions)
+    };
+    let before = current().await;
+
+    for (delivery, state) in [
+        ("starting", ChatSessionAgentState::Idle),
+        ("running", ChatSessionAgentState::Running),
+        ("running", ChatSessionAgentState::Idle),
+        ("completed", ChatSessionAgentState::Running),
+    ] {
+        set(delivery, state).await;
+        let refused = ChatAgent::update_with_fresh_sessions(&db.pool, agent.id, &change)
+            .await
+            .unwrap();
+        assert!(refused.is_none(), "{delivery}");
+        assert_eq!(current().await, before, "{delivery}");
+    }
+
+    // A message that only waits in the queue does not block the change.
+    set("queued", ChatSessionAgentState::Idle).await;
+    ChatAgent::update_with_fresh_sessions(&db.pool, agent.id, &change)
+        .await
+        .unwrap()
+        .expect("changed");
+    assert_eq!(
+        current().await,
+        (Some("another-model".to_string()), vec![None, None])
+    );
+}
+
 #[test]
 fn a_silent_run_shows_its_error_even_when_the_cli_exits_cleanly() {
     let model_error =

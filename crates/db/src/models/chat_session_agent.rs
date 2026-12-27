@@ -720,8 +720,8 @@ impl ChatSessionAgent {
     /// Clear agent_session_id and agent_message_id for all session agents using a specific agent.
     /// This should be called whenever the agent's executor identity changes (for example
     /// runner type, variant, or model), because the old upstream session IDs are no longer valid.
-    pub async fn clear_session_ids_for_agent(
-        pool: &SqlitePool,
+    pub async fn clear_session_ids_for_agent_in_transaction(
+        transaction: &mut Transaction<'_, Sqlite>,
         agent_id: Uuid,
     ) -> Result<u64, sqlx::Error> {
         let result = sqlx::query(
@@ -735,9 +735,30 @@ impl ChatSessionAgent {
             "#,
         )
         .bind(agent_id)
-        .execute(pool)
+        .execute(&mut **transaction)
         .await?;
         Ok(result.rows_affected())
+    }
+
+    /// Whether any member using the agent is running, or has a delivery that
+    /// was already claimed.
+    pub async fn any_busy_for_agent_in_transaction(
+        transaction: &mut Transaction<'_, Sqlite>,
+        agent_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(&format!(
+            r#"
+            SELECT EXISTS (
+                SELECT 1
+                FROM chat_session_agents
+                WHERE agent_id = ?1
+                  AND NOT (state IN ('idle', 'dead') AND {NO_ACTIVE_DELIVERY})
+            )
+            "#
+        ))
+        .bind(agent_id)
+        .fetch_one(&mut **transaction)
+        .await
     }
 }
 

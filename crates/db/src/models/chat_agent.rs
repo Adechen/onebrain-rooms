@@ -1,9 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Row, SqlitePool};
+use sqlx::{Executor, FromRow, Row, Sqlite, SqlitePool};
 use ts_rs::TS;
 use utils::text::sanitize_member_handle;
 use uuid::Uuid;
+
+use super::chat_session_agent::ChatSessionAgent;
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize, TS)]
 pub struct ChatAgent {
@@ -232,34 +234,53 @@ impl ChatAgent {
         id: Uuid,
         data: &UpdateChatAgent,
     ) -> Result<Self, sqlx::Error> {
-        let existing = Self::find_by_id(pool, id)
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)?;
+        let owners = (
+            owner_project_expr(pool).await?,
+            owner_session_expr(pool).await?,
+        );
+        Self::update_on(pool, owners, id, data).await
+    }
 
-        let name = normalize_agent_name(data.name.as_deref().unwrap_or(&existing.name));
-        let runner_type = data.runner_type.clone().unwrap_or(existing.runner_type);
-        let system_prompt = data.system_prompt.clone().unwrap_or(existing.system_prompt);
-        let tools_enabled = data
-            .tools_enabled
-            .clone()
-            .unwrap_or(existing.tools_enabled.0);
-        let model_name = if data.model_name.is_some() {
-            data.model_name.clone()
-        } else {
-            existing.model_name
-        };
+    /// Change which CLI or model the agent runs on, and drop the CLI session
+    /// of every member that uses it, as one step. Returns `None`, and changes
+    /// nothing, while any of those members is busy: its run was prepared for
+    /// the old configuration and session.
+    pub async fn update_with_fresh_sessions(
+        pool: &SqlitePool,
+        id: Uuid,
+        data: &UpdateChatAgent,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let owners = (
+            owner_project_expr(pool).await?,
+            owner_session_expr(pool).await?,
+        );
+        let mut transaction = pool.begin().await?;
+        // Writing first takes the write lock, so no delivery can be claimed
+        // between the check and the commit.
+        ChatSessionAgent::clear_session_ids_for_agent_in_transaction(&mut transaction, id).await?;
+        if ChatSessionAgent::any_busy_for_agent_in_transaction(&mut transaction, id).await? {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
+        let updated = Self::update_on(&mut *transaction, owners, id, data).await?;
+        transaction.commit().await?;
+        Ok(Some(updated))
+    }
 
-        let tools_enabled_json = sqlx::types::Json(tools_enabled);
-
-        let owner_expr = owner_project_expr(pool).await?;
-        let owner_session_expr = owner_session_expr(pool).await?;
+    /// Fields left out of `data` keep their stored value.
+    async fn update_on<'e>(
+        executor: impl Executor<'e, Database = Sqlite>,
+        (owner_expr, owner_session_expr): (&str, &str),
+        id: Uuid,
+        data: &UpdateChatAgent,
+    ) -> Result<Self, sqlx::Error> {
         sqlx::query_as::<_, ChatAgent>(&format!(
             r#"UPDATE chat_agents
-               SET name = ?2,
-                   runner_type = ?3,
-                   system_prompt = ?4,
-                   tools_enabled = ?5,
-                   model_name = ?6,
+               SET name = COALESCE(?2, name),
+                   runner_type = COALESCE(?3, runner_type),
+                   system_prompt = COALESCE(?4, system_prompt),
+                   tools_enabled = COALESCE(?5, tools_enabled),
+                   model_name = COALESCE(?6, model_name),
                    updated_at = datetime('now', 'subsec')
                WHERE id = ?1
                RETURNING id,
@@ -269,17 +290,17 @@ impl ChatAgent {
                          tools_enabled,
                          model_name,
                          {owner_expr} AS owner_project_id,
-                      {owner_session_expr} AS owner_session_id,
+                         {owner_session_expr} AS owner_session_id,
                          created_at,
                          updated_at"#
         ))
         .bind(id)
-        .bind(name)
-        .bind(runner_type)
-        .bind(system_prompt)
-        .bind(tools_enabled_json)
-        .bind(model_name)
-        .fetch_one(pool)
+        .bind(data.name.as_deref().map(normalize_agent_name))
+        .bind(data.runner_type.clone())
+        .bind(data.system_prompt.clone())
+        .bind(data.tools_enabled.clone().map(sqlx::types::Json))
+        .bind(data.model_name.clone())
+        .fetch_one(executor)
         .await
     }
 

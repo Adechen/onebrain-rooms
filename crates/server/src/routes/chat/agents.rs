@@ -3,10 +3,7 @@ use axum::{
     extract::{Query, State},
     response::Json as ResponseJson,
 };
-use db::models::{
-    chat_agent::{ChatAgent, CreateChatAgent, UpdateChatAgent},
-    chat_session_agent::ChatSessionAgent,
-};
+use db::models::chat_agent::{ChatAgent, CreateChatAgent, UpdateChatAgent};
 use deployment::Deployment;
 use serde::Deserialize;
 use serde_json::Value;
@@ -76,22 +73,21 @@ pub async fn update_agent(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<UpdateChatAgent>,
 ) -> Result<ResponseJson<ApiResponse<ChatAgent>>, ApiError> {
-    let execution_identity_changed = agent_execution_identity_changed(&agent, &payload);
-
-    let updated = ChatAgent::update(&deployment.db().pool, agent.id, &payload).await?;
-
-    // If the executor identity changed, clear any persisted session pointers so
-    // the next run starts a fresh upstream CLI session with the new config.
-    if execution_identity_changed
-        && let Err(err) =
-            ChatSessionAgent::clear_session_ids_for_agent(&deployment.db().pool, agent.id).await
-    {
-        tracing::warn!(
-            agent_id = %agent.id,
-            error = %err,
-            "Failed to clear session IDs after agent execution identity change"
-        );
-    }
+    let pool = &deployment.db().pool;
+    // If the executor identity changed, the next run must start a fresh
+    // upstream CLI session with the new config.
+    let updated = if agent_execution_identity_changed(&agent, &payload) {
+        ChatAgent::update_with_fresh_sessions(pool, agent.id, &payload)
+            .await?
+            .ok_or_else(|| {
+                ApiError::Conflict(
+                    "A member using this agent is working. Change its runtime or model after the current run."
+                        .to_string(),
+                )
+            })?
+    } else {
+        ChatAgent::update(pool, agent.id, &payload).await?
+    };
 
     Ok(ResponseJson(ApiResponse::success(updated)))
 }

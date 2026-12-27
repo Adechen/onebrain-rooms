@@ -2497,6 +2497,13 @@ impl ChatRunner {
             session_agent = ChatSessionAgent::find_by_id(&self.db.pool, session_agent_id)
                 .await?
                 .ok_or_else(|| ChatRunnerError::AgentNotFound(agent.name.clone()))?;
+            // The same goes for the agent's own runtime and model.
+            agent = ChatAgent {
+                name: agent.name.clone(),
+                ..ChatAgent::find_by_id(&self.db.pool, agent_id)
+                    .await?
+                    .ok_or_else(|| ChatRunnerError::AgentNotFound(agent.name.clone()))?
+            };
             session_agent = self
                 .sync_session_agent_execution_config_before_run(
                     session_id,
