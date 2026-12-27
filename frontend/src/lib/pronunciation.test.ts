@@ -7,6 +7,7 @@ import {
   MAX_SAY_CHARS,
   MAX_TERM_CHARS,
   parseLexicon,
+  pronounce,
   type PronunciationSettings,
 } from './pronunciation';
 
@@ -57,6 +58,15 @@ assert.equal(
 // Terms with symbols are matched as written.
 assert.equal(say('用 C++ 寫', { lexicon: [{ term: 'C++', say: 'C plus plus' }], spellAcronyms: false }), '用 C plus plus 寫');
 
+// An entry with nothing to say yet (still being typed) is skipped: the term
+// is read as written, or spelled when it is an acronym.
+assert.equal(say('請檢查 STM32 電源。', { lexicon: [{ term: 'STM32', say: ' ' }], spellAcronyms: true }), '請檢查 STM32 電源。');
+assert.equal(say('BOM', { lexicon: [{ term: 'BOM', say: '' }], spellAcronyms: true }), 'B O M');
+assert.equal(
+  say('BOM', { lexicon: [{ term: 'BOM', say: '' }, { term: 'BOM', say: '物料表' }], spellAcronyms: false }),
+  '物料表',
+);
+
 // Short all-capital words are spelled; longer, mixed or with digits are not.
 assert.equal(say('LDO、UART、PCB 與 BOM。'), 'L D O、U A R T、P C B 與 B O M。');
 assert.equal(say('I 和 USBC 跟 ABCDEF、LDOs、RS485'), 'I 和 U S B C 跟 ABCDEF、LDOs、RS485');
@@ -77,6 +87,26 @@ assert.equal(say('A', spaced, true), '短');
 // Whatever order the entries are in.
 const reversed: PronunciationSettings = { lexicon: [...spaced.lexicon].reverse(), spellAcronyms: false };
 assert.equal(say('A B 與 A', reversed), '長 與 短');
+// What is settled while streaming: everything before the words at the end.
+assert.deepEqual(pronounce('甲ST', on, false), { text: '甲ST', settled: 1 });
+assert.deepEqual(pronounce('換 LDO 與', on, false), { text: '換 L D O 與', settled: 9 });
+assert.deepEqual(pronounce('A ', spaced, false), { text: 'A ', settled: 0 });
+assert.deepEqual(pronounce('x A C', spaced, false), { text: 'x 短 C', settled: 4 });
+assert.deepEqual(pronounce('換 LDO', { lexicon: [], spellAcronyms: false }, false), { text: '換 LDO', settled: 5 });
+assert.equal(pronounce('LDO', on, true).settled, Infinity);
+// Only from a word start; a complete term inside or after the unsettled
+// words waits with them.
+const abc = (lexicon: { term: string; say: string }[]) => ({ lexicon, spellAcronyms: false });
+assert.deepEqual(pronounce('XA B', abc([{ term: 'A B C', say: '長' }]), false), { text: 'XA B', settled: 3 });
+assert.deepEqual(pronounce('X A ', abc([{ term: 'X A', say: '一' }, { term: 'A B C', say: '二' }]), false), {
+  text: 'X A ',
+  settled: 0,
+});
+assert.deepEqual(pronounce('A B ', abc([{ term: 'A B C', say: '長' }, { term: 'B', say: '乙' }]), false), {
+  text: 'A B ',
+  settled: 0,
+});
+
 // Each streamed prefix is a prefix of the next once a word is complete.
 {
   const full = '我們用 STM32F4 和 STM32，LDO 選 MOSFET 驅動 I2C 匯流排。';

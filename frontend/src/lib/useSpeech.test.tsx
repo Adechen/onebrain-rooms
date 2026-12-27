@@ -16,7 +16,8 @@ Object.assign(globalThis, {
 });
 
 const { updateSpeechSettings, SPEECH_SETTINGS_KEY } = await import('./speech');
-const { useSpeech, useSpeechTest, textSentToUser } = await import('./useSpeech');
+const { useSpeech, useSpeechTest, textSentToUser, speechParts } = await import('./useSpeech');
+const { DEFAULT_LEXICON } = await import('./pronunciation');
 const { liveStructuredSends } = await import('./streamingReply');
 type Reply = import('./useSpeech').SpeechReply;
 type Live = import('./useSpeech').LiveReplySource;
@@ -611,6 +612,32 @@ for (const engine of ['macos', 'voicebox-0.6B'] as const) {
   await settle();
   assert.equal(fakes.requests.at(-1)!.text, '換 LDO 與 意法。');
   await act(async () => speech!.toggle('old', '換 LDO 與 STM32。'));
+}
+
+// 12b. A long sentence is never cut inside a word still being written, so
+//      a part once read never changes, whatever the term turns out to be.
+{
+  const parts = (text: string, final: boolean, lexicon = DEFAULT_LEXICON, min = 0) =>
+    speechParts(text, final, { engine: 'macos', lexicon, spellAcronyms: true }, min);
+  const lead = '甲'.repeat(198);
+  assert.deepEqual(parts(`${lead}ST`, false), [], 'ST may still become STM32');
+  assert.deepEqual(parts(`${lead}STM32`, false), []);
+  assert.equal(parts(`${lead}STM32。`, true).join(''), `${lead}ST M 三十二。`, 'nothing read twice');
+  const chip = [{ term: 'STM32', say: '晶片' }];
+  assert.deepEqual(parts(`${lead}ST`, false, chip), []);
+  assert.equal(parts(`${lead}STM32。`, true, chip).join(''), `${lead}晶片。`, 'never the half-written ST');
+  // Every streamed prefix gives parts the finished text begins with.
+  const script =
+    `${'說明'.repeat(95)}主控 STM32F4 接 LDO 與 MOSFET，${'乙'.repeat(150)}再用 I2C 和 UART 連到 PCB。` +
+    `${'丙'.repeat(190)}最後是 STM32。短句。\n下一行 BOM 清單`;
+  for (const [lexicon, min] of [[DEFAULT_LEXICON, 0], [chip, 16], [[{ term: 'A B', say: '長' }, { term: 'A', say: '短' }], 40]] as const) {
+    const text = `${script} A B 與 A C 結束。`;
+    const final = parts(text, true, lexicon, min);
+    for (let end = 1; end < text.length; end += 1) {
+      const now = parts(text.slice(0, end), false, lexicon, min);
+      assert.deepEqual(now, final.slice(0, now.length), `parts at ${end} (min ${min}) are kept`);
+    }
+  }
 }
 
 // 6. The settings page's test button obeys mute.

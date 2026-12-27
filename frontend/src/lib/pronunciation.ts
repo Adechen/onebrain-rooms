@@ -50,40 +50,78 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 const ACRONYM = '[A-Z]{2,5}';
 
+const isWordChar = (char: string | undefined) => char !== undefined && /[A-Za-z0-9]/.test(char);
+
+/**
+ * Where the words still being written begin: the last run of letters and
+ * digits (`ST` may become `STM32`, `LD` may become `LDO`), or an earlier
+ * word start whose rest may still become a term (`A` of `A B`).
+ */
+const pendingStart = (source: string, terms: readonly string[]): number => {
+  let start = source.length;
+  const run = /[A-Za-z0-9]+$/.exec(source);
+  if (run) start = run.index;
+  const longest = terms.reduce((max, term) => Math.max(max, term.length), 0);
+  for (let i = Math.max(0, source.length - longest); i < start; i += 1) {
+    if (isWordChar(source[i - 1])) continue;
+    const rest = source.slice(i);
+    if (terms.some((term) => term.startsWith(rest))) return i;
+  }
+  return start;
+};
+
+export interface Pronounced {
+  text: string;
+  /**
+   * How much of `text` is settled: what comes after may still change as
+   * more text arrives, so a streaming reply must not be cut inside it.
+   */
+  settled: number;
+}
+
 /**
  * `text` as it should be said. A term counts only as a whole word: not next
  * to a letter or digit, so `STM32` is not changed inside `STM32F4` (give
  * `STM32F4` its own entry). Longer terms win. Each word is replaced once and
- * what replaces it is never changed again.
+ * what replaces it is never changed again. An entry with nothing to say is
+ * one still being typed: it is skipped.
  *
- * A word at the very end of a text that is still streaming may be cut off
- * (`ST` of `STM32`), so it is left alone until something follows it; pass
- * `final` once the text is complete.
+ * While the text still streams (`final` false) the words at its end may be
+ * cut off (`ST` of `STM32`): they are left as written and outside `settled`
+ * until what follows them arrives.
  */
-export const applyPronunciation = (
-  text: string,
-  settings: PronunciationSettings,
-  final: boolean,
-): string => {
+export const pronounce = (text: string, settings: PronunciationSettings, final: boolean): Pronounced => {
   const sayings = new Map<string, string>();
   for (const entry of settings.lexicon) {
     const term = entry.term.trim();
-    if (term && !sayings.has(term)) sayings.set(term, entry.say.trim());
+    const say = entry.say.trim();
+    if (term && say && !sayings.has(term)) sayings.set(term, say);
   }
   const longest = [...sayings.keys()].sort((a, b) => b.length - a.length);
   const terms = longest.map(escapeRegExp);
   if (settings.spellAcronyms) terms.push(ACRONYM);
-  if (terms.length === 0) return text;
+  if (terms.length === 0) return { text, settled: text.length };
   const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${terms.join('|')})(?=[^A-Za-z0-9])`, 'g');
   // A space stands for "nothing follows" once the text is complete.
   const source = final ? `${text} ` : text;
-  const said = source.replace(pattern, (word: string, offset: number) => {
-    if (!final) {
-      // `A` followed by what may still grow into a longer term `A B`.
-      const rest = source.slice(offset);
-      if (longest.some((term) => term.length > word.length && term.startsWith(rest))) return word;
+  let pending = final ? source.length : pendingStart(source, longest);
+  let said = '';
+  let last = 0;
+  for (const match of source.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const word = match[0];
+    if (start >= pending) break;
+    if (start + word.length > pending) {
+      pending = start;
+      break;
     }
-    return sayings.get(word) ?? Array.from(word).join(' ');
-  });
-  return final ? said.slice(0, -1) : said;
+    said += source.slice(last, start) + (sayings.get(word) ?? Array.from(word).join(' '));
+    last = start + word.length;
+  }
+  if (final) return { text: said + source.slice(last, -1), settled: Infinity };
+  said += source.slice(last, pending);
+  return { text: said + source.slice(pending), settled: said.length };
 };
+
+export const applyPronunciation = (text: string, settings: PronunciationSettings, final: boolean): string =>
+  pronounce(text, settings, final).text;

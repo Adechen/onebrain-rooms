@@ -15,7 +15,6 @@ import {
   type SpeechSettings,
 } from '@/lib/speech';
 import {
-  applyPronunciation,
   DEFAULT_LEXICON,
   MAX_LEXICON_ENTRIES,
   MAX_SAY_CHARS,
@@ -241,9 +240,10 @@ export function SpeechSettingsPanel() {
     setLexicon(lexicon.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)));
   const testEntry = (entry: PronunciationEntry) => {
     if (testing) return speechTest.stop();
-    const term = entry.term.trim();
-    if (!term) return;
-    return speechTest.start(applyPronunciation(term, settings, true));
+    // Said as written in this row (a spoken form is never changed again).
+    const say = entry.say.trim();
+    if (!entry.term.trim() || !say) return;
+    return speechTest.start(say);
   };
 
   const toggleClass = (on: boolean) =>
@@ -523,7 +523,7 @@ export function SpeechSettingsPanel() {
                   title={s('test')}
                   aria-label={s('test')}
                   className={iconButtonClass}
-                  disabled={(!entry.term.trim() || !canTest) && !testing}
+                  disabled={(!entry.term.trim() || !entry.say.trim() || !canTest) && !testing}
                   onClick={() => void testEntry(entry)}
                 >
                   {testing ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}

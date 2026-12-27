@@ -16,7 +16,7 @@ import {
   type SpeechSettings,
 } from './speech';
 import { speakableText } from './voicebox';
-import { applyPronunciation, type PronunciationSettings } from './pronunciation';
+import { pronounce, type PronunciationSettings } from './pronunciation';
 import {
   getLiveReplyText,
   liveStructuredReplyText,
@@ -106,11 +106,14 @@ export const speechParts = (
   // A line break ends a sentence, also the last one (cleaning trims it).
   const closed = final || /\n[ \t]*$/.test(markdown);
   // Never cut the whole text: each part is short enough for one request.
-  const text = applyPronunciation(
+  const said = pronounce(
     speakableText(markdown, Infinity),
     { lexicon: settings.lexicon ?? [], spellAcronyms: settings.spellAcronyms ?? false },
     closed,
   );
+  // Words still being written may yet be said differently: a long sentence
+  // is never cut inside them, so a part once read never changes.
+  const text = closed ? said.text : said.text.slice(0, said.settled);
   const min = isVoiceboxEngine(settings.engine) ? VOICEBOX_MIN_PART_CHARS : minPartChars;
   return mergeShortSentences(splitSentences(text, closed), final, min);
 };
