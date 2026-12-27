@@ -110,6 +110,7 @@ import { markPendingIssueStatusSync } from "@/lib/pendingIssueStatusSync";
 import { notifyBuildStatsUsageUpdated } from "@/lib/buildStatsEvents";
 import { openGroupMemberPicker } from "@/lib/teamNavigation";
 import { openInSystemFileManager } from "@/lib/systemFileManager";
+import { isPathWithinWorkspace } from "@/utils/readOnlyLinks";
 import {
   flattenWorkspaceChanges,
   hasRelatedFileDiff,
@@ -2195,6 +2196,32 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
   );
   const closePreview = useCallback(() => setPreviewFile(null), []);
 
+  const handleOpenLocalFileLink = useCallback(
+    (localPath: string) => {
+      if (
+        activeSessionId &&
+        currentWorkspacePath &&
+        isPathWithinWorkspace(localPath, currentWorkspacePath)
+      ) {
+        previewArtifact(localPath, currentWorkspacePath);
+        return;
+      }
+      if (isLocalDesktopOrigin()) {
+        openArtifactInExplorer(localPath);
+        return;
+      }
+      showToast(t("filePreview.localOnly"));
+    },
+    [
+      activeSessionId,
+      currentWorkspacePath,
+      previewArtifact,
+      openArtifactInExplorer,
+      showToast,
+      t,
+    ],
+  );
+
   const handleOpenArtifact = useCallback(
     (file: AgentFileRow) => {
       const path = file.path;
@@ -2751,6 +2778,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                                           t={t}
                                           messageFontSize={Math.max(12, chatMessageFontSize - 1)}
                                           onOpenArtifact={handleOpenArtifact}
+                                          onOpenFile={handleOpenLocalFileLink}
                                         />
                                       </div>
                                       <div className="ui-compare-card-foot">
@@ -2796,6 +2824,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                       t={t}
                       messageFontSize={chatMessageFontSize}
                       onOpenArtifact={handleOpenArtifact}
+                      onOpenFile={handleOpenLocalFileLink}
                     />
                   )}
                   {msg.handoffHeld && (

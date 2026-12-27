@@ -591,6 +591,7 @@
   "filePreview.truncated": "只顯示前 1 MB。",
   "filePreview.copied": "已複製",
   "filePreview.copyFailed": "複製失敗",
+  "filePreview.localOnly": "這個檔案不在目前對話的工作區內，只能在本機電腦上開啟。",
   "independent.off": "各自回答：關",
   "independent.on": "各自回答：開",
   "independent.hint": "每位成員回答時看不到其他成員對這則訊息的回覆。",

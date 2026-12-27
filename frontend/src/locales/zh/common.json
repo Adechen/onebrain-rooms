@@ -591,6 +591,7 @@
   "filePreview.truncated": "只显示前 1 MB。",
   "filePreview.copied": "已复制",
   "filePreview.copyFailed": "复制失败",
+  "filePreview.localOnly": "该文件不在当前会话的工作区内，只能在本机电脑上打开。",
   "independent.off": "各自回答：关",
   "independent.on": "各自回答：开",
   "independent.hint": "每位成员回答时看不到其他成员对这条消息的回复。",

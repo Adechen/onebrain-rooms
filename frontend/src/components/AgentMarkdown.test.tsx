@@ -5,8 +5,11 @@ import {
   AgentMarkdown,
   cjkFriendlyEmphasis,
   extractAgentMarkdownParts,
+  handleAgentMarkdownLinkClick,
+  transformAgentMarkdownUrl,
 } from './AgentMarkdown';
 import { htmlLangForLocale } from '../context/workspace/workspaceContextUtils';
+import { fileHrefToPath, isPathWithinWorkspace } from '../utils/readOnlyLinks';
 
 // Only the first non-empty line addresses anyone.
 const parts = extractAgentMarkdownParts('\n@you @codex 結論在前\n\n@claude 這行是內文，不是收件人');
@@ -110,5 +113,89 @@ assert.match(
   bold('見（**「甲」**）與（「乙」）。'),
   /見<span class="cjk-halt cjk-halt-open cjk-halt-cross">（<\/span><strong>/,
 );
+
+// ---- Local file:// links -----------------------------------------------------
+assert.equal(
+  transformAgentMarkdownUrl('file:///Users/airm1_ade/demo.png'),
+  'file:///Users/airm1_ade/demo.png',
+);
+assert.equal(
+  transformAgentMarkdownUrl('file://localhost/Users/airm1_ade/demo.svg'),
+  'file://localhost/Users/airm1_ade/demo.svg',
+);
+assert.equal(
+  transformAgentMarkdownUrl('file:///C:/Users/demo/notes.md#L10-L20'),
+  'file:///C:/Users/demo/notes.md#L10-L20',
+);
+assert.equal(transformAgentMarkdownUrl('file://'), '');
+assert.equal(transformAgentMarkdownUrl('https://example.com/a'), 'https://example.com/a');
+assert.equal(transformAgentMarkdownUrl('javascript:alert(1)'), '');
+assert.equal(transformAgentMarkdownUrl('data:text/html,<script>alert(1)</script>'), '');
+
+assert.equal(
+  fileHrefToPath('file:///Users/airm1_ade/OneDrive-%E5%80%8B%E4%BA%BA/a%20b%231.md#L10-L20'),
+  '/Users/airm1_ade/OneDrive-個人/a b#1.md',
+);
+assert.equal(
+  fileHrefToPath('file://localhost/Users/airm1_ade/demo.svg'),
+  '/Users/airm1_ade/demo.svg',
+);
+assert.equal(
+  fileHrefToPath('file:///Users/airm1_ade/a%2Fb.txt'),
+  '/Users/airm1_ade/a%2Fb.txt',
+);
+assert.equal(fileHrefToPath('file:///C:/repo/file.ts'), 'C:\\repo\\file.ts');
+
+assert.equal(isPathWithinWorkspace('/repo/src/a.ts', '/repo'), true);
+assert.equal(isPathWithinWorkspace('/repo/src/a.ts', '/repo/'), true);
+assert.equal(isPathWithinWorkspace('/repo', '/repo'), false);
+assert.equal(isPathWithinWorkspace('/repo-other/a.ts', '/repo'), false);
+assert.equal(isPathWithinWorkspace('/repo/../secret.txt', '/repo'), false);
+assert.equal(isPathWithinWorkspace('C:\\Repo\\src\\a.ts', 'c:\\Repo\\'), true);
+
+const fileLinkMarkup = renderToStaticMarkup(
+  <AgentMarkdown content="[圖檔](file:///Users/airm1_ade/OneDrive-個人/wavedrom%20demo.png)" />,
+);
+assert.match(
+  fileLinkMarkup,
+  /href="file:\/\/\/Users\/airm1_ade\/OneDrive-%E5%80%8B%E4%BA%BA\/wavedrom%20demo\.png"/,
+);
+assert.match(
+  fileLinkMarkup,
+  /title="\/Users\/airm1_ade\/OneDrive-個人\/wavedrom demo\.png"/,
+);
+assert.doesNotMatch(fileLinkMarkup, /target="_blank"/);
+
+const xssMarkup = renderToStaticMarkup(
+  <AgentMarkdown content="[bad](javascript:alert(1))" />,
+);
+assert.match(xssMarkup, /href=""/);
+
+let prevented = false;
+let openedFilePath = '';
+handleAgentMarkdownLinkClick(
+  {
+    preventDefault: () => {
+      prevented = true;
+    },
+  },
+  'file:///Users/airm1_ade/demo.png#L5',
+  (path) => {
+    openedFilePath = path;
+  },
+);
+assert.equal(prevented, true);
+assert.equal(openedFilePath, '/Users/airm1_ade/demo.png');
+
+let fallbackPrevented = false;
+handleAgentMarkdownLinkClick(
+  {
+    preventDefault: () => {
+      fallbackPrevented = true;
+    },
+  },
+  'file:///Users/airm1_ade/demo.png',
+);
+assert.equal(fallbackPrevented, true);
 
 console.log('agent markdown tests passed');

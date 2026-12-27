@@ -591,6 +591,7 @@
   "filePreview.truncated": "先頭 1 MB のみ表示しています。",
   "filePreview.copied": "コピーしました",
   "filePreview.copyFailed": "コピーできませんでした",
+  "filePreview.localOnly": "このファイルは現在の会話のワークスペース外にあるため、ホストのパソコンでのみ開けます。",
   "independent.off": "個別回答：オフ",
   "independent.on": "個別回答：オン",
   "independent.hint": "各メンバーは、このメッセージへの他のメンバーの返信を見ずに答えます。",

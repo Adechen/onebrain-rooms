@@ -591,6 +591,7 @@
   "filePreview.truncated": "Solo se muestra el primer MB.",
   "filePreview.copied": "Copiado",
   "filePreview.copyFailed": "No se pudo copiar",
+  "filePreview.localOnly": "Este archivo está fuera del espacio de trabajo de la conversación y solo puede abrirse en el equipo local.",
   "independent.off": "Respuestas independientes: no",
   "independent.on": "Respuestas independientes: sí",
   "independent.hint": "Cada miembro responde sin ver las respuestas de los demás a este mensaje.",

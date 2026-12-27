@@ -1,7 +1,13 @@
 import React, { useMemo, type CSSProperties } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+} from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { isLocalDesktopOrigin } from "@/lib/lanApi";
 import { openExternalUrlInDesktop } from "@/lib/openExternalUrl";
+import { openInSystemFileManager } from "@/lib/systemFileManager";
+import { fileHrefToPath } from "@/utils/readOnlyLinks";
 
 interface AgentMarkdownProps {
   content: string;
@@ -11,6 +17,8 @@ interface AgentMarkdownProps {
    * and nothing is trimmed, so a leading indented code block stays one.
    */
   source?: boolean;
+  /** Optional handler for `file://` links (receives decoded local path). */
+  onOpenFile?: (path: string) => void;
 }
 
 interface AgentMarkdownParts {
@@ -298,22 +306,60 @@ const rehypeAdjacentPunctuation = () => (tree: HastNode) => {
 };
 
 const isExternalHref = (href: string): boolean =>
-  /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(href) && !href.startsWith("file://");
+  /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(href) && !/^file:\/\//i.test(href);
 
-const markdownComponents: Components = {
+/**
+ * Preserve valid `file://` links that react-markdown's default URL sanitizer
+ * would otherwise strip to `""`, while delegating every other URL to
+ * `defaultUrlTransform` so `javascript:` / `data:` remain blocked.
+ */
+export const transformAgentMarkdownUrl = (url: string): string => {
+  const trimmed = url.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    return fileHrefToPath(trimmed) ? trimmed : "";
+  }
+  return defaultUrlTransform(url);
+};
+
+export const handleAgentMarkdownLinkClick = (
+  event: Pick<React.MouseEvent<HTMLAnchorElement>, "preventDefault">,
+  resolvedHref: string,
+  onOpenFile?: (path: string) => void,
+): void => {
+  const localFilePath = fileHrefToPath(resolvedHref);
+  if (localFilePath) {
+    event.preventDefault();
+    if (onOpenFile) {
+      onOpenFile(localFilePath);
+      return;
+    }
+    if (isLocalDesktopOrigin()) {
+      void openInSystemFileManager(localFilePath);
+    }
+    return;
+  }
+
+  if (isExternalHref(resolvedHref) && openExternalUrlInDesktop(resolvedHref)) {
+    event.preventDefault();
+  }
+};
+
+const createMarkdownComponents = (
+  onOpenFile?: (path: string) => void,
+): Components => ({
   a({ href, children }) {
     const resolvedHref = typeof href === "string" ? href : "";
+    const localFilePath = fileHrefToPath(resolvedHref);
     const external = isExternalHref(resolvedHref);
 
     const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
-      if (external && openExternalUrlInDesktop(resolvedHref)) {
-        event.preventDefault();
-      }
+      handleAgentMarkdownLinkClick(event, resolvedHref, onOpenFile);
     };
 
     return (
       <a
         href={resolvedHref}
+        title={localFilePath ?? undefined}
         target={external ? "_blank" : undefined}
         rel={external ? "noreferrer" : undefined}
         className="font-medium text-[var(--primary)] underline decoration-[var(--primary)]/40 underline-offset-2 transition hover:text-[var(--primary-hover)]"
@@ -428,7 +474,9 @@ const markdownComponents: Components = {
   hr() {
     return <hr className="my-3 border-[var(--hairline)]" />;
   },
-};
+});
+
+const defaultMarkdownComponents: Components = createMarkdownComponents();
 
 // Module constants: new plugin arrays on every render would make
 // ReactMarkdown parse the whole reply again each time.
@@ -441,6 +489,7 @@ export const AgentMarkdown = React.memo(function AgentMarkdown({
   content,
   fontSize = 14,
   source = false,
+  onOpenFile,
 }: AgentMarkdownProps) {
   const parts = useMemo(() => {
     const extracted: AgentMarkdownParts = source
@@ -448,6 +497,13 @@ export const AgentMarkdown = React.memo(function AgentMarkdown({
       : extractAgentMarkdownParts(content);
     return { ...extracted, markdown: cjkFriendlyEmphasis(extracted.markdown) };
   }, [content, source]);
+  const components = useMemo(
+    () =>
+      onOpenFile
+        ? createMarkdownComponents(onOpenFile)
+        : defaultMarkdownComponents,
+    [onOpenFile],
+  );
   const markdownStyle = useMemo<CSSProperties>(
     () => ({ fontSize: `${fontSize}px` }),
     [fontSize],
@@ -475,9 +531,10 @@ export const AgentMarkdown = React.memo(function AgentMarkdown({
       )}
       {parts.markdown && (
         <ReactMarkdown
-          components={markdownComponents}
+          components={components}
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS}
+          urlTransform={transformAgentMarkdownUrl}
         >
           {parts.markdown}
         </ReactMarkdown>

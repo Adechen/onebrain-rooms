@@ -591,6 +591,7 @@
   "filePreview.truncated": "Only the first 1 MB is shown.",
   "filePreview.copied": "Copied",
   "filePreview.copyFailed": "Could not copy",
+  "filePreview.localOnly": "This file is outside the chat workspace and can only be opened on the host computer.",
   "independent.off": "Independent answers: off",
   "independent.on": "Independent answers: on",
   "independent.hint": "Each member answers without seeing the others’ replies to this message.",

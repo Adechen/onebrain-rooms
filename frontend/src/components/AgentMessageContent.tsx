@@ -67,6 +67,8 @@ interface AgentMessageContentProps {
   messageFontSize?: number;
   /** Open a file row (e.g. into a diff tab). */
   onOpenArtifact?: (file: AgentFileRow) => void;
+  /** Open a `file://` link inside the reply markdown. */
+  onOpenFile?: (path: string) => void;
 }
 
 // Memoized so a parent re-render does not re-render every reply in a long
@@ -76,6 +78,7 @@ export const AgentMessageContent = React.memo(function AgentMessageContent({
   t,
   messageFontSize,
   onOpenArtifact,
+  onOpenFile,
 }: AgentMessageContentProps) {
   const isRunning = Boolean(message.isAgentRunning || message.isThinking);
   const [expanded, setExpanded] = useState(isRunning);
@@ -336,7 +339,11 @@ export const AgentMessageContent = React.memo(function AgentMessageContent({
       )}
 
       {displayReplyText.trim().length > 0 && (
-        <AgentMarkdown content={displayReplyText} fontSize={messageFontSize} />
+        <AgentMarkdown
+          content={displayReplyText}
+          fontSize={messageFontSize}
+          onOpenFile={onOpenFile}
+        />
       )}
 
       {hasFileRows && (

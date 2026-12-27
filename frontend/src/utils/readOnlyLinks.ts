@@ -36,15 +36,37 @@ export function pathToFileHref(path: string | null | undefined): string | null {
   return null;
 }
 
+function decodeFileUrlPathname(rawPathname: string): string {
+  return rawPathname
+    .split('/')
+    .map((segment) => {
+      try {
+        const decoded = decodeURIComponent(segment);
+        // Never turn an encoded slash/backslash into a new path separator.
+        return decoded.includes('/') || decoded.includes('\\')
+          ? decodeURI(segment)
+          : decoded;
+      } catch {
+        return decodeURI(segment);
+      }
+    })
+    .join('/');
+}
+
 export function fileHrefToPath(href: string | null | undefined): string | null {
   if (!href) return null;
 
+  const trimmed = href.trim();
+  if (!/^file:\/\/.+/i.test(trimmed)) return null;
+
   try {
-    const url = new URL(href);
+    const url = new URL(trimmed);
     if (url.protocol !== 'file:') return null;
 
-    const pathname = decodeURI(url.pathname);
-    if (url.host) {
+    const pathname = decodeFileUrlPathname(url.pathname);
+    if (!pathname) return null;
+
+    if (url.host && url.hostname.toLowerCase() !== 'localhost') {
       return `\\\\${url.host}${pathname.replace(/\//g, '\\')}`;
     }
 
@@ -56,6 +78,32 @@ export function fileHrefToPath(href: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+function normalizePathForContainment(path: string): string {
+  const normalized = path.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/^[a-zA-Z]:(?:\/|$)/.test(normalized)) {
+    return `${normalized[0].toLowerCase()}${normalized.slice(1)}`;
+  }
+  return normalized;
+}
+
+/**
+ * Returns true when `targetPath` is strictly inside `workspacePath`.
+ * Rejects `..` segments and prefix collisions (e.g. `/repo-2` vs `/repo`).
+ */
+export function isPathWithinWorkspace(
+  targetPath: string | null | undefined,
+  workspacePath: string | null | undefined
+): boolean {
+  if (!targetPath || !workspacePath) return false;
+
+  const target = normalizePathForContainment(targetPath);
+  const root = normalizePathForContainment(workspacePath);
+  if (!target || !root) return false;
+  if (target.split('/').includes('..')) return false;
+
+  return target.startsWith(`${root}/`);
 }
 
 function resolveRelativeFileHref(

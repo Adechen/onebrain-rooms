@@ -591,6 +591,7 @@
   "filePreview.truncated": "Seul le premier Mo est affiché.",
   "filePreview.copied": "Copié",
   "filePreview.copyFailed": "Copie impossible",
+  "filePreview.localOnly": "Ce fichier se trouve hors de l'espace de travail de la discussion et ne peut être ouvert que sur l'ordinateur hôte.",
   "independent.off": "Réponses indépendantes : non",
   "independent.on": "Réponses indépendantes : oui",
   "independent.hint": "Chaque membre répond sans voir les réponses des autres à ce message.",

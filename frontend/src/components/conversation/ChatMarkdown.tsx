@@ -1,6 +1,9 @@
 import { useMemo, type MouseEvent } from 'react';
 import { Check, Clipboard } from 'lucide-react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useAppTranslation } from '@/hooks/useAppTranslation';
 import { openExternalUrlInDesktop } from '@/lib/openExternalUrl';
@@ -25,6 +28,14 @@ interface ChatMarkdownProps {
   allowFileLinks?: boolean;
   readOnlyLinkBasePath?: string | null;
   onFilePath?: (absPath: string, workspacePath: string) => void;
+}
+
+function transformChatMarkdownUrl(url: string): string {
+  const trimmed = url.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    return fileHrefToPath(trimmed) ? trimmed : '';
+  }
+  return defaultUrlTransform(url);
 }
 
 function escapeMarkdownLinkText(value: string): string {
@@ -511,7 +522,11 @@ export function ChatMarkdown({
           textClassName
         )}
       >
-        <ReactMarkdown components={components} remarkPlugins={[remarkGfm]}>
+        <ReactMarkdown
+          components={components}
+          remarkPlugins={[remarkGfm]}
+          urlTransform={transformChatMarkdownUrl}
+        >
           {resolvedContent}
         </ReactMarkdown>
       </div>

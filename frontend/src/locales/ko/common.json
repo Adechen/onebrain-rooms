@@ -591,6 +591,7 @@
   "filePreview.truncated": "처음 1MB만 표시합니다.",
   "filePreview.copied": "복사했습니다",
   "filePreview.copyFailed": "복사하지 못했습니다",
+  "filePreview.localOnly": "이 파일은 현재 대화 워크스페이스 밖에 있어 호스트 컴퓨터에서만 열 수 있습니다.",
   "independent.off": "개별 답변: 끔",
   "independent.on": "개별 답변: 켬",
   "independent.hint": "각 멤버는 이 메시지에 대한 다른 멤버의 답변을 보지 않고 답합니다.",
