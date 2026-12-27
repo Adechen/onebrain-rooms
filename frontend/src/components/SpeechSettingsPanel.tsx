@@ -25,6 +25,7 @@ import { useSpeechTest } from '@/lib/useSpeech';
 import { useSpeechExport } from '@/lib/useSpeechExport';
 import type { SpeechExport } from '@/lib/speechExport';
 import { openInSystemFileManager } from '@/lib/systemFileManager';
+import { SpeechExportPreview } from './SpeechExportPreview';
 import { voiceboxApi, type VoiceboxLanguage, type VoiceboxStatus } from '@/lib/voicebox';
 
 type Strings = Record<'en' | 'zh' | 'tw', string>;
@@ -38,9 +39,9 @@ const STRINGS = {
   },
   sound: { en: 'Sound', zh: '声音开关', tw: '聲音開關' },
   soundDesc: {
-    en: 'Off (muted) by default. When muted nothing is generated or played. The speaker button next to the message box does the same.',
-    zh: '默认关闭（静音）。静音时不生成也不播放任何声音。输入框旁的喇叭按钮也能切换。',
-    tw: '預設關閉（靜音）。靜音時不生成也不播放任何聲音。輸入框旁的喇叭按鈕也能切換。',
+    en: 'Off (muted) by default. When muted nothing is read aloud or played, previews included. Saving audio files still works (silently). The speaker button next to the message box does the same.',
+    zh: '默认关闭（静音）。静音时不朗读、不播放任何声音，试听与预览也一样；存成音频仍可使用（不会出声）。输入框旁的喇叭按钮也能切换。',
+    tw: '預設關閉（靜音）。靜音時不朗讀、不播放任何聲音，試聽與預覽也一樣；存成音檔仍可使用（不會出聲）。輸入框旁的喇叭按鈕也能切換。',
   },
   launchMute: { en: 'Muted when the app opens', zh: '每次打开 app 都先静音', tw: '每次開啟 app 都先靜音' },
   launchMuteDesc: {
@@ -165,12 +166,17 @@ const STRINGS = {
   noTerms: { en: 'No entries.', zh: '没有条目。', tw: '沒有條目。' },
   script: { en: 'Save a script as audio', zh: '讲稿存成音频', tw: '講稿存成音檔' },
   scriptDesc: {
-    en: 'Paste a talk or voice-over script: it is read with the engine, voice and pronunciation above and saved as one WAV with SRT subtitles (on this Mac, in Downloads). Always at 1.0x; sound may stay off.',
-    zh: '贴上演讲稿或配音稿，用上方的引擎、声音和发音字典念成一个 WAV，并附 SRT 字幕（在这台 Mac 上存到「下载」）。固定 1.0x 语速；不用开声音。',
-    tw: '貼上演講稿或配音稿，用上方的引擎、聲音和發音字典念成一個 WAV，並附 SRT 字幕（在這台 Mac 上存到「下載」）。固定 1.0x 語速；不用開聲音。',
+    en: 'Paste a talk or voice-over script: it is read with the engine, voice and pronunciation above and saved as one WAV with SRT subtitles (on this Mac, in Downloads). Always at 1.0x. Works while muted; the preview plays only with sound on.',
+    zh: '贴上演讲稿或配音稿，用上方的引擎、声音和发音字典念成一个 WAV，并附 SRT 字幕（在这台 Mac 上存到「下载」）。固定 1.0x 语速。静音时也能存档，开启声音才能预览。',
+    tw: '貼上演講稿或配音稿，用上方的引擎、聲音和發音字典念成一個 WAV，並附 SRT 字幕（在這台 Mac 上存到「下載」）。固定 1.0x 語速。靜音時也能存檔，開啟聲音才能預覽。',
   },
   scriptPlaceholder: { en: 'Script text…', zh: '讲稿内容…', tw: '講稿內容…' },
   scriptSave: { en: 'Save audio', zh: '存成音频', tw: '存成音檔' },
+  previewMuted: {
+    en: 'Sound is off: turn it on above to preview.',
+    zh: '目前静音：在上方开启声音即可预览。',
+    tw: '目前靜音：在上方開啟聲音即可預覽。',
+  },
   scriptCancel: { en: 'Cancel', zh: '取消', tw: '取消' },
   scriptProgress: { en: 'Generating', zh: '生成中', tw: '生成中' },
   scriptSaved: { en: 'Saved:', zh: '已存：', tw: '已存：' },
@@ -589,7 +595,7 @@ export function SpeechSettingsPanel() {
                   </button>
                 )}
               </div>
-              <audio controls src={previewUrl} className="w-full" />
+              <SpeechExportPreview url={previewUrl} muted={settings.muted} mutedLabel={s('previewMuted')} />
             </div>
           )}
         </div>

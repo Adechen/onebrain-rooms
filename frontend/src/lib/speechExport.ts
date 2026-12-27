@@ -3,20 +3,24 @@
  *
  * The text is read the way read-aloud reads it (cleaned, pronunciation
  * dictionary applied, short sentences joined), one request per part; the
- * parts' audio is joined with a short pause between them. Subtitles show
- * the text as written, one cue per sentence, timed by each part's real
- * length (split among its sentences by length). Speed is always 1.0x.
+ * parts' audio is joined with a short pause between them. A long sentence
+ * is cut by its spoken length and never inside a replaced word, each piece
+ * keeping its written form. Subtitles show the text as written, one cue per
+ * sentence (or piece), timed by each part's real length split by spoken
+ * length. Speed is always 1.0x.
  *
  * Nothing here plays sound. On this Mac the files are saved side by side in
  * Downloads; on LAN access the browser downloads them.
  */
 import { handleApiResponse, makeRequest } from './apiCore';
-import { pronounce } from './pronunciation';
+import { pronounce, type PronouncedSegment } from './pronunciation';
 import {
   deviceScope,
-  groupShortSentences,
+  groupShort,
   isVoiceboxEngine,
+  MAX_PART_CHARS,
   MIN_PART_CHARS,
+  SOFT_BREAK,
   splitSentences,
   synthesizeSpeech,
   VOICEBOX_MIN_PART_CHARS,
@@ -31,18 +35,65 @@ import { speakableText } from './voicebox';
 export interface ExportPart {
   /** What is sent to the engine. */
   spoken: string;
-  /** The sentences as written, for the subtitles. */
-  sentences: string[];
+  /** Its sentences (or pieces of a long one), as written and as said. */
+  pieces: PronouncedSegment[];
 }
+
+const spokenSize = (text: string) => Array.from(text).length;
+
+/**
+ * A sentence cut into pieces of at most `max` spoken characters, after a
+ * comma or space in the second half when there is one, never inside a
+ * replaced word; each piece keeps what it says and how it is written.
+ */
+export const cutPieces = (segments: readonly PronouncedSegment[], max = MAX_PART_CHARS): PronouncedSegment[] => {
+  const units = segments.flatMap((segment) =>
+    segment.written === segment.spoken
+      ? Array.from(segment.written, (c) => ({ written: c, spoken: c, size: 1, soft: SOFT_BREAK.test(c) }))
+      : [{ ...segment, size: spokenSize(segment.spoken), soft: false }],
+  );
+  const pieces: PronouncedSegment[] = [];
+  let start = 0;
+  while (start < units.length) {
+    let end = start;
+    let size = 0;
+    while (end < units.length && size + units[end].size <= max) {
+      size += units[end].size;
+      end += 1;
+    }
+    if (end === start) end += 1;
+    else if (end < units.length) {
+      for (let i = end - 1, upTo = size; i > start && upTo >= max / 2; upTo -= units[i].size, i -= 1) {
+        if (units[i].soft) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    const slice = units.slice(start, end);
+    const piece = {
+      written: slice.map((unit) => unit.written).join('').trim(),
+      spoken: slice.map((unit) => unit.spoken).join('').trim(),
+    };
+    if (piece.spoken) pieces.push(piece);
+    start = end;
+  }
+  return pieces;
+};
 
 export const exportParts = (
   markdown: string,
   settings: Pick<SpeechSettings, 'engine' | 'lexicon' | 'spellAcronyms'>,
 ): ExportPart[] => {
-  const sentences = splitSentences(speakableText(markdown, Infinity), true);
+  // Whole sentences first: the dictionary sees every word complete.
+  const pieces = splitSentences(speakableText(markdown, Infinity), true, Infinity).flatMap((sentence) =>
+    cutPieces(pronounce(sentence, settings, true).segments),
+  );
   const min = isVoiceboxEngine(settings.engine) ? VOICEBOX_MIN_PART_CHARS : MIN_PART_CHARS;
-  return groupShortSentences(sentences, true, min)
-    .map((group) => ({ sentences: group, spoken: pronounce(group.join(' '), settings, true).text }));
+  return groupShort(pieces, true, min, (piece) => spokenSize(piece.spoken)).map((group) => ({
+    pieces: group,
+    spoken: group.map((piece) => piece.spoken).join(' '),
+  }));
 };
 
 // ---------------------------------------------------------------------------
@@ -169,14 +220,14 @@ export const srtTime = (seconds: number) => {
 export const buildSrt = (cues: readonly Cue[]) =>
   cues.map((cue, i) => `${i + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.text}\n`).join('\n');
 
-/** A part's time split among its sentences by their length. */
-export const partCues = (sentences: readonly string[], [start, end]: [number, number]): Cue[] => {
-  const lengths = sentences.map((sentence) => Math.max(1, Array.from(sentence).length));
+/** A part's time split among its pieces by spoken length; cues show them as written. */
+export const partCues = (pieces: readonly PronouncedSegment[], [start, end]: [number, number]): Cue[] => {
+  const lengths = pieces.map((piece) => Math.max(1, spokenSize(piece.spoken)));
   const total = lengths.reduce((sum, length) => sum + length, 0);
   let at = start;
-  return sentences.map((text, i) => {
-    const next = i === sentences.length - 1 ? end : at + ((end - start) * lengths[i]) / total;
-    const cue = { start: at, end: next, text };
+  return pieces.map((piece, i) => {
+    const next = i === pieces.length - 1 ? end : at + ((end - start) * lengths[i]) / total;
+    const cue = { start: at, end: next, text: piece.written };
     at = next;
     return cue;
   });
@@ -231,7 +282,7 @@ export const renderSpeechExport = async (
     options.onProgress?.(audio.length, parts.length);
   }
   const { wav, spans } = joinWavs(audio, PART_GAP_SECONDS);
-  const cues = parts.flatMap((part, i) => partCues(part.sentences, spans[i]));
+  const cues = parts.flatMap((part, i) => partCues(part.pieces, spans[i]));
   return {
     wav: new Blob([wav], { type: 'audio/wav' }),
     srt: buildSrt(cues),

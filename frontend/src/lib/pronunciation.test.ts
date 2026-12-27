@@ -87,22 +87,35 @@ assert.equal(say('A', spaced, true), '短');
 // Whatever order the entries are in.
 const reversed: PronunciationSettings = { lexicon: [...spaced.lexicon].reverse(), spellAcronyms: false };
 assert.equal(say('A B 與 A', reversed), '長 與 短');
+const settledOf = (...args: Parameters<typeof pronounce>) => {
+  const { text, settled } = pronounce(...args);
+  return { text, settled };
+};
+// Segments: each replaced word on its own, the rest as written.
+assert.deepEqual(pronounce('用 LDO 與 STM32', on, true).segments, [
+  { written: '用 ', spoken: '用 ' },
+  { written: 'LDO', spoken: 'L D O' },
+  { written: ' 與 ', spoken: ' 與 ' },
+  { written: 'STM32', spoken: 'S T M 三十二' },
+]);
+assert.deepEqual(pronounce('無', { lexicon: [], spellAcronyms: false }, true).segments, [{ written: '無', spoken: '無' }]);
+assert.deepEqual(pronounce('', on, true).segments, []);
 // What is settled while streaming: everything before the words at the end.
-assert.deepEqual(pronounce('甲ST', on, false), { text: '甲ST', settled: 1 });
-assert.deepEqual(pronounce('換 LDO 與', on, false), { text: '換 L D O 與', settled: 9 });
-assert.deepEqual(pronounce('A ', spaced, false), { text: 'A ', settled: 0 });
-assert.deepEqual(pronounce('x A C', spaced, false), { text: 'x 短 C', settled: 4 });
-assert.deepEqual(pronounce('換 LDO', { lexicon: [], spellAcronyms: false }, false), { text: '換 LDO', settled: 5 });
+assert.deepEqual(settledOf('甲ST', on, false), { text: '甲ST', settled: 1 });
+assert.deepEqual(settledOf('換 LDO 與', on, false), { text: '換 L D O 與', settled: 9 });
+assert.deepEqual(settledOf('A ', spaced, false), { text: 'A ', settled: 0 });
+assert.deepEqual(settledOf('x A C', spaced, false), { text: 'x 短 C', settled: 4 });
+assert.deepEqual(settledOf('換 LDO', { lexicon: [], spellAcronyms: false }, false), { text: '換 LDO', settled: 5 });
 assert.equal(pronounce('LDO', on, true).settled, Infinity);
 // Only from a word start; a complete term inside or after the unsettled
 // words waits with them.
 const abc = (lexicon: { term: string; say: string }[]) => ({ lexicon, spellAcronyms: false });
-assert.deepEqual(pronounce('XA B', abc([{ term: 'A B C', say: '長' }]), false), { text: 'XA B', settled: 3 });
-assert.deepEqual(pronounce('X A ', abc([{ term: 'X A', say: '一' }, { term: 'A B C', say: '二' }]), false), {
+assert.deepEqual(settledOf('XA B', abc([{ term: 'A B C', say: '長' }]), false), { text: 'XA B', settled: 3 });
+assert.deepEqual(settledOf('X A ', abc([{ term: 'X A', say: '一' }, { term: 'A B C', say: '二' }]), false), {
   text: 'X A ',
   settled: 0,
 });
-assert.deepEqual(pronounce('A B ', abc([{ term: 'A B C', say: '長' }, { term: 'B', say: '乙' }]), false), {
+assert.deepEqual(settledOf('A B ', abc([{ term: 'A B C', say: '長' }, { term: 'B', say: '乙' }]), false), {
   text: 'A B ',
   settled: 0,
 });

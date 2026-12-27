@@ -50,6 +50,8 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 const ACRONYM = '[A-Z]{2,5}';
 
+const plain = (text: string): PronouncedSegment[] => (text ? [{ written: text, spoken: text }] : []);
+
 const isWordChar = (char: string | undefined) => char !== undefined && /[A-Za-z0-9]/.test(char);
 
 /**
@@ -70,8 +72,16 @@ const pendingStart = (source: string, terms: readonly string[]): number => {
   return start;
 };
 
+/** A stretch of text as written and as said (the same unless replaced). */
+export interface PronouncedSegment {
+  written: string;
+  spoken: string;
+}
+
 export interface Pronounced {
   text: string;
+  /** `text` piece by piece, each replaced word its own segment. */
+  segments: PronouncedSegment[];
   /**
    * How much of `text` is settled: what comes after may still change as
    * more text arrives, so a streaming reply must not be cut inside it.
@@ -100,13 +110,18 @@ export const pronounce = (text: string, settings: PronunciationSettings, final: 
   const longest = [...sayings.keys()].sort((a, b) => b.length - a.length);
   const terms = longest.map(escapeRegExp);
   if (settings.spellAcronyms) terms.push(ACRONYM);
-  if (terms.length === 0) return { text, settled: text.length };
+  if (terms.length === 0) return { text, segments: plain(text), settled: text.length };
   const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${terms.join('|')})(?=[^A-Za-z0-9])`, 'g');
   // A space stands for "nothing follows" once the text is complete.
   const source = final ? `${text} ` : text;
   let pending = final ? source.length : pendingStart(source, longest);
   let said = '';
   let last = 0;
+  const segments: PronouncedSegment[] = [];
+  const keep = (written: string) => {
+    if (written) segments.push({ written, spoken: written });
+    return written;
+  };
   for (const match of source.matchAll(pattern)) {
     const start = match.index ?? 0;
     const word = match[0];
@@ -115,12 +130,14 @@ export const pronounce = (text: string, settings: PronunciationSettings, final: 
       pending = start;
       break;
     }
-    said += source.slice(last, start) + (sayings.get(word) ?? Array.from(word).join(' '));
+    const spoken = sayings.get(word) ?? Array.from(word).join(' ');
+    said += keep(source.slice(last, start)) + spoken;
+    segments.push({ written: word, spoken });
     last = start + word.length;
   }
-  if (final) return { text: said + source.slice(last, -1), settled: Infinity };
-  said += source.slice(last, pending);
-  return { text: said + source.slice(pending), settled: said.length };
+  if (final) return { text: said + keep(source.slice(last, -1)), segments, settled: Infinity };
+  said += keep(source.slice(last, pending));
+  return { text: said + keep(source.slice(pending)), segments, settled: said.length };
 };
 
 export const applyPronunciation = (text: string, settings: PronunciationSettings, final: boolean): string =>

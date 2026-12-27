@@ -442,7 +442,7 @@ const SENTENCE_END = /[。！？!?；;…]+["'」』）)\]]*|\.+["')\]]*(?=\s)|\
 /** The longest piece read in one request; longer sentences are cut. */
 export const MAX_PART_CHARS = 200;
 
-const SOFT_BREAK = /[，,、：:\s]/;
+export const SOFT_BREAK = /[，,、：:\s]/;
 
 /**
  * A sentence cut into pieces of at most `max` characters, preferably after a
@@ -477,16 +477,16 @@ export const splitLongSentence = (sentence: string, max = MAX_PART_CHARS): strin
  * (all but its last piece, when it is already long); it is picked up once
  * it ends.
  */
-export const splitSentences = (text: string, final: boolean): string[] => {
+export const splitSentences = (text: string, final: boolean, max = MAX_PART_CHARS): string[] => {
   const sentences: string[] = [];
   let start = 0;
   for (const match of text.matchAll(SENTENCE_END)) {
     const end = (match.index ?? 0) + match[0].length;
     const sentence = text.slice(start, end).trim();
-    if (sentence) sentences.push(...splitLongSentence(sentence));
+    if (sentence) sentences.push(...splitLongSentence(sentence, max));
     start = end;
   }
-  const rest = splitLongSentence(text.slice(start).trim());
+  const rest = splitLongSentence(text.slice(start).trim(), max);
   sentences.push(...(final ? rest : rest.slice(0, -1)));
   return sentences;
 };
@@ -512,14 +512,22 @@ export const groupShortSentences = (
   sentences: readonly string[],
   final: boolean,
   min = MIN_PART_CHARS,
-): string[][] => {
-  if (min <= 0 || sentences.length <= 1) return sentences.map((sentence) => [sentence]);
-  const parts = [[sentences[0]]];
-  let group: string[] = [];
+): string[][] => groupShort(sentences, final, min, (sentence) => Array.from(sentence).length);
+
+/** `groupShortSentences` for any items, `size` telling each one's length. */
+export const groupShort = <T>(
+  items: readonly T[],
+  final: boolean,
+  min: number,
+  sizeOf: (item: T) => number,
+): T[][] => {
+  if (min <= 0 || items.length <= 1) return items.map((item) => [item]);
+  const parts = [[items[0]]];
+  let group: T[] = [];
   let size = 0;
-  for (const sentence of sentences.slice(1)) {
-    group.push(sentence);
-    size += Array.from(sentence).length;
+  for (const item of items.slice(1)) {
+    group.push(item);
+    size += sizeOf(item);
     if (size >= min) {
       parts.push(group);
       group = [];

@@ -1,11 +1,19 @@
 // Run with: pnpm exec tsx src/lib/speechExport.test.ts
 // Nothing here plays sound or writes files: synthesis, saving and fetch are fakes.
 import assert from 'node:assert/strict';
-import { DEFAULT_SPEECH_SETTINGS, SpeechError, type SpeechSettings } from './speech';
+import {
+  DEFAULT_SPEECH_SETTINGS,
+  MAX_PART_CHARS,
+  SpeechError,
+  VOICEBOX_MIN_PART_CHARS,
+  type SpeechSettings,
+} from './speech';
 import {
   buildSrt,
   exportName,
+  cutPieces,
   exportParts,
+  type ExportPart,
   joinWavs,
   NothingToExportError,
   parseWav,
@@ -121,10 +129,20 @@ const samplesOf = (audio: WavAudio) =>
 assert.equal(srtTime(0), '00:00:00,000');
 assert.equal(srtTime(3725.0456), '01:02:05,046');
 assert.equal(srtTime(-1), '00:00:00,000');
-assert.deepEqual(partCues(['一二', '三四五六'], [1, 4]), [
-  { start: 1, end: 2, text: '一二' },
-  { start: 2, end: 4, text: '三四五六' },
-]);
+// Timed by spoken length, shown as written.
+assert.deepEqual(
+  partCues(
+    [
+      { written: 'LDO。', spoken: 'L D O。' },
+      { written: '三四五六七八', spoken: '三四五六七八' },
+    ],
+    [1, 4],
+  ),
+  [
+    { start: 1, end: 2.5, text: 'LDO。' },
+    { start: 2.5, end: 4, text: '三四五六七八' },
+  ],
+);
 assert.equal(
   buildSrt([
     { start: 0, end: 1.5, text: '第一句。' },
@@ -137,15 +155,78 @@ assert.equal(
 const settings: SpeechSettings = { ...DEFAULT_SPEECH_SETTINGS, engine: 'macos' };
 {
   const parts = exportParts('## 標題\n\n主控用 STM32。接上 LDO。好。\n\n```\ncode\n```\n| a | b |', settings);
-  assert.deepEqual(parts, [
-    { spoken: '標題', sentences: ['標題'] },
-    { spoken: '主控用 S T M 三十二。 接上 L D O。', sentences: ['主控用 STM32。', '接上 LDO。'] },
-    { spoken: '好。', sentences: ['好。'] },
-  ]);
+  const written = (part: ExportPart) => part.pieces.map((piece) => piece.written);
+  assert.deepEqual(
+    parts.map((part) => part.spoken),
+    ['標題', '主控用 S T M 三十二。 接上 L D O。', '好。'],
+  );
+  assert.deepEqual(parts.map(written), [['標題'], ['主控用 STM32。', '接上 LDO。'], ['好。']]);
   const voicebox = exportParts('第一句。短。短。短。', { ...settings, engine: 'voicebox-0.6B' });
-  assert.deepEqual(voicebox.map((part) => part.sentences), [['第一句。'], ['短。', '短。', '短。']]);
+  assert.deepEqual(voicebox.map(written), [['第一句。'], ['短。', '短。', '短。']]);
   assert.deepEqual(exportParts('```\nonly code\n```', settings), []);
 }
+
+// A long sentence is cut by what is said, never inside a replaced word, and
+// every piece keeps its written form for the subtitles.
+{
+  const lead = '甲'.repeat(198);
+  const chip = { ...settings, lexicon: [{ term: 'STM32', say: '晶片' }] };
+  const parts = exportParts(`${lead}STM32。`, chip);
+  const pieces = parts.flatMap((part) => part.pieces);
+  assert.equal(pieces.map((piece) => piece.spoken).join(''), `${lead}晶片。`, 'the dictionary applies across the cut');
+  assert.equal(pieces.map((piece) => piece.written).join(''), `${lead}STM32。`);
+  assert.ok(pieces.every((piece) => !/S\s*T$|^M32/.test(piece.spoken)));
+  const spelled = exportParts(`${lead}STM32。`, settings).flatMap((part) => part.pieces);
+  assert.equal(spelled.map((piece) => piece.spoken).join(''), `${lead}S T M 三十二。`);
+  assert.ok(spelled.some((piece) => piece.written.endsWith('STM32。') && piece.spoken.endsWith('S T M 三十二。')));
+  // A spoken form much longer than the term: requests stay within one part,
+  // far under the server's limit, and the subtitles keep the term.
+  const long = { ...settings, lexicon: [{ term: '甲', say: '乙'.repeat(80) }], spellAcronyms: false };
+  const longParts = exportParts(`${'甲 '.repeat(100)}。`, long);
+  assert.ok(longParts.length > 1);
+  for (const part of longParts) {
+    assert.ok(Array.from(part.spoken).length <= MAX_PART_CHARS + VOICEBOX_MIN_PART_CHARS, `${part.spoken.length}`);
+    for (const piece of part.pieces) assert.ok(Array.from(piece.spoken).length <= MAX_PART_CHARS);
+  }
+  assert.equal(
+    longParts.flatMap((part) => part.pieces).map((piece) => piece.written).join(' '),
+    `${'甲 '.repeat(100)}。`,
+  );
+  const noSpace = exportParts('甲'.repeat(100), long).flatMap((part) => part.pieces);
+  assert.ok(noSpace.every((piece) => Array.from(piece.spoken).length <= MAX_PART_CHARS));
+  assert.equal(noSpace.map((piece) => piece.written).join(''), '甲'.repeat(100));
+  assert.equal(noSpace.map((piece) => piece.spoken).join(''), '乙'.repeat(8000));
+}
+
+// Cutting: after a comma or space in the second half when there is one.
+assert.deepEqual(
+  cutPieces([{ written: '一二三    ', spoken: '一二三    ' }], 3),
+  [{ written: '一二三', spoken: '一二三' }],
+  'no empty piece (and so no empty request) from trailing spaces',
+);
+assert.deepEqual(
+  cutPieces([{ written: '一二三，四五六七八', spoken: '一二三，四五六七八' }], 6).map((piece) => piece.spoken),
+  ['一二三，', '四五六七八'],
+);
+assert.deepEqual(
+  cutPieces([{ written: '一，二三四五六七八', spoken: '一，二三四五六七八' }], 6).map((piece) => piece.spoken),
+  ['一，二三四五', '六七八'],
+  'a break in the first half is not used',
+);
+assert.deepEqual(
+  cutPieces(
+    [
+      { written: '一二', spoken: '一二' },
+      { written: 'AB', spoken: 'A B C D' },
+    ],
+    6,
+  ),
+  [
+    { written: '一二', spoken: '一二' },
+    { written: 'AB', spoken: 'A B C D' },
+  ],
+  'a replaced word moves whole to the next piece',
+);
 
 // Rendering: one request per part, in order, with progress; the subtitles
 // follow the real audio length.
