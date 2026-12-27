@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{Executor, FromRow, Row, Sqlite, SqlitePool};
+use sqlx::{FromRow, Row, SqlitePool};
 use ts_rs::TS;
 use utils::text::sanitize_member_handle;
 use uuid::Uuid;
@@ -44,6 +44,38 @@ pub struct UpdateChatAgent {
     pub system_prompt: Option<String>,
     pub tools_enabled: Option<serde_json::Value>,
     pub model_name: Option<String>,
+}
+
+const EXECUTOR_PROFILE_VARIANT_KEY: &str = "executor_profile_variant";
+
+fn executor_profile_variant(tools_enabled: &serde_json::Value) -> Option<&str> {
+    tools_enabled
+        .get(EXECUTOR_PROFILE_VARIANT_KEY)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("DEFAULT"))
+}
+
+impl UpdateChatAgent {
+    /// Whether this would run the agent on another CLI, model or variant than
+    /// the given one, so its members need a fresh CLI session.
+    fn changes_execution(
+        &self,
+        runner_type: &str,
+        model_name: Option<&str>,
+        tools_enabled: &serde_json::Value,
+    ) -> bool {
+        self.runner_type
+            .as_deref()
+            .is_some_and(|new| new != runner_type)
+            || self
+                .model_name
+                .as_deref()
+                .is_some_and(|new| model_name != Some(new))
+            || self.tools_enabled.as_ref().is_some_and(|new| {
+                executor_profile_variant(new) != executor_profile_variant(tools_enabled)
+            })
+    }
 }
 
 fn normalize_agent_name(name: &str) -> String {
@@ -229,52 +261,38 @@ impl ChatAgent {
         .await
     }
 
+    /// Fields left out of `data` keep their stored value.
+    ///
+    /// Changing which CLI or model the agent runs on also drops the CLI
+    /// session of every member that uses it. Returns `None`, and changes
+    /// nothing, when that is needed while any of those members is busy: its
+    /// run was prepared for the old configuration and session.
     pub async fn update(
         pool: &SqlitePool,
         id: Uuid,
         data: &UpdateChatAgent,
-    ) -> Result<Self, sqlx::Error> {
-        let owners = (
-            owner_project_expr(pool).await?,
-            owner_session_expr(pool).await?,
-        );
-        Self::update_on(pool, owners, id, data).await
-    }
-
-    /// Change which CLI or model the agent runs on, and drop the CLI session
-    /// of every member that uses it, as one step. Returns `None`, and changes
-    /// nothing, while any of those members is busy: its run was prepared for
-    /// the old configuration and session.
-    pub async fn update_with_fresh_sessions(
-        pool: &SqlitePool,
-        id: Uuid,
-        data: &UpdateChatAgent,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let owners = (
-            owner_project_expr(pool).await?,
-            owner_session_expr(pool).await?,
-        );
-        let mut transaction = pool.begin().await?;
-        // Writing first takes the write lock, so no delivery can be claimed
-        // between the check and the commit.
-        ChatSessionAgent::clear_session_ids_for_agent_in_transaction(&mut transaction, id).await?;
-        if ChatSessionAgent::any_busy_for_agent_in_transaction(&mut transaction, id).await? {
-            transaction.rollback().await?;
-            return Ok(None);
+        let owner_expr = owner_project_expr(pool).await?;
+        let owner_session_expr = owner_session_expr(pool).await?;
+        // Hold the write lock from the start: the stored configuration must
+        // not change, and no delivery may be claimed, before the commit.
+        let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (runner_type, model_name, tools_enabled) =
+            sqlx::query_as::<_, (String, Option<String>, sqlx::types::Json<serde_json::Value>)>(
+                "SELECT runner_type, model_name, tools_enabled FROM chat_agents WHERE id = ?1",
+            )
+            .bind(id)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if data.changes_execution(&runner_type, model_name.as_deref(), &tools_enabled.0) {
+            if ChatSessionAgent::any_busy_for_agent_in_transaction(&mut transaction, id).await? {
+                transaction.rollback().await?;
+                return Ok(None);
+            }
+            ChatSessionAgent::clear_session_ids_for_agent_in_transaction(&mut transaction, id)
+                .await?;
         }
-        let updated = Self::update_on(&mut *transaction, owners, id, data).await?;
-        transaction.commit().await?;
-        Ok(Some(updated))
-    }
-
-    /// Fields left out of `data` keep their stored value.
-    async fn update_on<'e>(
-        executor: impl Executor<'e, Database = Sqlite>,
-        (owner_expr, owner_session_expr): (&str, &str),
-        id: Uuid,
-        data: &UpdateChatAgent,
-    ) -> Result<Self, sqlx::Error> {
-        sqlx::query_as::<_, ChatAgent>(&format!(
+        let updated = sqlx::query_as::<_, ChatAgent>(&format!(
             r#"UPDATE chat_agents
                SET name = COALESCE(?2, name),
                    runner_type = COALESCE(?3, runner_type),
@@ -300,8 +318,10 @@ impl ChatAgent {
         .bind(data.system_prompt.clone())
         .bind(data.tools_enabled.clone().map(sqlx::types::Json))
         .bind(data.model_name.clone())
-        .fetch_one(executor)
-        .await
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(Some(updated))
     }
 
     pub async fn delete(pool: &SqlitePool, id: Uuid) -> Result<u64, sqlx::Error> {
@@ -350,10 +370,11 @@ async fn owner_project_expr(pool: &SqlitePool) -> Result<&'static str, sqlx::Err
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use sqlx::SqlitePool;
     use uuid::Uuid;
 
-    use super::{ChatAgent, CreateChatAgent};
+    use super::{ChatAgent, CreateChatAgent, UpdateChatAgent};
 
     async fn setup_pool() -> SqlitePool {
         let pool = SqlitePool::connect("sqlite::memory:")
@@ -424,7 +445,7 @@ mod tests {
         let updated = ChatAgent::update(
             &pool,
             agent.id,
-            &super::UpdateChatAgent {
+            &UpdateChatAgent {
                 name: Some(" Project & Reviewer ".to_string()),
                 runner_type: None,
                 system_prompt: None,
@@ -433,7 +454,8 @@ mod tests {
             },
         )
         .await
-        .expect("update chat agent");
+        .expect("update chat agent")
+        .expect("not refused");
         assert_eq!(updated.name, "ProjectReviewer");
     }
 
@@ -454,5 +476,31 @@ mod tests {
         assert!(visible_ids.contains(&global_agent.id));
         assert!(visible_ids.contains(&project_agent.id));
         assert!(!visible_ids.contains(&other_agent.id));
+    }
+
+    #[test]
+    fn only_the_runner_model_or_variant_change_the_execution() {
+        let stored = json!({ "executor_profile_variant": "DEFAULT" });
+        let changes = |runner: Option<&str>, model: Option<&str>, tools: Option<_>| {
+            UpdateChatAgent {
+                name: Some("new-name".to_string()),
+                runner_type: runner.map(str::to_string),
+                system_prompt: Some("new prompt".to_string()),
+                tools_enabled: tools,
+                model_name: model.map(str::to_string),
+            }
+            .changes_execution("OPENCODE", Some("gpt-5.1"), &stored)
+        };
+
+        assert!(changes(Some("CODEX"), None, None));
+        assert!(changes(None, Some("gpt-5.2"), None));
+        assert!(changes(
+            None,
+            None,
+            Some(json!({ "executor_profile_variant": "AUTO_MODEL_GPT_5_2" }))
+        ));
+        assert!(!changes(None, None, None));
+        // The same values again, with the default variant spelled differently.
+        assert!(!changes(Some("OPENCODE"), Some("gpt-5.1"), Some(json!({}))));
     }
 }

@@ -7756,7 +7756,7 @@ async fn an_agents_runtime_does_not_change_under_a_busy_member() {
         ("completed", ChatSessionAgentState::Running),
     ] {
         set(delivery, state).await;
-        let refused = ChatAgent::update_with_fresh_sessions(&db.pool, agent.id, &change)
+        let refused = ChatAgent::update(&db.pool, agent.id, &change)
             .await
             .unwrap();
         assert!(refused.is_none(), "{delivery}");
@@ -7765,7 +7765,7 @@ async fn an_agents_runtime_does_not_change_under_a_busy_member() {
 
     // A message that only waits in the queue does not block the change.
     set("queued", ChatSessionAgentState::Idle).await;
-    ChatAgent::update_with_fresh_sessions(&db.pool, agent.id, &change)
+    ChatAgent::update(&db.pool, agent.id, &change)
         .await
         .unwrap()
         .expect("changed");

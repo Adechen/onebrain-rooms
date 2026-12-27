@@ -6,43 +6,14 @@ use axum::{
 use db::models::chat_agent::{ChatAgent, CreateChatAgent, UpdateChatAgent};
 use deployment::Deployment;
 use serde::Deserialize;
-use serde_json::Value;
 use utils::response::ApiResponse;
 use uuid::Uuid;
 
 use crate::{DeploymentImpl, error::ApiError};
 
-const EXECUTOR_PROFILE_VARIANT_KEY: &str = "executor_profile_variant";
-
 #[derive(Debug, Deserialize)]
 pub struct AgentListQuery {
     pub project_id: Option<Uuid>,
-}
-
-fn extract_executor_profile_variant(tools_enabled: &Value) -> Option<&str> {
-    tools_enabled
-        .as_object()
-        .and_then(|value| value.get(EXECUTOR_PROFILE_VARIANT_KEY))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("DEFAULT"))
-}
-
-fn agent_execution_identity_changed(agent: &ChatAgent, payload: &UpdateChatAgent) -> bool {
-    let runner_type_changed = payload
-        .runner_type
-        .as_ref()
-        .is_some_and(|new_type| new_type != &agent.runner_type);
-    let model_name_changed = payload
-        .model_name
-        .as_ref()
-        .is_some_and(|new_model| agent.model_name.as_deref() != Some(new_model.as_str()));
-    let variant_changed = payload.tools_enabled.as_ref().is_some_and(|tools_enabled| {
-        extract_executor_profile_variant(tools_enabled)
-            != extract_executor_profile_variant(&agent.tools_enabled.0)
-    });
-
-    runner_type_changed || model_name_changed || variant_changed
 }
 
 pub async fn get_agents(
@@ -73,21 +44,16 @@ pub async fn update_agent(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<UpdateChatAgent>,
 ) -> Result<ResponseJson<ApiResponse<ChatAgent>>, ApiError> {
-    let pool = &deployment.db().pool;
-    // If the executor identity changed, the next run must start a fresh
-    // upstream CLI session with the new config.
-    let updated = if agent_execution_identity_changed(&agent, &payload) {
-        ChatAgent::update_with_fresh_sessions(pool, agent.id, &payload)
-            .await?
-            .ok_or_else(|| {
-                ApiError::Conflict(
-                    "A member using this agent is working. Change its runtime or model after the current run."
-                        .to_string(),
-                )
-            })?
-    } else {
-        ChatAgent::update(pool, agent.id, &payload).await?
-    };
+    // `agent` was loaded before this request got the write lock, so only its id
+    // is used: what changes is decided against the stored configuration.
+    let updated = ChatAgent::update(&deployment.db().pool, agent.id, &payload)
+        .await?
+        .ok_or_else(|| {
+            ApiError::Conflict(
+                "A member using this agent is working. Change its runtime or model after the current run."
+                    .to_string(),
+            )
+        })?;
 
     Ok(ResponseJson(ApiResponse::success(updated)))
 }
@@ -106,82 +72,124 @@ pub async fn delete_agent(
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
-    use serde_json::json;
+    use db::{
+        DBService,
+        models::chat_session_agent::{
+            ChatSessionAgent, ChatSessionAgentState, CreateChatSessionAgent,
+        },
+    };
+    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
 
-    fn make_agent(tools_enabled: Value, model_name: Option<&str>) -> ChatAgent {
-        ChatAgent {
-            id: Uuid::new_v4(),
-            name: "backend".to_string(),
-            runner_type: "OPENCODE".to_string(),
-            system_prompt: "system".to_string(),
-            tools_enabled: sqlx::types::Json(tools_enabled),
-            model_name: model_name.map(str::to_string),
-            owner_project_id: None,
-            owner_session_id: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+    fn use_model(model: &str) -> UpdateChatAgent {
+        UpdateChatAgent {
+            name: None,
+            runner_type: None,
+            system_prompt: None,
+            tools_enabled: None,
+            model_name: Some(model.to_string()),
         }
     }
 
-    #[test]
-    fn detects_runner_type_change() {
-        let agent = make_agent(json!({}), None);
-        let payload = UpdateChatAgent {
-            name: None,
-            runner_type: Some("CODEX".to_string()),
-            system_prompt: None,
-            tools_enabled: None,
-            model_name: None,
+    /// Two requests load the agent on model A. The first moves it to B and a
+    /// run starts; the second still names A, which is a change by then.
+    #[tokio::test]
+    async fn a_request_that_loaded_the_agent_earlier_cannot_undo_a_model_change() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let deployment = DeploymentImpl::new_for_test_pool(DBService { pool: pool.clone() })
+            .await
+            .unwrap();
+        let loaded = ChatAgent::create(
+            &pool,
+            &CreateChatAgent {
+                name: "shared".to_string(),
+                runner_type: "codex".to_string(),
+                system_prompt: None,
+                tools_enabled: None,
+                model_name: Some("model-a".to_string()),
+                owner_project_id: None,
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .unwrap();
+        let session_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_sessions (id, title, status) VALUES (?1, 'test', 'active')")
+            .bind(session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let member = ChatSessionAgent::create(
+            &pool,
+            &CreateChatSessionAgent {
+                session_id,
+                agent_id: loaded.id,
+                member_name: None,
+                workspace_path: None,
+                allowed_skill_ids: Vec::new(),
+                project_member_id: None,
+                execution_config: Default::default(),
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .unwrap();
+        let update = async |payload: UpdateChatAgent| {
+            update_agent(
+                Extension(loaded.clone()),
+                State(deployment.clone()),
+                Json(payload),
+            )
+            .await
+        };
+        let stored = async || {
+            let agent = ChatAgent::find_by_id(&pool, loaded.id).await.unwrap();
+            let member = ChatSessionAgent::find_by_id(&pool, member.id)
+                .await
+                .unwrap();
+            (
+                agent.unwrap().model_name.unwrap(),
+                member.unwrap().agent_session_id,
+            )
         };
 
-        assert!(agent_execution_identity_changed(&agent, &payload));
-    }
+        assert!(update(use_model("model-b")).await.is_ok());
+        ChatSessionAgent::update_agent_session_id(&pool, member.id, Some("on-b".to_string()))
+            .await
+            .unwrap();
+        ChatSessionAgent::update_state(&pool, member.id, ChatSessionAgentState::Running)
+            .await
+            .unwrap();
 
-    #[test]
-    fn detects_variant_change() {
-        let agent = make_agent(json!({ "executor_profile_variant": "DEFAULT" }), None);
-        let payload = UpdateChatAgent {
-            name: None,
-            runner_type: None,
-            system_prompt: None,
-            tools_enabled: Some(json!({ "executor_profile_variant": "AUTO_MODEL_GPT_5_2" })),
-            model_name: None,
-        };
-
-        assert!(agent_execution_identity_changed(&agent, &payload));
-    }
-
-    #[test]
-    fn detects_model_name_change() {
-        let agent = make_agent(json!({}), Some("openai/gpt-5.1"));
-        let payload = UpdateChatAgent {
-            name: None,
-            runner_type: None,
-            system_prompt: None,
-            tools_enabled: None,
-            model_name: Some("openai/gpt-5.2".to_string()),
-        };
-
-        assert!(agent_execution_identity_changed(&agent, &payload));
-    }
-
-    #[test]
-    fn ignores_non_execution_changes() {
-        let agent = make_agent(
-            json!({ "executor_profile_variant": "AUTO_MODEL_GPT_5_2" }),
-            None,
+        assert!(matches!(
+            update(use_model("model-a")).await,
+            Err(ApiError::Conflict(_))
+        ));
+        assert_eq!(
+            stored().await,
+            ("model-b".to_string(), Some("on-b".to_string()))
         );
-        let payload = UpdateChatAgent {
-            name: Some("new-backend".to_string()),
-            runner_type: None,
+        // The prompt is not part of what a CLI session depends on.
+        let prompt_only = UpdateChatAgent {
             system_prompt: Some("new prompt".to_string()),
-            tools_enabled: Some(json!({ "executor_profile_variant": "AUTO_MODEL_GPT_5_2" })),
-            model_name: None,
+            ..use_model("model-b")
         };
+        assert!(update(prompt_only).await.is_ok());
+        assert_eq!(
+            stored().await,
+            ("model-b".to_string(), Some("on-b".to_string()))
+        );
 
-        assert!(!agent_execution_identity_changed(&agent, &payload));
+        ChatSessionAgent::update_state(&pool, member.id, ChatSessionAgentState::Idle)
+            .await
+            .unwrap();
+        assert!(update(use_model("model-a")).await.is_ok());
+        assert_eq!(stored().await, ("model-a".to_string(), None));
     }
 }
