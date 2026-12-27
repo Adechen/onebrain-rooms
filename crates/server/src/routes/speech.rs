@@ -6,7 +6,12 @@
 //! stdin and the voice must be one `say -v ?` lists, so nothing the client
 //! sends is read as a `say` option, and no shell is involved.
 
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
@@ -88,8 +93,56 @@ async fn installed_voices() -> Option<Vec<MacVoice>> {
         .then(|| parse_voices(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// How long the installed-voice list is trusted. Listing takes ~0.35 s,
+/// which used to be paid before every sentence.
+const VOICE_CACHE_TTL: Duration = Duration::from_secs(300);
+
+/// The installed voices as last listed.
+#[derive(Default)]
+pub struct VoiceCache {
+    listed: Option<(Instant, Vec<MacVoice>)>,
+}
+
+impl VoiceCache {
+    /// The cached list, if it is fresh and has `voice`. A voice missing from
+    /// the list may have just been downloaded, so that asks for a new list.
+    pub fn lookup(&self, voice: &str, now: Instant) -> Option<Vec<MacVoice>> {
+        let (at, voices) = self.listed.as_ref()?;
+        (now.duration_since(*at) < VOICE_CACHE_TTL && voices.iter().any(|v| v.name == voice))
+            .then(|| voices.clone())
+    }
+
+    pub fn store(&mut self, voices: Vec<MacVoice>, now: Instant) {
+        self.listed = Some((now, voices));
+    }
+}
+
+static VOICE_CACHE: Mutex<VoiceCache> = Mutex::new(VoiceCache { listed: None });
+
+/// List the voices now and remember the list.
+async fn refresh_voices() -> Option<Vec<MacVoice>> {
+    let voices = installed_voices().await?;
+    if let Ok(mut cache) = VOICE_CACHE.lock() {
+        cache.store(voices.clone(), Instant::now());
+    }
+    Some(voices)
+}
+
+/// The installed voices for checking `voice`, from the cache when it can.
+async fn voices_for(voice: &str) -> Option<Vec<MacVoice>> {
+    let cached = VOICE_CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.lookup(voice, Instant::now()));
+    match cached {
+        Some(voices) => Some(voices),
+        None => refresh_voices().await,
+    }
+}
+
 async fn voices() -> Json<ApiResponse<MacVoices>> {
-    let voices = installed_voices().await;
+    // The settings page asks for this: always a fresh list.
+    let voices = refresh_voices().await;
     Json(ApiResponse::success(MacVoices {
         available: voices.is_some(),
         default_voice: DEFAULT_MACOS_VOICE.to_string(),
@@ -121,6 +174,16 @@ pub fn say_args(voice: &str, out: &std::path::Path) -> Vec<std::ffi::OsString> {
     args
 }
 
+/// The voice asked for, or the default.
+pub fn requested_voice(request: &SpeakRequest) -> &str {
+    request
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|voice| !voice.is_empty())
+        .unwrap_or(DEFAULT_MACOS_VOICE)
+}
+
 /// Checks the text and picks the voice: the requested one if installed.
 pub fn checked_request(
     request: &SpeakRequest,
@@ -135,12 +198,7 @@ pub fn checked_request(
             "Text is longer than {MAX_SPEAK_CHARS} characters."
         )));
     }
-    let voice = request
-        .voice
-        .as_deref()
-        .map(str::trim)
-        .filter(|voice| !voice.is_empty())
-        .unwrap_or(DEFAULT_MACOS_VOICE);
+    let voice = requested_voice(request);
     if voice != SYSTEM_VOICE && !installed.iter().any(|installed| installed.name == voice) {
         return Err(ApiError::BadRequest(format!(
             "The macOS voice \"{voice}\" is not installed."
@@ -186,9 +244,17 @@ pub async fn render(text: &str, voice: &str) -> Result<Vec<u8>, ApiError> {
 }
 
 async fn speak(Json(request): Json<SpeakRequest>) -> Result<Response, ApiError> {
-    let installed = installed_voices()
-        .await
-        .ok_or_else(|| ApiError::Conflict("macOS speech is not available here.".to_string()))?;
+    let unavailable = || ApiError::Conflict("macOS speech is not available here.".to_string());
+    if !cfg!(target_os = "macos") {
+        return Err(unavailable());
+    }
+    let requested = requested_voice(&request);
+    // The system voice needs no list: it is never passed to `say`.
+    let installed = if requested == SYSTEM_VOICE {
+        Vec::new()
+    } else {
+        voices_for(requested).await.ok_or_else(unavailable)?
+    };
     let (text, voice) = checked_request(&request, &installed)?;
     let audio = render(&text, &voice).await?;
     let mut response = (StatusCode::OK, Body::from(audio)).into_response();
@@ -269,6 +335,23 @@ garbage line without a hash\n";
         let args = say_args(SYSTEM_VOICE, std::path::Path::new("/tmp/x.wav"));
         assert!(!args.iter().any(|arg| arg == "-v"));
         assert_eq!(args[0], "-o");
+    }
+
+    #[test]
+    fn the_voice_cache_is_used_while_fresh_and_refreshed_for_new_voices() {
+        let start = Instant::now();
+        let mut cache = VoiceCache::default();
+        assert!(cache.lookup("Meijia", start).is_none(), "empty at first");
+        cache.store(voices(), start);
+        assert!(
+            cache
+                .lookup("Meijia", start + Duration::from_secs(10))
+                .is_some()
+        );
+        // Just downloaded, not in the list yet: ask again.
+        assert!(cache.lookup("Siri Voice 3", start).is_none());
+        // Too old: ask again.
+        assert!(cache.lookup("Meijia", start + VOICE_CACHE_TTL).is_none());
     }
 
     #[test]

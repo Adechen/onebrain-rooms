@@ -118,7 +118,8 @@ const harness = (opts: { failOn?: string } = {}) => {
   return { player, requests, audios, errors, finishRequest, playing };
 };
 
-// Sentences of one reply play in order, one at a time, never twice.
+// Sentences of one reply play in order, one at a time, never twice; the
+// next one is generated while the current one plays.
 {
   const h = harness();
   h.player.offer('r1', ['一。'], false);
@@ -129,14 +130,19 @@ const harness = (opts: { failOn?: string } = {}) => {
   // The same sentences offered again (every streamed word) are not queued again.
   h.player.offer('r1', ['一。'], false);
   h.player.offer('r1', ['一。', '二。'], false);
+  h.player.offer('r1', ['一。', '二。'], false);
   await h.finishRequest();
   assert.equal(h.playing().length, 1);
-  assert.equal(h.requests.length, 1, 'the next sentence waits for this one');
+  assert.deepEqual(h.requests.map((r) => r.text), ['一。', '二。'], 'the next sentence is generated ahead');
+  // The next one is ready before this one ends: it waits, never overlapping.
+  await h.finishRequest();
+  assert.equal(h.audios.length, 1);
+  assert.equal(h.playing().length, 1);
   h.audios[0].end();
   await tick();
-  assert.equal(h.requests.length, 2);
-  assert.equal(h.requests[1].text, '二。');
-  await h.finishRequest();
+  assert.equal(h.audios.length, 2);
+  assert.equal(h.audios[1].playing, true, 'plays right away');
+  assert.equal(h.requests.length, 2, 'the prefetched audio is used, not asked again');
   h.audios[1].end();
   await tick();
   // Not final: waits for more rather than finishing the reply.
@@ -154,22 +160,24 @@ const harness = (opts: { failOn?: string } = {}) => {
   assert.equal(h.requests.length, 3);
 }
 
-// Two members replying at once: one reply after the other, no overlap.
+// Two members replying at once: one reply after the other, no overlap; the
+// prefetch follows the same order.
 {
   const h = harness();
   h.player.offer('a', ['A1。'], false);
   h.player.offer('b', ['B1。', 'B2。'], true);
   h.player.offer('a', ['A1。', 'A2。'], true);
-  const order: string[] = [];
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < 6; i += 1) {
     await tick();
-    order.push(h.requests.at(-1)!.text);
-    await h.finishRequest();
-    assert.equal(h.playing().length, 1, 'never two at once');
-    h.audios.at(-1)!.end();
+    for (const request of h.requests) request.resolve();
+    await tick();
+    assert.ok(h.playing().length <= 1, 'never two at once');
+    h.playing()[0]?.end();
   }
   await tick();
-  assert.deepEqual(order, ['A1。', 'A2。', 'B1。', 'B2。']);
+  assert.deepEqual(h.requests.map((r) => r.text), ['A1。', 'A2。', 'B1。', 'B2。']);
+  assert.equal(h.audios.length, 4);
+  assert.equal(h.player.getState().activeKey, null);
 }
 
 // Cancel while generating: the request is aborted and its audio never plays.
@@ -194,7 +202,8 @@ const harness = (opts: { failOn?: string } = {}) => {
   assert.equal(h.requests.length, 2);
 }
 
-// Cancel while playing: it stops at once and the queue is cleared.
+// Cancel while playing: it stops at once, the prefetched next sentence is
+// aborted and the queue is cleared.
 {
   const h = harness();
   h.player.offer('r', ['一。', '二。'], true);
@@ -202,11 +211,37 @@ const harness = (opts: { failOn?: string } = {}) => {
   await tick();
   await h.finishRequest();
   assert.equal(h.audios[0].playing, true);
+  assert.equal(h.requests.length, 2, 'the next sentence is being generated');
   h.player.cancelAll();
   assert.equal(h.audios[0].playing, false);
+  assert.equal(h.requests[1].signal.aborted, true, 'the prefetch is aborted');
+  h.requests[1].resolve();
   await tick();
-  assert.equal(h.requests.length, 1);
+  assert.equal(h.audios.length, 1, 'prefetched audio never plays');
+  assert.equal(h.requests.length, 2);
   assert.equal(h.player.getState().activeKey, null);
+}
+
+// A whole reply offered at once (manual read-aloud): the second sentence is
+// generated as soon as the first starts playing, not after it ends.
+{
+  const h = harness();
+  h.player.offer('r', ['一。', '二。'], true);
+  await tick();
+  assert.equal(h.requests.length, 1, 'one at a time until playback starts');
+  await h.finishRequest();
+  assert.equal(h.audios[0].playing, true);
+  assert.deepEqual(h.requests.map((r) => r.text), ['一。', '二。']);
+}
+
+// The last sentence of one reply prefetches the first of the next reply.
+{
+  const h = harness();
+  h.player.offer('a', ['A。'], true);
+  h.player.offer('b', ['B。'], true);
+  await tick();
+  await h.finishRequest();
+  assert.deepEqual(h.requests.map((r) => r.text), ['A。', 'B。']);
 }
 
 // A failed sentence skips the rest of that reply and reports once.

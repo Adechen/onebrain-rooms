@@ -255,7 +255,8 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   await settle();
   await finishRequest(fakes, 0);
   assert.equal(fakes.playing().length, 1);
-  assert.equal(fakes.requests.length, 1);
+  // The old reply's second sentence is being generated ahead.
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['舊回覆第一句。', '舊回覆第二句。']);
 
   // The user sends u2 and a new reply starts streaming in the same update.
   const second = [
@@ -264,17 +265,18 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   ];
   await render('chat-7', second, fakes, 'u2');
   assert.equal(fakes.playing().length, 0, 'the old reply stops');
+  assert.equal(fakes.requests[1].signal.aborted, true, 'its prefetch is aborted');
   await fakes.stream('a1', '舊回覆第一句。舊回覆第二句。舊回覆第三句。');
   await fakes.stream('a2', '新的回答。');
   await settle();
   assert.deepEqual(
-    fakes.requests.slice(1).map((r) => r.text),
+    fakes.requests.slice(2).map((r) => r.text),
     ['新的回答。'],
     'the new answer is read next; the rest of the old turn is dropped',
   );
 
   // The same turn key again (the optimistic message confirmed): no restart.
-  await finishRequest(fakes, 1);
+  await finishRequest(fakes, 2);
   assert.equal(fakes.playing().length, 1);
   await render('chat-7', second, fakes, 'u2');
   assert.equal(fakes.playing().length, 1, 'a re-render with the same turn keeps reading');

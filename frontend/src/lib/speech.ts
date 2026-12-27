@@ -307,6 +307,16 @@ export class SpeechPlayer {
     release: (() => void) | null;
     finish: (() => void) | null;
   } | null = null;
+  /**
+   * The next part, already being generated while the current one plays, so
+   * there is no pause between sentences. Only one part ahead.
+   */
+  private prefetched: {
+    track: Track;
+    index: number;
+    abort: AbortController;
+    blob: Promise<Blob>;
+  } | null = null;
   private state: SpeechPlayerState = { activeKey: null, loading: false };
   private listeners = new Set<() => void>();
 
@@ -351,7 +361,44 @@ export class SpeechPlayer {
     }
     if (parts.length > track.parts.length) track.parts.push(...parts.slice(track.parts.length));
     track.final = track.final || final;
+    if (this.busy) this.prefetchNext();
     void this.pump();
+  }
+
+  /** The part that plays after the current one, if it is known yet. */
+  private nextPart(): { track: Track; index: number } | null {
+    const [first, second] = this.tracks;
+    if (!first) return null;
+    if (first.next < first.parts.length) return { track: first, index: first.next };
+    if (first.final && second && second.parts.length > 0) return { track: second, index: second.next };
+    return null;
+  }
+
+  private dropPrefetch() {
+    this.prefetched?.abort.abort();
+    this.prefetched = null;
+  }
+
+  private prefetchNext() {
+    if (this.prefetched) return;
+    const next = this.nextPart();
+    if (!next) return;
+    const abort = new AbortController();
+    const blob = this.deps.synthesize(next.track.parts[next.index], abort.signal);
+    // A failure is handled when the part is played; never unhandled here.
+    blob.catch(() => undefined);
+    this.prefetched = { ...next, abort, blob };
+  }
+
+  /** The audio for a part: the prefetched one if it is this part. */
+  private takeAudio(track: Track, index: number, signal: AbortSignal): { blob: Promise<Blob>; abort: AbortController | null } {
+    const prefetched = this.prefetched;
+    if (prefetched && prefetched.track === track && prefetched.index === index) {
+      this.prefetched = null;
+      return { blob: prefetched.blob, abort: prefetched.abort };
+    }
+    this.dropPrefetch();
+    return { blob: this.deps.synthesize(track.parts[index], signal), abort: null };
   }
 
   /** Read one reply now, dropping whatever was playing or queued. */
@@ -366,6 +413,7 @@ export class SpeechPlayer {
     this.generation += 1;
     for (const track of this.tracks) this.markDone(track.key);
     this.tracks = [];
+    this.dropPrefetch();
     const current = this.current;
     this.current = null;
     this.busy = false;
@@ -397,7 +445,7 @@ export class SpeechPlayer {
     }
 
     const generation = this.generation;
-    const text = track.parts[track.next];
+    const index = track.next;
     track.next += 1;
     this.busy = true;
     const current: NonNullable<SpeechPlayer['current']> = {
@@ -408,8 +456,14 @@ export class SpeechPlayer {
     };
     this.current = current;
     this.setState({ activeKey: track.key, loading: true });
+    const source = this.takeAudio(track, index, current.abort.signal);
+    if (source.abort) {
+      // Cancelling the current part must also cancel its prefetched request.
+      const prefetchAbort = source.abort;
+      current.abort.signal.addEventListener('abort', () => prefetchAbort.abort());
+    }
     try {
-      const blob = await this.deps.synthesize(text, current.abort.signal);
+      const blob = await source.blob;
       if (generation !== this.generation) return;
       const { audio, release } = this.deps.createAudio(blob);
       current.audio = audio;
@@ -421,6 +475,8 @@ export class SpeechPlayer {
       });
       this.setState({ activeKey: track.key, loading: false });
       await audio.play();
+      // Generate the next part while this one plays.
+      if (generation === this.generation) this.prefetchNext();
       await ended;
       if (generation !== this.generation) return;
       release();
@@ -428,6 +484,7 @@ export class SpeechPlayer {
       if (generation !== this.generation) return;
       // Skip the rest of this reply rather than fail on every sentence.
       this.tracks = this.tracks.filter((candidate) => candidate !== track);
+      if (this.prefetched?.track === track) this.dropPrefetch();
       this.markDone(track.key);
       this.deps.onError?.(error);
     }
