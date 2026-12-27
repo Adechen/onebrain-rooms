@@ -2491,6 +2491,12 @@ impl ChatRunner {
             .and_then(|value| serde_json::from_value(value.clone()).ok());
 
         let result = async {
+            // Read before the claim, the member may have been reset or given
+            // another CLI session since. From the claim on it keeps its session,
+            // so the prompt and the executor agree on whether this run resumes.
+            session_agent = ChatSessionAgent::find_by_id(&self.db.pool, session_agent_id)
+                .await?
+                .ok_or_else(|| ChatRunnerError::AgentNotFound(agent.name.clone()))?;
             session_agent = self
                 .sync_session_agent_execution_config_before_run(
                     session_id,

@@ -1,4 +1,5 @@
-//! Team handoffs: what a member that is new to a session needs from the others.
+//! Team handoffs: what a member with no CLI session of its own needs to start:
+//! one that is new to the chat, or whose context was reset.
 //!
 //! Built from data the session already stores (user requests, each member's
 //! latest conclusion and changed files, shared records), so it costs no extra
@@ -10,6 +11,8 @@ use super::*;
 const HANDOFF_USER_REQUESTS: usize = 2;
 const HANDOFF_REQUEST_CHARS: usize = 1_500;
 const HANDOFF_CONCLUSION_CHARS: usize = 800;
+/// The reader's own work gets its own, larger share.
+const HANDOFF_OWN_CONCLUSION_CHARS: usize = 1_500;
 const HANDOFF_MAX_FILES: usize = 20;
 const HANDOFF_RECORDS: usize = 10;
 
@@ -24,6 +27,8 @@ pub(super) struct MemberHandoff {
 pub(super) struct HandoffBrief {
     /// Latest user requests, oldest first, verbatim up to a length limit.
     pub(super) requests: Vec<String>,
+    /// The reader's own latest work, for a member that lost its CLI session.
+    pub(super) own: Option<MemberHandoff>,
     pub(super) members: Vec<MemberHandoff>,
     /// Latest shared records as `owner: content`, oldest first.
     pub(super) records: Vec<String>,
@@ -46,9 +51,61 @@ fn artifact_paths(content: &str) -> Vec<String> {
         .collect()
 }
 
+impl MemberHandoff {
+    /// What one run of this member reported.
+    fn from_run(
+        name: &str,
+        items: &[&ChatWorkItem],
+        run_id: Uuid,
+        conclusion_chars: usize,
+    ) -> Self {
+        let mut handoff = Self {
+            name: name.to_string(),
+            conclusion: None,
+            files: Vec::new(),
+        };
+        for item in items.iter().filter(|item| item.run_id == run_id) {
+            match item.item_type {
+                ChatWorkItemType::Conclusion => {
+                    handoff.conclusion = Some(clip(&item.content, conclusion_chars));
+                }
+                ChatWorkItemType::Artifact => handoff.files.extend(artifact_paths(&item.content)),
+            }
+        }
+        handoff.files.sort();
+        handoff.files.dedup();
+        handoff.files.truncate(HANDOFF_MAX_FILES);
+        handoff
+    }
+
+    fn render(&self, out: &mut String) {
+        out.push_str(
+            self.conclusion
+                .as_deref()
+                .unwrap_or("(no conclusion reported)"),
+        );
+        if !self.files.is_empty() {
+            out.push_str("\n  files: ");
+            out.push_str(&self.files.join(", "));
+        }
+        out.push('\n');
+    }
+}
+
+fn latest_run(items: &[&ChatWorkItem], wanted: impl Fn(&ChatWorkItem) -> bool) -> Option<Uuid> {
+    items
+        .iter()
+        .filter(|item| wanted(item))
+        .max_by_key(|item| item.created_at)
+        .map(|item| item.run_id)
+}
+
 impl HandoffBrief {
     pub(super) fn is_empty(&self) -> bool {
-        self.requests.is_empty() && self.members.is_empty() && self.records.is_empty()
+        self.requests.is_empty()
+            && self.own.is_none()
+            && self.members.is_empty()
+            && self.records.is_empty()
     }
 
     pub(super) fn render(&self) -> String {
@@ -61,23 +118,17 @@ impl HandoffBrief {
                 out.push('\n');
             }
         }
+        if let Some(own) = &self.own {
+            out.push_str("### Your own latest work in this chat\n- ");
+            own.render(&mut out);
+        }
         if !self.members.is_empty() {
             out.push_str("### Latest work by other members\n");
             for member in &self.members {
                 out.push_str("- ");
                 out.push_str(&member.name);
                 out.push_str(": ");
-                out.push_str(
-                    member
-                        .conclusion
-                        .as_deref()
-                        .unwrap_or("(no conclusion reported)"),
-                );
-                if !member.files.is_empty() {
-                    out.push_str("\n  files: ");
-                    out.push_str(&member.files.join(", "));
-                }
-                out.push('\n');
+                member.render(&mut out);
             }
         }
         if !self.records.is_empty() {
@@ -92,14 +143,14 @@ impl HandoffBrief {
     }
 
     /// Assemble a brief from session data. `members` maps session member ids
-    /// to display names; `exclude` is the member being prompted.
+    /// to display names; `reader` is the member being prompted.
     pub(super) fn from_session(
         messages: &[ChatMessage],
         source_message_id: Uuid,
         work_items: &[ChatWorkItem],
         records: &[(String, String)],
         members: &[(Uuid, String)],
-        exclude: Uuid,
+        reader: Uuid,
     ) -> Self {
         let mut requests = messages
             .iter()
@@ -112,39 +163,32 @@ impl HandoffBrief {
             .collect::<Vec<_>>();
         requests.reverse();
 
+        let mut own = None;
         let mut member_handoffs = Vec::new();
-        for (member_id, name) in members.iter().filter(|(id, _)| *id != exclude) {
-            let own = work_items
+        for (member_id, name) in members {
+            let items = work_items
                 .iter()
                 .filter(|item| item.session_agent_id == *member_id)
                 .collect::<Vec<_>>();
-            let Some(latest_run) = own
-                .iter()
-                .max_by_key(|item| item.created_at)
-                .map(|item| item.run_id)
-            else {
-                continue;
-            };
-            let latest = own.iter().filter(|item| item.run_id == latest_run);
-            let mut handoff = MemberHandoff {
-                name: name.clone(),
-                conclusion: None,
-                files: Vec::new(),
-            };
-            for item in latest {
-                match item.item_type {
-                    ChatWorkItemType::Conclusion => {
-                        handoff.conclusion = Some(clip(&item.content, HANDOFF_CONCLUSION_CHARS));
-                    }
-                    ChatWorkItemType::Artifact => {
-                        handoff.files.extend(artifact_paths(&item.content))
-                    }
-                }
+            if *member_id == reader {
+                // A short last reply may report nothing: go back to the last
+                // run that said where the work stands.
+                own = latest_run(&items, |item| {
+                    matches!(item.item_type, ChatWorkItemType::Conclusion)
+                        && !item.content.trim().is_empty()
+                })
+                .or_else(|| latest_run(&items, |_| true))
+                .map(|run| {
+                    MemberHandoff::from_run(name, &items, run, HANDOFF_OWN_CONCLUSION_CHARS)
+                });
+            } else if let Some(run) = latest_run(&items, |_| true) {
+                member_handoffs.push(MemberHandoff::from_run(
+                    name,
+                    &items,
+                    run,
+                    HANDOFF_CONCLUSION_CHARS,
+                ));
             }
-            handoff.files.sort();
-            handoff.files.dedup();
-            handoff.files.truncate(HANDOFF_MAX_FILES);
-            member_handoffs.push(handoff);
         }
 
         let skip = records.len().saturating_sub(HANDOFF_RECORDS);
@@ -155,6 +199,7 @@ impl HandoffBrief {
 
         Self {
             requests,
+            own,
             members: member_handoffs,
             records,
         }
@@ -189,7 +234,7 @@ impl ChatRunner {
         messages: &[ChatMessage],
         source_message: &ChatMessage,
         members: &[(Uuid, String)],
-        exclude: Uuid,
+        reader: Uuid,
         blind: Option<&super::blind_review::BlindReviewScope>,
     ) -> Option<String> {
         let mut work_items =
@@ -209,7 +254,7 @@ impl ChatRunner {
             &work_items,
             &records,
             members,
-            exclude,
+            reader,
         );
         (!brief.is_empty()).then(|| brief.render())
     }
@@ -257,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn brief_keeps_requests_latest_work_and_records_but_not_the_reader() {
+    fn brief_keeps_requests_latest_work_and_records() {
         let (coder, reviewer) = (Uuid::new_v4(), Uuid::new_v4());
         let (old_run, new_run) = (Uuid::new_v4(), Uuid::new_v4());
         let first = message(ChatSenderType::User, "@coder move login to OAuth");
@@ -323,14 +368,52 @@ mod tests {
         );
         let text = brief.render();
         assert!(text.contains("coder: Callback URL comes from config only"));
-        assert!(
-            !text.contains("earlier review"),
-            "the reader's own work is not handed to itself"
-        );
+        assert!(text.contains("### Your own latest work in this chat\n- earlier review\n"));
         assert!(
             !text.contains("first attempt"),
             "only the latest run of each member is kept"
         );
+    }
+
+    #[test]
+    fn a_reset_member_gets_its_last_conclusion_with_the_files_of_that_run() {
+        let me = Uuid::new_v4();
+        let (older, done, chatty) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let current = message(ChatSenderType::User, "@coder go on");
+        let members = vec![(me, "coder".to_string())];
+        let long = "x".repeat(HANDOFF_CONCLUSION_CHARS + 1);
+        let mut items = vec![
+            item(me, older, ChatWorkItemType::Conclusion, "older", 90),
+            item(me, older, ChatWorkItemType::Artifact, r#"["old.rs"]"#, 90),
+            item(me, done, ChatWorkItemType::Artifact, r#"["done.rs"]"#, 60),
+            item(me, done, ChatWorkItemType::Conclusion, &long, 60),
+            // The last run reported files, and only a blank conclusion.
+            item(me, chatty, ChatWorkItemType::Artifact, r#"["note.md"]"#, 5),
+            item(me, chatty, ChatWorkItemType::Conclusion, " ", 5),
+        ];
+        let brief = |items: &[ChatWorkItem]| {
+            HandoffBrief::from_session(
+                std::slice::from_ref(&current),
+                current.id,
+                items,
+                &[],
+                &members,
+                me,
+            )
+        };
+
+        let own = brief(&items).own.expect("own work");
+        assert_eq!(own.conclusion.as_deref(), Some(long.as_str()));
+        assert_eq!(own.files, vec!["done.rs".to_string()]);
+        assert!(brief(&items).members.is_empty());
+
+        // No conclusion at all: the files still say what was touched.
+        items.retain(|item| matches!(item.item_type, ChatWorkItemType::Artifact));
+        let own = brief(&items).own.expect("own files");
+        assert_eq!(own.conclusion, None);
+        assert_eq!(own.files, vec!["note.md".to_string()]);
+
+        assert!(brief(&[]).is_empty());
     }
 
     #[test]

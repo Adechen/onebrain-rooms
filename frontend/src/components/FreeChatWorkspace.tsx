@@ -25,6 +25,7 @@ import { handoffReleaseView } from "@/lib/handoffRelease";
 import { stableClientMessageId } from "@/lib/failedSend";
 import { latestMessageIdBySessionAgent, resumeTargetFor } from "@/lib/runInterruption";
 import { stopTargets } from "@/lib/stopTargets";
+import { ContextHighNotice } from "./ContextHighNotice";
 import { StalledRunNotices } from "./StalledRunNotices";
 import { countUnseenAfterLastSeen, finishedReplyIds } from "@/lib/unseenReplies";
 import { messagesWithReplies, roundMessages } from "@/lib/roundFocus";
@@ -3527,6 +3528,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
               isStopping={isStopPendingForMessage}
               onStop={handleStopAgentMessage}
               onError={showToast}
+              t={t}
+            />
+          )}
+
+          {sessionsAsync.source === "api" && (
+            <ContextHighNotice
+              sessionId={activeSessionId}
+              members={members}
+              messages={messages}
+              onReset={() => void refreshMembers()}
+              onDone={showToast}
               t={t}
             />
           )}

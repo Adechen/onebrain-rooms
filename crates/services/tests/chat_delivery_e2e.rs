@@ -2024,6 +2024,73 @@ async fn delivery_failure_blocks_continue_and_starts_next() -> Result<()> {
 }
 
 #[tokio::test]
+async fn context_reset_around_a_claim_never_leaves_a_resume_prompt() -> Result<()> {
+    let _environment_lock = RUNNER_QA_ENVIRONMENT_LOCK.lock().await;
+    let fixture = ChatDeliveryFixture::new("context-reset-claim").await?;
+    let environment = RunnerQaEnvironment::install(&fixture)?;
+    environment.release_gate()?;
+    let alpha = add_runner_member(&fixture, "Alpha").await?;
+    let runner = ChatRunner::new(fixture.db.clone());
+    let member_id = alpha.session_agent.id;
+
+    let first = create_runner_user_message(&fixture, &alpha, "reset-1", "first task").await?;
+    runner.handle_message(&fixture.session, &first).await;
+    wait_for_delivery_status(&fixture, &alpha, first.id, QueuedMessageStatus::Completed).await?;
+    ChatSessionAgent::find_by_id(fixture.pool(), member_id)
+        .await?
+        .and_then(|member| member.agent_session_id)
+        .context("first run left no CLI session")?;
+
+    // `drop_session` stands for a reset that won just before the claim, after
+    // the runner had already read the member.
+    let mut prompts = Vec::new();
+    for (key, drop_session) in [("reset-2", false), ("reset-3", true)] {
+        let source = create_runner_user_message(&fixture, &alpha, key, "go on").await?;
+        runner.qa_pause_after_delivery_claim();
+        let task_runner = runner.clone();
+        let session = fixture.session.clone();
+        let message = source.clone();
+        let task = tokio::spawn(async move {
+            task_runner.handle_message(&session, &message).await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), runner.qa_wait_for_delivery_claim())
+            .await
+            .context("runner did not reach the claim boundary")?;
+        ensure!(
+            ChatSessionAgent::reset_context_if_idle(fixture.pool(), member_id)
+                .await?
+                .is_none(),
+            "a claimed member was reset"
+        );
+        if drop_session {
+            ChatSessionAgent::update_agent_session_id(fixture.pool(), member_id, None).await?;
+        }
+        runner.qa_release_delivery_claim();
+        task.await.context("join dispatch")?;
+        let done =
+            wait_for_delivery_status(&fixture, &alpha, source.id, QueuedMessageStatus::Completed)
+                .await?;
+        let run = ChatRun::find_by_id(fixture.pool(), done.run_id.context("run id")?)
+            .await?
+            .context("run row")?;
+        let input_path = run.input_path.context("input path")?;
+        prompts.push(std::fs::read_to_string(input_path)?);
+    }
+
+    ensure!(
+        prompts[0].contains("## New Since Your Last Turn")
+            && !prompts[0].contains("## Team Handoffs"),
+        "a kept session must be resumed"
+    );
+    ensure!(
+        prompts[1].contains("## Team Handoffs")
+            && !prompts[1].contains("## New Since Your Last Turn"),
+        "a fresh session got a prompt written for the old one"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn delivery_recovers_claim_bind_and_finalize_boundaries() -> Result<()> {
     let _environment_lock = RUNNER_QA_ENVIRONMENT_LOCK.lock().await;
     let fixture = ChatDeliveryFixture::new("CDD-011-runner").await?;

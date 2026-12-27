@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { formatCompactNumber } from '@/lib/buildStatsUtils';
+import { memberContextUsage } from '@/lib/contextUsage';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { agentRuntimeApi, chatAgentsApi, chatSessionsApi, memberMcpCatalogApi, projectApi, sessionAgentsApi, skillsApi } from '@/lib/api';
 import { memberMcpServersJson, parseMemberMcpServers, presentMemberMcpError } from '@/pages/team/memberMcpConfig';
@@ -55,7 +56,7 @@ function normalizeFailoverConfig(
 }
 
 export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onClose: () => void }) {
-  const { activeSessionId, locale, messages, refreshMembers, t } = useWorkspace();
+  const { activeSessionId, locale, members, messages, refreshMembers, t } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const [profile, setProfile] = useState<Profile>();
   const [primaryRunner, setPrimaryRunner] = useState<string>('');
@@ -323,9 +324,8 @@ export function AgentProfileSheet({ memberId, onClose }: { memberId: string; onC
   };
 
   const customModel = model && !selected ? model : '';
-  const contextUsage = [...messages].reverse().find(
-    item => item.sessionAgentId === memberId && item.contextUsage,
-  )?.contextUsage;
+  const chatMember = members.find(item => item.id === memberId);
+  const contextUsage = chatMember ? memberContextUsage(chatMember, messages) : null;
 
   return (
     <div className="ui-sheet-backdrop" onClick={saving ? undefined : onClose}>

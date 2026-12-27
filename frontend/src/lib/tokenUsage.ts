@@ -42,12 +42,19 @@ export const summarizeTokenUsage = (meta: unknown): TokenUsageSummary | null => 
   };
 };
 
-/** The context the run's last request held; null when the runtime does not say. */
-export const contextUsageFromMeta = (meta: unknown): { used: number; window: number } | null => {
+/**
+ * The context the run's last request held, and the CLI session it belongs to;
+ * null when the runtime does not say.
+ */
+export const contextUsageFromMeta = (
+  meta: unknown,
+): { used: number; window: number; sessionId?: string } | null => {
   const usage = (meta as { token_usage?: Record<string, unknown> | null } | null)?.token_usage;
   const used = asCount(usage?.context_tokens);
   const window = asCount(usage?.model_context_window);
-  return used && window ? { used, window } : null;
+  if (!used || !window) return null;
+  const sessionId = usage?.runtime_thread_id;
+  return typeof sessionId === 'string' && sessionId ? { used, window, sessionId } : { used, window };
 };
 
 const compact = (count: number): string =>

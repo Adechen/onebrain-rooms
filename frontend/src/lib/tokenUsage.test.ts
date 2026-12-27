@@ -27,6 +27,10 @@ assert.deepEqual(
   contextUsageFromMeta({ token_usage: { context_tokens: 95_000, model_context_window: 1_000_000 } }),
   { used: 95_000, window: 1_000_000 },
 );
+assert.deepEqual(
+  contextUsageFromMeta({ token_usage: { context_tokens: 95_000, model_context_window: 258_400, runtime_thread_id: 't1' } }),
+  { used: 95_000, window: 258_400, sessionId: 't1' },
+);
 // Older runs and runtimes that do not say how large the window is.
 assert.equal(contextUsageFromMeta({ token_usage: { model_context_window: 1_000_000 } }), null);
 assert.equal(contextUsageFromMeta({ token_usage: { context_tokens: 95_000, model_context_window: 0 } }), null);

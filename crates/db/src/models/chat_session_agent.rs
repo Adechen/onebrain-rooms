@@ -6,6 +6,18 @@ use uuid::Uuid;
 
 use super::member_execution_config::MemberExecutionConfig;
 
+/// True while no delivery of the member is claimed or running. A claimed
+/// delivery has no run yet and the member still looks idle, but its prompt may
+/// already be built for the current CLI session, so that session must stay.
+const NO_ACTIVE_DELIVERY: &str = r#"NOT EXISTS (
+                  SELECT 1
+                  FROM chat_message_queue delivery
+                  WHERE delivery.session_agent_id = chat_session_agents.id
+                    AND delivery.status IN (
+                        'starting', 'processing', 'running', 'waiting_approval', 'stopping'
+                    )
+              )"#;
+
 const CHAT_SESSION_AGENT_SELECT: &str = r#"
     SELECT id,
            session_id,
@@ -422,11 +434,36 @@ impl ChatSessionAgent {
                 updated_at = datetime('now', 'subsec')
             WHERE id = ?1
               AND state IN ('idle', 'dead')
+              AND {NO_ACTIVE_DELIVERY}
             {CHAT_SESSION_AGENT_RETURNING}
             "#
         ))
         .bind(id)
         .bind(agent_session_id)
+        .fetch_optional(pool)
+        .await
+    }
+
+    /// Drop the member's CLI session so its next run starts a fresh one.
+    /// Returns `None`, and changes nothing, when the member is busy.
+    pub async fn reset_context_if_idle(
+        pool: &SqlitePool,
+        id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        sqlx::query_as::<_, ChatSessionAgent>(&format!(
+            r#"
+            UPDATE chat_session_agents
+            SET pty_session_key = NULL,
+                agent_session_id = NULL,
+                agent_message_id = NULL,
+                updated_at = datetime('now', 'subsec')
+            WHERE id = ?1
+              AND state IN ('idle', 'dead')
+              AND {NO_ACTIVE_DELIVERY}
+            {CHAT_SESSION_AGENT_RETURNING}
+            "#
+        ))
+        .bind(id)
         .fetch_optional(pool)
         .await
     }
@@ -500,12 +537,40 @@ impl ChatSessionAgent {
         .await
     }
 
+    /// Change the member's configuration and start its next run in a fresh CLI
+    /// session. Unlike [`Self::update_execution_config_for_next_run`], which a
+    /// run uses for its own member while it starts, this returns `None` and
+    /// changes nothing when the member is busy.
+    pub async fn update_execution_config_if_idle(
+        pool: &SqlitePool,
+        id: Uuid,
+        execution_config: MemberExecutionConfig,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        sqlx::query_as::<_, ChatSessionAgent>(&format!(
+            r#"
+            UPDATE chat_session_agents
+            SET execution_config = ?2,
+                agent_session_id = NULL,
+                agent_message_id = NULL,
+                updated_at = datetime('now', 'subsec')
+            WHERE id = ?1
+              AND state IN ('idle', 'dead')
+              AND {NO_ACTIVE_DELIVERY}
+            {CHAT_SESSION_AGENT_RETURNING}
+            "#
+        ))
+        .bind(id)
+        .bind(Json(execution_config.normalized()))
+        .fetch_optional(pool)
+        .await
+    }
+
     pub async fn sync_execution_config_for_project_member(
         pool: &SqlitePool,
         project_member_id: Uuid,
         execution_config: MemberExecutionConfig,
     ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
+        let result = sqlx::query(&format!(
             r#"
             UPDATE chat_session_agents
             SET execution_config = ?2,
@@ -514,14 +579,15 @@ impl ChatSessionAgent {
                 updated_at = datetime('now', 'subsec')
             WHERE project_member_id = ?1
               AND state IN ('idle', 'dead')
+              AND {NO_ACTIVE_DELIVERY}
               AND NOT EXISTS (
                   SELECT 1
                   FROM chat_workflow_agent_sessions was
                   WHERE was.session_agent_id = chat_session_agents.id
                     AND was.state IN ('running', 'interrupt_requested')
               )
-            "#,
-        )
+            "#
+        ))
         .bind(project_member_id)
         .bind(Json(execution_config.normalized()))
         .execute(pool)
@@ -576,7 +642,7 @@ impl ChatSessionAgent {
         project_member_id: Uuid,
         execution_config: MemberExecutionConfig,
     ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
+        let result = sqlx::query(&format!(
             r#"
             UPDATE chat_session_agents
             SET project_member_id = ?3,
@@ -587,6 +653,7 @@ impl ChatSessionAgent {
             WHERE project_member_id IS NULL
               AND agent_id = ?2
               AND state IN ('idle', 'dead')
+              AND {NO_ACTIVE_DELIVERY}
               AND EXISTS (
                   SELECT 1
                   FROM chat_sessions sessions
@@ -599,8 +666,8 @@ impl ChatSessionAgent {
                   WHERE was.session_agent_id = chat_session_agents.id
                     AND was.state IN ('running', 'interrupt_requested')
               )
-            "#,
-        )
+            "#
+        ))
         .bind(project_id)
         .bind(agent_id)
         .bind(project_member_id)

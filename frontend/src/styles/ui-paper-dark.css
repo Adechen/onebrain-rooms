@@ -994,6 +994,8 @@ body[data-mode="paper"][data-paper-scheme="dark"] .paper-conversation-more:hover
 body[data-mode="paper"][data-paper-scheme="dark"] .paper-group-avatar { border-color: #ffffff12; background: #302f38; color: #aca8c0; }
 body[data-mode="paper"][data-paper-scheme="dark"] .paper-conversation-preview { color: #9b9ba3; }
 body[data-mode="paper"][data-paper-scheme="dark"] .paper-contact-heading small { color: #a9a3e0; }
+body[data-mode="paper"][data-paper-scheme="dark"] .paper-contact-context [data-level="high"] { color: #ffb35c; }
+body[data-mode="paper"][data-paper-scheme="dark"] .paper-contact-context button,
 body[data-mode="paper"][data-paper-scheme="dark"] .paper-contact-detail button,
 body[data-mode="paper"][data-paper-scheme="dark"] .paper-manage-members { color: #939af2; }
 body[data-mode="paper"][data-paper-scheme="dark"] .paper-main-frame,

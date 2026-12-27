@@ -156,8 +156,12 @@ pub async fn clear_session_history(
 
     let mut tx = pool.begin().await?;
     let busy: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM chat_session_agents
-         WHERE session_id = ?1 AND state NOT IN ('idle', 'dead')",
+        // A delivery being started belongs to a member that still looks idle.
+        "SELECT (SELECT COUNT(*) FROM chat_session_agents
+                 WHERE session_id = ?1 AND state NOT IN ('idle', 'dead'))
+              + (SELECT COUNT(*) FROM chat_message_queue
+                 WHERE session_id = ?1 AND status IN (
+                     'starting', 'processing', 'running', 'waiting_approval', 'stopping'))",
     )
     .bind(session.id)
     .fetch_one(&mut *tx)
@@ -331,6 +335,28 @@ mod tests {
         assert!(context.exists());
 
         ChatSessionAgent::update_state(&pool, member.id, ChatSessionAgentState::Idle)
+            .await
+            .unwrap();
+        // So does a message already picked up for an idle member.
+        sqlx::query(
+            "INSERT INTO chat_message_queue
+                 (id, session_id, session_agent_id, agent_id, chat_message_id, status)
+             SELECT ?1, session_id, ?2, ?3, id, 'starting'
+             FROM chat_messages WHERE session_id = ?4",
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.id)
+        .bind(member.agent_id)
+        .bind(session.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            clear_session_history(&pool, &session).await,
+            Err(ClearHistoryError::Busy)
+        ));
+        sqlx::query("UPDATE chat_message_queue SET status = 'queued'")
+            .execute(&pool)
             .await
             .unwrap();
         clear_session_history(&pool, &session).await.unwrap();

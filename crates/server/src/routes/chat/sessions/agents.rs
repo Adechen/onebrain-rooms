@@ -314,23 +314,17 @@ pub async fn update_session_agent(
         } else if model_changed {
             // Clearing the CLI session makes the next run start fresh with
             // the new model instead of resuming the old one.
-            match ChatSessionAgent::update_execution_config_for_next_run(
+            ChatSessionAgent::update_execution_config_if_idle(
                 &deployment.db().pool,
                 updated.id,
-                None,
                 next,
             )
-            .await
-            {
-                Ok(row) => row,
-                Err(sqlx::Error::RowNotFound) => {
-                    return Err(ApiError::Conflict(
-                        "This member is working. Change its model after the current run."
-                            .to_string(),
-                    ));
-                }
-                Err(err) => return Err(err.into()),
-            }
+            .await?
+            .ok_or_else(|| {
+                ApiError::Conflict(
+                    "This member is working. Change its model after the current run.".to_string(),
+                )
+            })?
         } else {
             ChatSessionAgent::update_execution_config(&deployment.db().pool, updated.id, next)
                 .await?
@@ -454,21 +448,16 @@ pub async fn reset_session_agent_context(
         ));
     }
 
-    if !matches!(
-        existing.state,
-        ChatSessionAgentState::Idle | ChatSessionAgentState::Dead
-    ) {
+    // One conditional update: a member that is running, or whose next message
+    // was already picked up, keeps its session.
+    if ChatSessionAgent::reset_context_if_idle(&deployment.db().pool, session_agent_id)
+        .await?
+        .is_none()
+    {
         return Err(ApiError::Conflict(
             "The member is busy; reset its context after the run ends".to_string(),
         ));
     }
-
-    ChatSessionAgent::reset_runtime_state(
-        &deployment.db().pool,
-        session_agent_id,
-        existing.state,
-    )
-    .await?;
 
     Ok(ResponseJson(ApiResponse::success(())))
 }

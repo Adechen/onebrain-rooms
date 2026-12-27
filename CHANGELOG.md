@@ -24,6 +24,7 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 - **Interrupted runs say why and offer to continue**; a running member has a stop button above the message box, and you are reminded after 10 and 30 minutes without progress, in workflows too.
 - **Fewer lost replies**: a reply in the wrong format is repaired or retried with the reason, and one that still fails keeps its text. Only `request`, `reply` and `blocker` wake another member.
 - **Clear a chat**: clear only the screen, or delete the history while keeping the chat and its members. One member's context can be reset on its own.
+- **Context size and reminders**: each member's card shows how full its context is, next to the reset button. At 200k tokens, or 70% of a smaller window, one line above the message box suggests a reset, once per CLI session. A reset member starts with its own last conclusion and files, and a member whose next message was already picked up is not reset, switched or cleared under it.
 - **More in the message box**: prompt templates, dictation, and Safari `.webarchive` attachments, stored as Markdown without scripts or login tokens. A message that mentions nobody goes to the member you quoted, or else to the one who spoke last.
 - **Keep what matters**: forward a reply, save it to the Team brain, collect replies into a Markdown draft, or open an overview of a chat's conclusions and changed files.
 - **Continue a terminal conversation**: a member can pick up a Claude Code or Codex conversation started in the terminal, in the same folder.

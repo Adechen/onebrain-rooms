@@ -616,6 +616,7 @@ export const mapAgentToMember = (
     roleDetail: `${modelName} · ${stateLabel}`,
     modelName,
     runner: agent.runner_type,
+    agentSessionId: opts.sessionAgent?.agent_session_id ?? undefined,
   };
 };
 

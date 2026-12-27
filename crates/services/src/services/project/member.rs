@@ -654,6 +654,13 @@ mod tests {
                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec'))
             )
             "#,
+            r#"
+            CREATE TABLE chat_message_queue (
+                id BLOB PRIMARY KEY,
+                session_agent_id BLOB NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued'
+            )
+            "#,
         ] {
             sqlx::query(statement)
                 .execute(&pool)

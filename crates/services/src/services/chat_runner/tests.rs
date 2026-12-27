@@ -7595,6 +7595,91 @@ async fn binding_a_terminal_conversation_leaves_a_busy_member_untouched() {
     assert!(bound.agent_message_id.is_none());
 }
 
+#[tokio::test]
+async fn a_claimed_delivery_keeps_the_members_cli_session() {
+    let db = setup_chat_runner_db().await;
+    let session_id = Uuid::new_v4();
+    insert_test_chat_session(&db, session_id).await;
+    let agent = insert_test_chat_agent(&db, "claimed").await;
+    let member = insert_test_session_agent(&db, session_id, agent.id).await;
+    ChatSessionAgent::update_agent_session_id(&db.pool, member.id, Some("current".into()))
+        .await
+        .unwrap();
+    let message = chat::create_message(
+        &db.pool,
+        session_id,
+        ChatSenderType::User,
+        None,
+        "go on".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let queue = QueuedMessageService::new();
+    queue
+        .create_queued(
+            &db.pool,
+            &CreateQueuedMessage {
+                session_id,
+                session_agent_id: member.id,
+                agent_id: agent.id,
+                chat_message_id: message.id,
+            },
+        )
+        .await
+        .unwrap();
+    queue
+        .claim_next(&db.pool, member.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Claimed but not bound to a run: the member still looks idle.
+    let config = member.execution_config.0.clone();
+    assert!(
+        ChatSessionAgent::reset_context_if_idle(&db.pool, member.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        ChatSessionAgent::bind_agent_session_if_idle(&db.pool, member.id, "terminal")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        ChatSessionAgent::update_execution_config_if_idle(&db.pool, member.id, config.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let kept = ChatSessionAgent::find_by_id(&db.pool, member.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.state, ChatSessionAgentState::Idle);
+    assert_eq!(kept.agent_session_id.as_deref(), Some("current"));
+
+    // A message that only waits in the queue blocks nothing.
+    sqlx::query("UPDATE chat_message_queue SET status = 'queued' WHERE session_agent_id = ?1")
+        .bind(member.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let reset = ChatSessionAgent::reset_context_if_idle(&db.pool, member.id)
+        .await
+        .unwrap()
+        .expect("reset");
+    assert!(reset.agent_session_id.is_none());
+    assert!(
+        ChatSessionAgent::update_execution_config_if_idle(&db.pool, member.id, config)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
 #[test]
 fn a_silent_run_shows_its_error_even_when_the_cli_exits_cleanly() {
     let model_error =

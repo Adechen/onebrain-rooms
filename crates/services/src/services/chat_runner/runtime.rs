@@ -1889,7 +1889,7 @@ impl ChatRunner {
                         let finished_at = Utc::now();
 
                         // If the runner did not emit token usage, estimate it from the prompt and final output.
-                        let token_usage = if let Some(ref usage) = last_token_usage {
+                        let mut token_usage = if let Some(ref usage) = last_token_usage {
                             usage.clone()
                         } else {
                             // Read the prompt from input.md to estimate input tokens.
@@ -1921,6 +1921,12 @@ impl ChatRunner {
                                 is_estimated: true,
                             }
                         };
+
+                        // Which CLI session the context size belongs to, for runtimes that do
+                        // not say, so the UI can drop it once the member is reset.
+                        if token_usage.runtime_thread_id.is_none() {
+                            token_usage.runtime_thread_id = agent_session_id.clone();
+                        }
 
                         let tail_limit = if matches!(completion_status, RunCompletionStatus::Failed)
                         {

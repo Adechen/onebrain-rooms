@@ -60,6 +60,8 @@ export interface Member {
   modelName: string;
   /** Runtime of the backing agent, such as CLAUDE_CODE; picks the avatar. */
   runner?: string;
+  /** The CLI session the next run resumes; unset when it starts a fresh one. */
+  agentSessionId?: string;
 }
 
 export interface Session {
@@ -100,7 +102,7 @@ export interface Message {
   text: string;
   cost?: string;
   /** How full the model's context was at the end of the run. */
-  contextUsage?: { used: number; window: number };
+  contextUsage?: { used: number; window: number; sessionId?: string };
   model?: string;
   /** The model the member asked for, when the run recorded it. */
   requestedModel?: string;
