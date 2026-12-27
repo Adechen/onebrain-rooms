@@ -17,6 +17,54 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 - **Settings kept across restarts**: engine, voice, speed and auto-read are saved by OneBrain itself. The app's server takes a new port on every launch, so the page's own storage started empty each time and these settings fell back to their defaults (auto-read off) after every restart. Mute and the launch mute stay per device (the app, or a browser on LAN access), so a phone never makes the Mac start out loud; mute still resets on each launch unless turned off.
 - **Audio stays with you**: speech is rendered on the computer running OneBrain and played by the browser you are using, so on LAN access a phone plays it and the host's speaker stays silent. macOS speech gets the text on stdin and only installed voice names, with no shell; Voicebox is called on loopback only and never through a system proxy.
 
+### Chat
+- **Replies stream word by word**, and new replies are shown while you read back, with a button back to the latest message. Long chats open with their latest messages and load earlier ones on demand.
+- **File links and previews**: files a reply mentions open inside the chat (Markdown, highlighted code, images, PDF), also from a phone. `file://` links in replies work: files in the workspace open in the preview, others are shown in Finder on the Mac itself.
+- **Independent answers**: a switch above the message box keeps members from seeing each other's answers to the same question.
+- **Interrupted runs say why and offer to continue**; a running member has a stop button above the message box, and you are reminded after 10 and 30 minutes without progress, in workflows too.
+- **Fewer lost replies**: a reply in the wrong format is repaired or retried with the reason, and one that still fails keeps its text. Only `request`, `reply` and `blocker` wake another member.
+- **Clear a chat**: clear only the screen, or delete the history while keeping the chat and its members. One member's context can be reset on its own.
+- **More in the message box**: prompt templates, dictation, and Safari `.webarchive` attachments, stored as Markdown without scripts or login tokens. A message that mentions nobody goes to the member you quoted, or else to the one who spoke last.
+- **Keep what matters**: forward a reply, save it to the Team brain, collect replies into a Markdown draft, or open an overview of a chat's conclusions and changed files.
+- **Continue a terminal conversation**: a member can pick up a Claude Code or Codex conversation started in the terminal, in the same folder.
+
+### Members, MCP and skills
+- **Skills per member**: choose a member's skills in its settings. Antigravity members can use skills from `~/.agents/skills`, and a skill linked between the runtimes' skill folders is accepted.
+- **MCP servers as switches** in the member settings, now with DEVONthink, Notion, Anytype, your own Chrome and CodeGraph. An API key is entered once and shared by every member that turns the server on; it is kept in a file only your account can read and stays out of templates and logs.
+- **Codex members keep to their own MCP servers**: servers from your global Codex settings no longer leak into a run or clash with a member's.
+- **Project code map**: build a CodeGraph index with one click, so members look code up instead of reading whole files.
+- **Oh My Pi (OMP)** can be used as a member.
+- **Search of past sessions**: members can search the Brain Recall index themselves (read-only), and it is kept up to date in the background.
+
+### Groups, templates and projects
+- **Start a group from a team template**, and save a group as a template with its members, skills, rules and steps. MCP credentials never go into a template.
+- **Report rehearsal templates**: a host, a boss, a manager and a presenter rehearse a report with you, as a team or with one member.
+- **Projects**: the migrated project can be renamed, and the app opens the project you used last.
+
+### Review, build and approvals
+- **Commit review panel**: each unpushed commit shows its review status, and can be pushed or packaged once all of them passed.
+- **One-click packaging** with a record of each build. Tauri projects need no build command.
+- **Remembered approvals and project rules**: allow a command for one chat or one project, or list actions that are always refused, with the reason given to the agent.
+
+### Phone and LAN access
+- **Pair by QR code**; access and sign-in survive a restart, and access you revoked stays revoked.
+- **Push notifications** when an agent needs you, a run fails or a member replies to you.
+- **Phone layout**: the header and message box stay in place when the keyboard opens, and the return key adds a new line instead of sending.
+
+### Usage
+- **Quota for Claude Code and Antigravity** (5-hour and weekly) is shown, and members know who is close to a limit.
+- **Usage per member** on the statistics page, with an optional daily token alert (off by default). Days follow the computer's time zone.
+
+### Language and appearance
+- **Traditional Chinese (Taiwan)** interface and built-in team templates.
+- **Chinese typesetting and input**: correct glyphs and punctuation spacing, and Enter no longer sends while an input method is composing.
+- **Dark mode for the paper layout**, following the system.
+
+### Fixes
+- **Members get your own tools**: your shell's PATH now comes before Finder's, so `python3` is the one you installed and not the older system one.
+- **Updates are off in this build**, so an upstream release cannot replace it.
+- **Safer defaults**: the local API accepts only this computer unless LAN access is on, pages have a content security policy, user files are sandboxed and installer downloads are verified.
+
 ## [0.2.3] - 2026-12-05
 
 ### Fixes

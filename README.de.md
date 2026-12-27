@@ -71,6 +71,7 @@
 </table>
 
 - **Sicher im Hintergrund.** Jeder Lauf lässt sich rückgängig machen, und vorher wirst du gewarnt, wenn du die Dateien inzwischen geändert hast. Befehle, die außerhalb des Projekts schreiben oder Historie umschreiben, werden in der Freigabe markiert und lassen sich nie dauerhaft erlauben. Geplante Läufe brauchen dieselben Freigaben.
+- **Zuhören statt lesen.** Antworten werden schon während des Schreibens vorgelesen, mit macOS-Stimmen (auch Siri) oder über ein lokales [Voicebox](https://voicebox.sh) mit deiner eigenen geklonten Stimme. Die Aussprache von Fachbegriffen ist einstellbar, und jede Antwort oder jedes Skript lässt sich als WAV mit SRT-Untertiteln speichern. Beim Start der App ist der Ton aus.
 
 ## Installation
 

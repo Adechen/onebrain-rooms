@@ -71,6 +71,7 @@
 </table>
 
 - **Safe to leave running.** Every agent run can be undone, and undo warns before overwriting your later edits. Commands that write outside the project or rewrite history are flagged on the approval card and can never be allowed permanently. Scheduled runs keep the same approvals.
+- **Listen instead of read.** Replies can be read aloud as they stream, with macOS voices (Siri included) or, if you run [Voicebox](https://voicebox.sh), your own cloned voice. You set how technical terms are said, and any reply or script can be saved as WAV with SRT subtitles. Muted each time the app opens.
 
 ## Install
 
