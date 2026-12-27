@@ -6,8 +6,12 @@ import ReactMarkdown, {
 } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useAppTranslation } from '@/hooks/useAppTranslation';
-import { openExternalUrlInDesktop } from '@/lib/openExternalUrl';
 import { cn } from '@/lib/utils';
+import {
+  handleMarkdownLinkClick,
+  isExternalMarkdownHref,
+  transformMarkdownFileUrl,
+} from '@/utils/markdownFileLinks';
 import {
   fileHrefToPath,
   pathToFileHref,
@@ -31,11 +35,7 @@ interface ChatMarkdownProps {
 }
 
 function transformChatMarkdownUrl(url: string): string {
-  const trimmed = url.trim();
-  if (/^file:\/\//i.test(trimmed)) {
-    return fileHrefToPath(trimmed) ? trimmed : '';
-  }
-  return defaultUrlTransform(url);
+  return transformMarkdownFileUrl(url, defaultUrlTransform);
 }
 
 function escapeMarkdownLinkText(value: string): string {
@@ -175,10 +175,6 @@ function linkifyFilePaths(
     .join('\n');
 }
 
-function isExternalHref(href: string): boolean {
-  return /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(href) && !href.startsWith('file://');
-}
-
 const markdownElementProps = <
   T extends { key?: unknown; node?: unknown; ref?: unknown },
 >(
@@ -231,30 +227,23 @@ export function ChatMarkdown({
     () => ({
       a({ href, children, className: linkClassName, ...props }) {
         const resolvedHref = typeof href === 'string' ? href : '';
-        const external = isExternalHref(resolvedHref);
+        const localFilePath = fileHrefToPath(resolvedHref);
+        const external = isExternalMarkdownHref(resolvedHref);
 
         const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-          if (external && openExternalUrlInDesktop(resolvedHref)) {
-            event.preventDefault();
-            return;
-          }
-
-          if (!onFilePath || !resolvedHref) return;
-
-          const originalHref = decodeURI(resolvedHref);
-          const absPath =
-            fileHrefToPath(resolvedHref) ??
-            resolveLocalPathToAbsolutePath(originalHref, workspacePath);
-          if (!absPath) return;
-
-          event.preventDefault();
-          onFilePath(absPath, workspacePath ?? '');
+          handleMarkdownLinkClick(event, resolvedHref, {
+            relativeBasePath: workspacePath,
+            onOpenFile: onFilePath
+              ? (absPath) => onFilePath(absPath, workspacePath ?? '')
+              : undefined,
+          });
         };
 
         return (
           <a
             {...markdownElementProps(props)}
             href={resolvedHref}
+            title={localFilePath ?? props.title}
             className={cn(
               'font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 transition-colors hover:text-blue-700 hover:decoration-blue-500',
               linkClassName

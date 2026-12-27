@@ -4,9 +4,11 @@ import ReactMarkdown, {
   type Components,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { isLocalDesktopOrigin } from "@/lib/lanApi";
-import { openExternalUrlInDesktop } from "@/lib/openExternalUrl";
-import { openInSystemFileManager } from "@/lib/systemFileManager";
+import {
+  handleMarkdownLinkClick,
+  isExternalMarkdownHref,
+  transformMarkdownFileUrl,
+} from "@/utils/markdownFileLinks";
 import { fileHrefToPath } from "@/utils/readOnlyLinks";
 
 interface AgentMarkdownProps {
@@ -305,43 +307,15 @@ const rehypeAdjacentPunctuation = () => (tree: HastNode) => {
   halveAdjacentPunctuation(tree);
 };
 
-const isExternalHref = (href: string): boolean =>
-  /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(href) && !/^file:\/\//i.test(href);
-
-/**
- * Preserve valid `file://` links that react-markdown's default URL sanitizer
- * would otherwise strip to `""`, while delegating every other URL to
- * `defaultUrlTransform` so `javascript:` / `data:` remain blocked.
- */
-export const transformAgentMarkdownUrl = (url: string): string => {
-  const trimmed = url.trim();
-  if (/^file:\/\//i.test(trimmed)) {
-    return fileHrefToPath(trimmed) ? trimmed : "";
-  }
-  return defaultUrlTransform(url);
-};
+export const transformAgentMarkdownUrl = (url: string): string =>
+  transformMarkdownFileUrl(url, defaultUrlTransform);
 
 export const handleAgentMarkdownLinkClick = (
   event: Pick<React.MouseEvent<HTMLAnchorElement>, "preventDefault">,
   resolvedHref: string,
   onOpenFile?: (path: string) => void,
 ): void => {
-  const localFilePath = fileHrefToPath(resolvedHref);
-  if (localFilePath) {
-    event.preventDefault();
-    if (onOpenFile) {
-      onOpenFile(localFilePath);
-      return;
-    }
-    if (isLocalDesktopOrigin()) {
-      void openInSystemFileManager(localFilePath);
-    }
-    return;
-  }
-
-  if (isExternalHref(resolvedHref) && openExternalUrlInDesktop(resolvedHref)) {
-    event.preventDefault();
-  }
+  handleMarkdownLinkClick(event, resolvedHref, { onOpenFile });
 };
 
 const createMarkdownComponents = (
@@ -350,7 +324,7 @@ const createMarkdownComponents = (
   a({ href, children }) {
     const resolvedHref = typeof href === "string" ? href : "";
     const localFilePath = fileHrefToPath(resolvedHref);
-    const external = isExternalHref(resolvedHref);
+    const external = isExternalMarkdownHref(resolvedHref);
 
     const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
       handleAgentMarkdownLinkClick(event, resolvedHref, onOpenFile);

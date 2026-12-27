@@ -9,6 +9,7 @@ import {
   transformAgentMarkdownUrl,
 } from './AgentMarkdown';
 import { htmlLangForLocale } from '../context/workspace/workspaceContextUtils';
+import { handleMarkdownLinkClick } from '../utils/markdownFileLinks';
 import { fileHrefToPath, isPathWithinWorkspace } from '../utils/readOnlyLinks';
 
 // Only the first non-empty line addresses anyone.
@@ -128,6 +129,12 @@ assert.equal(
   'file:///C:/Users/demo/notes.md#L10-L20',
 );
 assert.equal(transformAgentMarkdownUrl('file://'), '');
+assert.equal(transformAgentMarkdownUrl('file:///repo%5Cnotes.txt'), '');
+assert.equal(transformAgentMarkdownUrl('file:///repo%2Fnotes.txt'), '');
+assert.equal(
+  transformAgentMarkdownUrl('file:///Users/airm1_ade/OneDrive-%E5%80%8B%E4%BA%BA/a%20b%231%5Cc.txt'),
+  '',
+);
 assert.equal(transformAgentMarkdownUrl('https://example.com/a'), 'https://example.com/a');
 assert.equal(transformAgentMarkdownUrl('javascript:alert(1)'), '');
 assert.equal(transformAgentMarkdownUrl('data:text/html,<script>alert(1)</script>'), '');
@@ -140,16 +147,26 @@ assert.equal(
   fileHrefToPath('file://localhost/Users/airm1_ade/demo.svg'),
   '/Users/airm1_ade/demo.svg',
 );
+// Encoded path separators (%2F, %5C) and NUL (%00) are rejected even when mixed
+// with valid percent-encoded spaces, hashes, or CJK characters.
+assert.equal(fileHrefToPath('file:///repo%5Cnotes.txt'), null);
+assert.equal(fileHrefToPath('file:///repo%2Fnotes.txt'), null);
 assert.equal(
-  fileHrefToPath('file:///Users/airm1_ade/a%2Fb.txt'),
-  '/Users/airm1_ade/a%2Fb.txt',
+  fileHrefToPath('file:///Users/airm1_ade/OneDrive-%E5%80%8B%E4%BA%BA/a%20b%231%5Cc.txt'),
+  null,
 );
+assert.equal(
+  fileHrefToPath('file:///Users/airm1_ade/OneDrive-%E5%80%8B%E4%BA%BA/a%20b%231%2Fc.txt'),
+  null,
+);
+assert.equal(fileHrefToPath('file:///Users/airm1_ade/bad%00.txt'), null);
 assert.equal(fileHrefToPath('file:///C:/repo/file.ts'), 'C:\\repo\\file.ts');
 
 assert.equal(isPathWithinWorkspace('/repo/src/a.ts', '/repo'), true);
 assert.equal(isPathWithinWorkspace('/repo/src/a.ts', '/repo/'), true);
 assert.equal(isPathWithinWorkspace('/repo', '/repo'), false);
 assert.equal(isPathWithinWorkspace('/repo-other/a.ts', '/repo'), false);
+assert.equal(isPathWithinWorkspace('/repo\\notes.txt', '/repo'), false);
 assert.equal(isPathWithinWorkspace('/repo/../secret.txt', '/repo'), false);
 assert.equal(isPathWithinWorkspace('C:\\Repo\\src\\a.ts', 'c:\\Repo\\'), true);
 
@@ -197,5 +214,56 @@ handleAgentMarkdownLinkClick(
   'file:///Users/airm1_ade/demo.png',
 );
 assert.equal(fallbackPrevented, true);
+
+// ChatMarkdown path: prevents default navigation for file:// links even without onOpenFile.
+let chatFallbackPrevented = false;
+handleMarkdownLinkClick(
+  {
+    preventDefault: () => {
+      chatFallbackPrevented = true;
+    },
+  },
+  'file:///Users/airm1_ade/OneDrive-%E5%80%8B%E4%BA%BA/demo%20%231.png',
+  { relativeBasePath: null },
+);
+assert.equal(chatFallbackPrevented, true);
+
+let chatCallbackPrevented = false;
+let chatCallbackPath = '';
+handleMarkdownLinkClick(
+  {
+    preventDefault: () => {
+      chatCallbackPrevented = true;
+    },
+  },
+  'file:///Users/airm1_ade/OneDrive-%E5%80%8B%E4%BA%BA/demo%20%231.png',
+  {
+    relativeBasePath: '/Users/airm1_ade/repo',
+    onOpenFile: (absPath) => {
+      chatCallbackPath = absPath;
+    },
+  },
+);
+assert.equal(chatCallbackPrevented, true);
+assert.equal(chatCallbackPath, '/Users/airm1_ade/OneDrive-個人/demo #1.png');
+
+let relativePrevented = false;
+let relativePath = '';
+handleMarkdownLinkClick(
+  {
+    preventDefault: () => {
+      relativePrevented = true;
+    },
+  },
+  'src/app.ts',
+  {
+    relativeBasePath: '/Users/airm1_ade/repo',
+    onOpenFile: (absPath) => {
+      relativePath = absPath;
+    },
+  },
+);
+assert.equal(relativePrevented, true);
+assert.equal(relativePath, '/Users/airm1_ade/repo/src/app.ts');
 
 console.log('agent markdown tests passed');

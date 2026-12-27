@@ -36,16 +36,21 @@ export function pathToFileHref(path: string | null | undefined): string | null {
   return null;
 }
 
-function decodeFileUrlPathname(rawPathname: string): string {
+const ENCODED_PATH_SEPARATOR_RE = /%(?:2f|5c|00)/i;
+const WINDOWS_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+
+function decodeFileUrlPathname(rawPathname: string): string | null {
+  // Reject encoded path separators or NUL bytes so `%2F` / `%5C` cannot smuggle
+  // ambiguous paths across POSIX and Windows.
+  if (ENCODED_PATH_SEPARATOR_RE.test(rawPathname)) {
+    return null;
+  }
+
   return rawPathname
     .split('/')
     .map((segment) => {
       try {
-        const decoded = decodeURIComponent(segment);
-        // Never turn an encoded slash/backslash into a new path separator.
-        return decoded.includes('/') || decoded.includes('\\')
-          ? decodeURI(segment)
-          : decoded;
+        return decodeURIComponent(segment);
       } catch {
         return decodeURI(segment);
       }
@@ -81,11 +86,16 @@ export function fileHrefToPath(href: string | null | undefined): string | null {
 }
 
 function normalizePathForContainment(path: string): string {
-  const normalized = path.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  if (/^[a-zA-Z]:(?:\/|$)/.test(normalized)) {
-    return `${normalized[0].toLowerCase()}${normalized.slice(1)}`;
+  const trimmed = path.trim();
+  if (WINDOWS_PATH_RE.test(trimmed)) {
+    const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (/^[a-zA-Z]:(?:\/|$)/.test(normalized)) {
+      return `${normalized[0].toLowerCase()}${normalized.slice(1)}`;
+    }
+    return normalized;
   }
-  return normalized;
+  // On POSIX, backslashes are literal filename characters, not separators.
+  return trimmed.replace(/\/+$/, '');
 }
 
 /**
