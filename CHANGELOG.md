@@ -20,6 +20,7 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 ### Chat
 - **Replies stream word by word**, and new replies are shown while you read back, with a button back to the latest message. Long chats open with their latest messages and load earlier ones on demand.
 - **File links and previews**: files a reply mentions open inside the chat (Markdown, highlighted code, images, PDF), also from a phone. `file://` links in replies work: files in the workspace open in the preview, others are shown in Finder on the Mac itself.
+- **Copy button on code blocks**: one click copies a command or code block from a reply, a Markdown preview or a document, without a final line break, so a pasted one-line command waits for Enter.
 - **Independent answers**: a switch above the message box keeps members from seeing each other's answers to the same question.
 - **Interrupted runs say why and offer to continue**; a running member has a stop button above the message box, and you are reminded after 10 and 30 minutes without progress, in workflows too.
 - **Fewer lost replies**: a reply in the wrong format is repaired or retried with the reason, and one that still fails keeps its text. Only `request`, `reply` and `blocker` wake another member.

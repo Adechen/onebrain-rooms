@@ -10,6 +10,7 @@ import {
   transformMarkdownFileUrl,
 } from "@/utils/markdownFileLinks";
 import { fileHrefToPath } from "@/utils/readOnlyLinks";
+import { CodeBlock } from "./CodeBlock";
 
 interface AgentMarkdownProps {
   content: string;
@@ -416,11 +417,7 @@ const createMarkdownComponents = (
     );
   },
   pre({ children }) {
-    return (
-      <pre className="my-2 max-w-full overflow-x-auto rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-3 font-mono text-[0.92em] leading-relaxed text-[var(--ink-muted)] [&_code]:border-0 [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-inherit">
-        {children}
-      </pre>
-    );
+    return <CodeBlock>{children}</CodeBlock>;
   },
   table({ children }) {
     return (
