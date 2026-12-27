@@ -60,7 +60,9 @@ pub fn router() -> Router<DeploymentImpl> {
 // app, `lan` for browsers on LAN access), each in its own file.
 
 const SETTINGS_SCOPES: [&str; 3] = ["shared", "desktop", "lan"];
-const MAX_SETTINGS_BYTES: usize = 4096;
+/// Room for a full pronunciation dictionary in `shared`: 200 entries of 40 +
+/// 80 characters, up to 3 bytes each in UTF-8, is about 76 KB.
+const MAX_SETTINGS_BYTES: usize = 256 * 1024;
 
 fn settings_file(scope: &str) -> Result<String, ApiError> {
     if SETTINGS_SCOPES.contains(&scope) {
@@ -380,6 +382,10 @@ mod tests {
         assert!(checked_settings(&serde_json::json!("x")).is_err());
         let big = serde_json::json!({ "x": "a".repeat(MAX_SETTINGS_BYTES) });
         assert!(checked_settings(&big).is_err());
+        // The largest dictionary the page allows still fits.
+        let entry = serde_json::json!({ "term": "術".repeat(40), "say": "語".repeat(80) });
+        let full = serde_json::json!({ "lexicon": vec![entry; 200], "rate": 1.0 });
+        assert!(checked_settings(&full).is_ok());
 
         // A damaged or non-object file reads as nothing saved.
         std::fs::write(&path, b"{not json").unwrap();

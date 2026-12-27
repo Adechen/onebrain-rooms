@@ -16,6 +16,7 @@ import {
   type SpeechSettings,
 } from './speech';
 import { speakableText } from './voicebox';
+import { applyPronunciation, type PronunciationSettings } from './pronunciation';
 import {
   getLiveReplyText,
   liveStructuredReplyText,
@@ -99,13 +100,17 @@ export interface UseSpeechOptions {
 export const speechParts = (
   markdown: string,
   final: boolean,
-  settings: Pick<SpeechSettings, 'engine'>,
+  settings: Pick<SpeechSettings, 'engine'> & Partial<PronunciationSettings>,
   minPartChars = MIN_PART_CHARS,
 ): string[] => {
-  // Never cut the whole text: each part is short enough for one request.
-  const text = speakableText(markdown, Infinity);
   // A line break ends a sentence, also the last one (cleaning trims it).
   const closed = final || /\n[ \t]*$/.test(markdown);
+  // Never cut the whole text: each part is short enough for one request.
+  const text = applyPronunciation(
+    speakableText(markdown, Infinity),
+    { lexicon: settings.lexicon ?? [], spellAcronyms: settings.spellAcronyms ?? false },
+    closed,
+  );
   const min = isVoiceboxEngine(settings.engine) ? VOICEBOX_MIN_PART_CHARS : minPartChars;
   return mergeShortSentences(splitSentences(text, closed), final, min);
 };
@@ -209,10 +214,12 @@ export const useSpeech = ({
     reader.reset();
     lastLive.clear();
   }, [player, reader, lastLive, scope]);
-  // A different filter would change the text of a reply mid-way.
+  // A different filter or dictionary would change the text of a reply mid-way.
+  // (Compared as text: every settings load gives a new dictionary array.)
+  const pronunciation = JSON.stringify([settings.lexicon, settings.spellAcronyms]);
   useEffect(() => {
     player.cancelAll();
-  }, [player, settings.engine, settings.macosVoice, settings.profileId, settings.onlyToMe]);
+  }, [player, settings.engine, settings.macosVoice, settings.profileId, settings.onlyToMe, pronunciation]);
   // What was streamed under the other filter must not stand in for a
   // finished reply (it may hold sends to other members).
   useEffect(() => {

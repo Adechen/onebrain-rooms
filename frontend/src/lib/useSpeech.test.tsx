@@ -583,6 +583,36 @@ for (const engine of ['macos', 'voicebox-0.6B'] as const) {
   assert.deepEqual(await drain(fakes), ['好。', '短句一。 短句二。 這一句比較長一點點了。', '結尾。']);
 }
 
+// 12. The pronunciation dictionary applies by hand and as a reply streams;
+//     a term at the end of a line is said once the line ends. Editing the
+//     dictionary stops reading; other setting changes do not.
+{
+  const fakes = makeFakes();
+  await set({ muted: false, auto: true, manual: true, engine: 'macos', spellAcronyms: true });
+  await render('chat-12', history, fakes);
+  await act(async () => speech!.toggle('old', '換 LDO。'));
+  await settle();
+  assert.equal(fakes.requests[0].text, '換 L D O。');
+  await act(async () => speech!.toggle('old', '換 LDO。'));
+  const running: Reply[] = [...history, { key: 'r12', running: true, runId: 'r12', text: '' }];
+  await render('chat-12', running, fakes);
+  await fakes.stream('r12', '主控用 STM32');
+  await settle();
+  assert.equal(fakes.requests.length, 1, 'no full sentence yet');
+  await fakes.stream('r12', '主控用 STM32\n');
+  await settle();
+  assert.equal(fakes.requests[1].text, '主控用 S T M 三十二');
+  await set({ rate: 1.2 });
+  assert.equal(fakes.requests[1].signal.aborted, false, 'a speed change keeps reading');
+  await set({ lexicon: [{ term: 'STM32', say: '意法' }] });
+  assert.equal(fakes.requests[1].signal.aborted, true, 'a dictionary change stops reading');
+  await set({ rate: 1, spellAcronyms: false });
+  await act(async () => speech!.toggle('old', '換 LDO 與 STM32。'));
+  await settle();
+  assert.equal(fakes.requests.at(-1)!.text, '換 LDO 與 意法。');
+  await act(async () => speech!.toggle('old', '換 LDO 與 STM32。'));
+}
+
 // 6. The settings page's test button obeys mute.
 {
   let tester: ReturnType<typeof useSpeechTest> | null = null;

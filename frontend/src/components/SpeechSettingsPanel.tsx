@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Play, RefreshCw, Square } from 'lucide-react';
+import { Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect';
 import {
@@ -14,6 +14,14 @@ import {
   type SpeechEngine,
   type SpeechSettings,
 } from '@/lib/speech';
+import {
+  applyPronunciation,
+  DEFAULT_LEXICON,
+  MAX_LEXICON_ENTRIES,
+  MAX_SAY_CHARS,
+  MAX_TERM_CHARS,
+  type PronunciationEntry,
+} from '@/lib/pronunciation';
 import { useSpeechTest } from '@/lib/useSpeech';
 import { voiceboxApi, type VoiceboxLanguage, type VoiceboxStatus } from '@/lib/voicebox';
 
@@ -40,9 +48,9 @@ const STRINGS = {
   },
   manual: { en: 'Read-aloud button on replies', zh: '回复显示朗读按钮', tw: '回覆顯示朗讀按鈕' },
   manualDesc: {
-    en: 'A speaker button next to Copy reads that reply. Code blocks are skipped; at most 5000 characters.',
-    zh: '「复制」旁的喇叭按钮会朗读该则回复。跳过程序代码区块，最多 5000 字。',
-    tw: '「複製」旁的喇叭按鈕會朗讀該則回覆。跳過程式碼區塊，最多 5000 字。',
+    en: 'A speaker button next to Copy reads that reply. Code blocks are skipped.',
+    zh: '「复制」旁的喇叭按钮会朗读该则回复。跳过程序代码区块。',
+    tw: '「複製」旁的喇叭按鈕會朗讀該則回覆。跳過程式碼區塊。',
   },
   auto: { en: 'Read new replies automatically', zh: '自动朗读新回复', tw: '自動朗讀新回覆' },
   autoDesc: {
@@ -135,6 +143,24 @@ const STRINGS = {
   },
   stop: { en: 'Stop', zh: '停止', tw: '停止' },
   testFailed: { en: 'Could not play:', zh: '无法播放：', tw: '無法播放：' },
+  lexicon: { en: 'Pronunciation', zh: '发音字典', tw: '發音字典' },
+  lexiconDesc: {
+    en: 'How terms are said, for every engine. A term is matched as written (case included) and only as a whole word: STM32 does not change STM32F4, so give that its own entry.',
+    zh: '设置术语怎么念，所有引擎通用。依写法比对（大小写须相同），且只比对完整的词：STM32 不会改到 STM32F4，需要的话另外新增一笔。',
+    tw: '設定術語怎麼念，所有引擎通用。依寫法比對（大小寫須相同），且只比對完整的詞：STM32 不會改到 STM32F4，需要的話另外新增一筆。',
+  },
+  spellAcronyms: { en: 'Spell out acronyms', zh: '缩写逐字母念', tw: '縮寫逐字母念' },
+  spellAcronymsDesc: {
+    en: 'All-capital words of 2 to 5 letters (LDO, UART, PCB) are said letter by letter. Entries below take priority.',
+    zh: '2 到 5 个大写字母的词（LDO、UART、PCB）逐字母念。下方字典优先。',
+    tw: '2 到 5 個大寫字母的詞（LDO、UART、PCB）逐字母念。下方字典優先。',
+  },
+  term: { en: 'Written', zh: '写法', tw: '寫法' },
+  say: { en: 'Said as', zh: '念成', tw: '念成' },
+  addTerm: { en: 'Add', zh: '新增', tw: '新增' },
+  resetLexicon: { en: 'Restore defaults', zh: '恢复默认', tw: '恢復預設' },
+  removeTerm: { en: 'Remove', zh: '删除', tw: '刪除' },
+  noTerms: { en: 'No entries.', zh: '没有条目。', tw: '沒有條目。' },
 } satisfies Record<string, Strings>;
 
 const LANGUAGE_LABELS: Record<Exclude<VoiceboxLanguage, 'auto'>, string> = {
@@ -209,6 +235,16 @@ export function SpeechSettingsPanel() {
   const testing = speechTest.testing;
   const testError = speechTest.error;
   const test = () => (testing ? speechTest.stop() : speechTest.start(s('sample')));
+  const lexicon = settings.lexicon;
+  const setLexicon = (next: PronunciationEntry[]) => update({ lexicon: next });
+  const editEntry = (index: number, patch: Partial<PronunciationEntry>) =>
+    setLexicon(lexicon.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)));
+  const testEntry = (entry: PronunciationEntry) => {
+    if (testing) return speechTest.stop();
+    const term = entry.term.trim();
+    if (!term) return;
+    return speechTest.start(applyPronunciation(term, settings, true));
+  };
 
   const toggleClass = (on: boolean) =>
     `relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
@@ -216,6 +252,10 @@ export function SpeechSettingsPanel() {
     }`;
   const buttonClass =
     'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--ink)] transition hover:border-[var(--hairline-strong)] disabled:cursor-not-allowed disabled:opacity-50';
+  const inputClass =
+    'h-8 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[13px] text-[var(--ink)] outline-none focus:border-[var(--primary)]';
+  const iconButtonClass =
+    'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--ink)] transition hover:border-[var(--hairline-strong)] disabled:cursor-not-allowed disabled:opacity-50';
   const rowClass =
     'settings-preference-row flex flex-col gap-3 border-b border-[var(--hairline)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between';
 
@@ -434,6 +474,89 @@ export function SpeechSettingsPanel() {
             <button type="button" className={buttonClass} disabled={!canTest && !testing} onClick={() => void test()}>
               {testing ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {testing ? s('stop') : s('test')}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-2.5" aria-labelledby="speech-lexicon-title">
+        <h4 id="speech-lexicon-title" className="settings-section-header">
+          {s('lexicon')}
+        </h4>
+        <p className="settings-row-description leading-snug">{s('lexiconDesc')}</p>
+        <div className="settings-list-group rounded-lg border">
+          <div className={rowClass}>
+            <div className="min-w-0">
+              <p id="speech-acronyms-label" className="settings-row-title">{s('spellAcronyms')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('spellAcronymsDesc')}</p>
+            </div>
+            <Toggle
+              id="speech-acronyms-label"
+              on={settings.spellAcronyms}
+              onToggle={() => update({ spellAcronyms: !settings.spellAcronyms })}
+            />
+          </div>
+          <div className="space-y-2 border-b border-[var(--hairline)] px-4 py-3.5">
+            {lexicon.length === 0 && <p className="settings-row-description">{s('noTerms')}</p>}
+            {lexicon.map((entry, index) => (
+              <div key={index} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={entry.term}
+                  maxLength={MAX_TERM_CHARS}
+                  placeholder={s('term')}
+                  aria-label={s('term')}
+                  onChange={(event) => editEntry(index, { term: event.target.value })}
+                  className={`${inputClass} w-[40%]`}
+                />
+                <input
+                  type="text"
+                  value={entry.say}
+                  maxLength={MAX_SAY_CHARS}
+                  placeholder={s('say')}
+                  aria-label={s('say')}
+                  onChange={(event) => editEntry(index, { say: event.target.value })}
+                  className={`${inputClass} min-w-0 flex-1`}
+                />
+                <button
+                  type="button"
+                  title={s('test')}
+                  aria-label={s('test')}
+                  className={iconButtonClass}
+                  disabled={(!entry.term.trim() || !canTest) && !testing}
+                  onClick={() => void testEntry(entry)}
+                >
+                  {testing ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  title={s('removeTerm')}
+                  aria-label={s('removeTerm')}
+                  className={iconButtonClass}
+                  onClick={() => setLexicon(lexicon.filter((_, i) => i !== index))}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3">
+            <button
+              type="button"
+              className={buttonClass}
+              onClick={() => setLexicon(DEFAULT_LEXICON.map((entry) => ({ ...entry })))}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {s('resetLexicon')}
+            </button>
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={lexicon.length >= MAX_LEXICON_ENTRIES}
+              onClick={() => setLexicon([...lexicon, { term: '', say: '' }])}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {s('addTerm')}
             </button>
           </div>
         </div>

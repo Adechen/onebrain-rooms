@@ -34,6 +34,14 @@ assert.equal(DEFAULT_SPEECH_SETTINGS.rate, 1);
 // Speed is kept between 1 and 1.5, in steps of 0.1.
 assert.equal(parseSpeechSettings('{"rate":1.27}').rate, 1.3);
 assert.equal(parseSpeechSettings('{"rate":3}').rate, 1.5);
+// The pronunciation dictionary: preloaded, checked, and kept when emptied.
+assert.equal(parseSpeechSettings(null).lexicon[0].term, 'STM32');
+assert.equal(parseSpeechSettings('{}').spellAcronyms, true);
+assert.equal(parseSpeechSettings('{"spellAcronyms":false}').spellAcronyms, false);
+assert.deepEqual(parseSpeechSettings('{"lexicon":[]}').lexicon, []);
+assert.deepEqual(parseSpeechSettings('{"lexicon":[{"term":"BOM","say":"物料表"},{"term":2}]}').lexicon, [
+  { term: 'BOM', say: '物料表' },
+]);
 assert.equal(parseSpeechSettings('{"rate":0.5}').rate, 1);
 assert.equal(parseSpeechSettings('{"rate":"fast"}').rate, 1);
 assert.deepEqual(parseSpeechSettings(null), DEFAULT_SPEECH_SETTINGS);
@@ -144,6 +152,13 @@ updateSpeechSettings({ muteOnLaunch: true }, storage);
     await flushSpeechSettingsSaves();
     assert.equal((server.stored as Record<string, Record<string, unknown> | undefined>).shared?.rate, 1.5);
     assert.ok(!('muted' in (server.stored.shared ?? {})), 'mute is never shared');
+    // The dictionary is shared, so the phone says terms the same way.
+    updateSpeechSettings({ lexicon: [{ term: 'PCB', say: '電路板' }], spellAcronyms: false }, launch);
+    await flushSpeechSettingsSaves();
+    const shared = (server.stored as Record<string, Record<string, unknown> | undefined>).shared;
+    assert.deepEqual(shared?.lexicon, [{ term: 'PCB', say: '電路板' }]);
+    assert.equal(shared?.spellAcronyms, false);
+    assert.ok(!('lexicon' in (server.stored.lan ?? {})), 'not saved per device');
     resetSpeechSettingsRemote();
   }
 

@@ -9,6 +9,7 @@
  */
 import { useEffect, useState } from 'react';
 import { handleApiResponse, makeRequest } from './apiCore';
+import { DEFAULT_LEXICON, parseLexicon, type PronunciationEntry } from './pronunciation';
 import {
   resolveVoiceboxLanguage,
   voiceboxApi,
@@ -43,6 +44,10 @@ export interface SpeechSettings {
   onlyToMe: boolean;
   /** Playback speed, 1 to 1.5. */
   rate: number;
+  /** How terms are said: written form -> spoken form. */
+  lexicon: PronunciationEntry[];
+  /** Say short all-capital words (LDO, UART) letter by letter. */
+  spellAcronyms: boolean;
 }
 
 export const SPEECH_ENGINES: readonly SpeechEngine[] = ['macos', 'voicebox-0.6B', 'voicebox-1.7B'];
@@ -67,6 +72,8 @@ export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
   muteOnLaunch: true,
   onlyToMe: true,
   rate: 1,
+  lexicon: DEFAULT_LEXICON.map((entry) => ({ ...entry })),
+  spellAcronyms: true,
 };
 
 const parseRate = (value: unknown): number => {
@@ -103,6 +110,7 @@ export const parseSpeechSettings = (raw: string | null, legacyRaw: string | null
     const legacy = asObject(legacyRaw);
     return {
       ...DEFAULT_SPEECH_SETTINGS,
+      lexicon: parseLexicon(undefined),
       profileId: typeof legacy?.profileId === 'string' ? legacy.profileId : '',
       language: LANGUAGES.includes(legacy?.language as VoiceboxLanguage)
         ? (legacy?.language as VoiceboxLanguage)
@@ -129,6 +137,8 @@ export const parseSpeechSettings = (raw: string | null, legacyRaw: string | null
     muteOnLaunch: bool('muteOnLaunch'),
     onlyToMe: bool('onlyToMe'),
     rate: parseRate(value.rate),
+    lexicon: parseLexicon(value.lexicon),
+    spellAcronyms: bool('spellAcronyms'),
   };
 };
 
