@@ -165,17 +165,46 @@ export const voiceboxApi = {
 
 export type ReadAloudFailure = 'no-voice' | 'failed';
 
+/** The bits of an audio element the reader uses. */
+export interface ReadAloudAudio {
+  addEventListener: (type: 'ended', listener: () => void) => void;
+  play: () => Promise<void>;
+  pause: () => void;
+}
+
+/** Seams for tests; the app uses Voicebox and `new Audio`. */
+export interface ReadAloudDeps {
+  speak: typeof voiceboxApi.speak;
+  createAudio: (blob: Blob) => { audio: ReadAloudAudio; release: () => void };
+}
+
+const browserAudio: ReadAloudDeps['createAudio'] = (blob) => {
+  const url = URL.createObjectURL(blob);
+  return { audio: new Audio(url), release: () => URL.revokeObjectURL(url) };
+};
+
+const DEFAULT_DEPS: ReadAloudDeps = { speak: voiceboxApi.speak, createAudio: browserAudio };
+
 /**
  * One reply read aloud at a time. `toggle` starts reading a message, or stops
- * it when it is the one being read (or still being generated).
+ * it when it is the one being read (or still being generated). Reading also
+ * stops when `scope` changes (another chat is opened) or the feature is
+ * switched off, so a reply never keeps talking with no button to stop it.
  */
 export const useReadAloud = (
   onFailure: (reason: ReadAloudFailure, detail?: string) => void,
+  options: { scope?: string | null; deps?: ReadAloudDeps } = {},
 ) => {
   const settings = useVoiceboxSettings();
+  const deps = options.deps ?? DEFAULT_DEPS;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const current = useRef<{ id: string; abort: AbortController; audio: HTMLAudioElement | null } | null>(null);
+  const current = useRef<{
+    id: string;
+    abort: AbortController;
+    audio: ReadAloudAudio | null;
+    release: (() => void) | null;
+  } | null>(null);
   const failure = useRef(onFailure);
   failure.current = onFailure;
 
@@ -184,10 +213,8 @@ export const useReadAloud = (
     current.current = null;
     if (playing) {
       playing.abort.abort();
-      if (playing.audio) {
-        playing.audio.pause();
-        URL.revokeObjectURL(playing.audio.src);
-      }
+      playing.audio?.pause();
+      playing.release?.();
     }
     setActiveId(null);
     setLoading(false);
@@ -195,23 +222,36 @@ export const useReadAloud = (
 
   useEffect(() => stop, [stop]);
 
+  // Another chat opened: the reply being read belongs to the old one.
+  useEffect(() => stop, [options.scope, stop]);
+
+  // Switched off: the button is gone, so nothing may keep playing.
+  useEffect(() => {
+    if (!settings.enabled) stop();
+  }, [settings.enabled, stop]);
+
   const toggle = useCallback(
     async (id: string, markdown: string) => {
       const same = current.current?.id === id;
       stop();
-      if (same) return;
+      if (same || !settings.enabled) return;
       if (!settings.profileId) {
         failure.current('no-voice');
         return;
       }
       const text = speakableText(markdown);
       if (!text) return;
-      const entry = { id, abort: new AbortController(), audio: null as HTMLAudioElement | null };
+      const entry = {
+        id,
+        abort: new AbortController(),
+        audio: null as ReadAloudAudio | null,
+        release: null as (() => void) | null,
+      };
       current.current = entry;
       setActiveId(id);
       setLoading(true);
       try {
-        const blob = await voiceboxApi.speak(
+        const blob = await deps.speak(
           {
             text,
             profile_id: settings.profileId,
@@ -220,11 +260,12 @@ export const useReadAloud = (
           entry.abort.signal,
         );
         if (current.current !== entry) return;
-        const audio = new Audio(URL.createObjectURL(blob));
+        const { audio, release } = deps.createAudio(blob);
         entry.audio = audio;
-        audio.onended = () => {
+        entry.release = release;
+        audio.addEventListener('ended', () => {
           if (current.current === entry) stop();
-        };
+        });
         setLoading(false);
         await audio.play();
       } catch (error) {
@@ -233,7 +274,7 @@ export const useReadAloud = (
         failure.current('failed', error instanceof Error ? error.message : String(error));
       }
     },
-    [settings.profileId, settings.language, stop],
+    [settings.enabled, settings.profileId, settings.language, deps, stop],
   );
 
   return { enabled: settings.enabled, activeId, loading, toggle, stop };

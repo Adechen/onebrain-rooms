@@ -59,6 +59,8 @@ fn is_loopback_url(value: &str) -> bool {
 fn client(timeout: Duration) -> Result<reqwest::Client, ApiError> {
     reqwest::Client::builder()
         .timeout(timeout)
+        // A system HTTP proxy would carry the reply text off this machine.
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| ApiError::BadRequest(format!("Voicebox client: {err}")))

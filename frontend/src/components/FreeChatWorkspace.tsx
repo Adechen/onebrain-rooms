@@ -1829,7 +1829,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           : t("message.readAloudFailed"),
       "error",
     );
-  });
+  }, { scope: activeSessionId });
 
   const handleCopyAgentMessage = async (messageId: string, text: string) => {
     try {
