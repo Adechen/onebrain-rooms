@@ -102,7 +102,8 @@ export const speechParts = (
   settings: Pick<SpeechSettings, 'engine'>,
   minPartChars = MIN_PART_CHARS,
 ): string[] => {
-  const text = speakableText(markdown);
+  // Never cut the whole text: each part is short enough for one request.
+  const text = speakableText(markdown, Infinity);
   // A line break ends a sentence, also the last one (cleaning trims it).
   const closed = final || /\n[ \t]*$/.test(markdown);
   const min = isVoiceboxEngine(settings.engine) ? VOICEBOX_MIN_PART_CHARS : minPartChars;
@@ -145,7 +146,8 @@ const runMessages = (
     const streamed = lastLive.get(key);
     if (!streamed) return { key, running: false, text: saved };
     const longer =
-      Array.from(speakableText(streamed)).length > Array.from(speakableText(saved)).length
+      Array.from(speakableText(streamed, Infinity)).length >
+      Array.from(speakableText(saved, Infinity)).length
         ? streamed
         : saved;
     return { key, running: false, text: longer };

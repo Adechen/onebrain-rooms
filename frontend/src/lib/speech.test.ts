@@ -14,6 +14,8 @@ import {
   isUserTarget,
   loadSpeechSettings,
   mergeShortSentences,
+  splitLongSentence,
+  MAX_PART_CHARS,
   parseSpeechSettings,
   splitSentences,
   synthesizeSpeech,
@@ -237,6 +239,33 @@ assert.deepEqual(splitSentences('Pin 3.', false), []);
 assert.deepEqual(splitSentences('Pin 3.', true), ['Pin 3.']);
 assert.deepEqual(splitSentences('「好的。」接著\n下一行', true), ['「好的。」', '接著', '下一行']);
 assert.deepEqual(splitSentences('  ', true), []);
+
+// Long sentences are cut into pieces of at most MAX_PART_CHARS, after a
+// comma when there is one, losing and repeating nothing.
+{
+  const noPunctuation = '字'.repeat(MAX_PART_CHARS * 3 + 17);
+  const pieces = splitLongSentence(noPunctuation);
+  assert.ok(pieces.every((piece) => Array.from(piece).length <= MAX_PART_CHARS));
+  assert.equal(pieces.join(''), noPunctuation);
+  const withCommas = Array.from({ length: 30 }, (_, i) => `第${i}段文字內容，`).join('') + '收尾。';
+  const cut = splitLongSentence(withCommas);
+  assert.ok(cut.length > 1 && cut.slice(0, -1).every((piece) => piece.endsWith('，')), 'cut after a comma');
+  assert.equal(cut.join(''), withCommas);
+  // Streaming: every piece but the last of an unfinished sentence is read,
+  // and the pieces never change as it grows.
+  let previous: string[] = [];
+  for (let n = 50; n <= noPunctuation.length; n += 50) {
+    const parts = splitSentences(noPunctuation.slice(0, n), false);
+    assert.deepEqual(parts.slice(0, previous.length), previous, 'pieces never change');
+    previous = parts;
+  }
+  assert.equal(previous.length, 2, 'a long unfinished sentence is read piece by piece');
+  assert.equal(splitSentences(noPunctuation, true).join(''), noPunctuation);
+  // A long sentence that has ended is cut too.
+  const ended = splitSentences(`${noPunctuation}。下一句`, false);
+  assert.ok(ended.length > 1 && ended.every((piece) => Array.from(piece).length <= MAX_PART_CHARS));
+  assert.equal(ended.join(''), `${noPunctuation}。`);
+}
 
 // Short sentences are joined, except the first; parts never change once
 // complete, so a streaming reply's parts only grow.

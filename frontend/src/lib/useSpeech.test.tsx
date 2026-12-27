@@ -153,7 +153,7 @@ const finishRequest = async (fakes: ReturnType<typeof makeFakes>, index: number)
 };
 /** Generate and play to the end everything queued; the texts generated. */
 const drain = async (fakes: ReturnType<typeof makeFakes>) => {
-  for (let round = 0; round < 30; round += 1) {
+  for (let round = 0; round < 2000; round += 1) {
     const pending = fakes.requests.filter((r) => !r.resolved && !r.signal.aborted);
     const playing = fakes.playing();
     if (pending.length === 0 && playing.length === 0) break;
@@ -293,6 +293,40 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   const read = (await drain(fakes)).filter((text) => text !== '第一句。');
   assert.deepEqual(read, [long[0], `${long[1]} ${long[2]}`, `${long[3]} ${long[4]}`]);
   assert.ok(Array.from(read[1]).length >= 40);
+  await set({ engine: 'macos' });
+}
+
+// 4b. Past 5000 characters nothing is cut: a long script is read to its last
+//     sentence, every request within the server's limit, nothing repeated;
+//     by hand and as it streams, with and without punctuation.
+{
+  const sentences = Array.from({ length: 230 }, (_, i) => `這是演講稿的第${i}句，內容是用來測試長文完整性的句子。`);
+  const script = sentences.join('') + '收尾。';
+  assert.ok(Array.from(script).length > 6000);
+  const noPunctuation = '沒有標點的長稿'.repeat(900) + '收尾';
+  const check = (texts: string[], whole: string, label: string) => {
+    assert.ok(texts.every((text) => Array.from(text).length <= 5000), label + ': within the limit');
+    assert.equal(texts.join('').replace(/ /g, ''), whole, label + ': all of it, once, in order');
+  };
+  for (const engine of ['macos', 'voicebox-0.6B'] as const) {
+    // By hand.
+    for (const [whole, label] of [[script, 'script'], [noPunctuation, 'no punctuation']] as const) {
+      const fakes = makeFakes();
+      await set({ muted: false, auto: false, manual: true, engine, profileId: 'p1' });
+      await render('chat-long', history, fakes, 'u1', { minPartChars: 16 });
+      await act(async () => speech!.toggle('script', whole));
+      check(await drain(fakes), whole, `${engine} manual ${label}`);
+    }
+    // As it streams.
+    const fakes = makeFakes();
+    await set({ muted: false, auto: true, engine, profileId: 'p1' });
+    await render('chat-long', history, fakes, 'u1', { minPartChars: 16 });
+    await render('chat-long', [...history, { key: 'r-long', running: true, runId: 'r-long', text: '' }], fakes, 'u1', { minPartChars: 16 });
+    for (let n = 997; n < script.length; n += 997) await fakes.stream('r-long', script.slice(0, n));
+    await fakes.stream('r-long', script);
+    await render('chat-long', [...history, { key: 'r-long', running: false, runId: 'r-long', text: script }], fakes, 'u1', { minPartChars: 16 });
+    check(await drain(fakes), script, `${engine} streamed script`);
+  }
   await set({ engine: 'macos' });
 }
 

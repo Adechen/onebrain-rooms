@@ -429,9 +429,43 @@ export const synthesizeSpeech = async (
 // "3.5" and "v1.2" stay whole.
 const SENTENCE_END = /[。！？!?；;…]+["'」』）)\]]*|\.+["')\]]*(?=\s)|\n+/g;
 
+/** The longest piece read in one request; longer sentences are cut. */
+export const MAX_PART_CHARS = 200;
+
+const SOFT_BREAK = /[，,、：:\s]/;
+
 /**
- * The sentences of `text`. While a reply still streams (`final` false) the
- * unfinished last sentence is left out; it is picked up once it ends.
+ * A sentence cut into pieces of at most `max` characters, preferably after a
+ * comma or space in the second half of each piece. Each cut depends only on
+ * the `max` characters before it, so a sentence that is still growing is
+ * cut the same way later: every piece but the last is final.
+ */
+export const splitLongSentence = (sentence: string, max = MAX_PART_CHARS): string[] => {
+  const chars = Array.from(sentence);
+  const pieces: string[] = [];
+  let start = 0;
+  while (chars.length - start > max) {
+    let cut = start + max;
+    for (let i = start + max - 1; i >= start + Math.floor(max / 2); i -= 1) {
+      if (SOFT_BREAK.test(chars[i])) {
+        cut = i + 1;
+        break;
+      }
+    }
+    const piece = chars.slice(start, cut).join('').trim();
+    if (piece) pieces.push(piece);
+    start = cut;
+  }
+  const last = chars.slice(start).join('').trim();
+  if (last) pieces.push(last);
+  return pieces;
+};
+
+/**
+ * The sentences of `text`, none longer than `MAX_PART_CHARS`. While a reply
+ * still streams (`final` false) the unfinished last sentence is left out
+ * (all but its last piece, when it is already long); it is picked up once
+ * it ends.
  */
 export const splitSentences = (text: string, final: boolean): string[] => {
   const sentences: string[] = [];
@@ -439,11 +473,11 @@ export const splitSentences = (text: string, final: boolean): string[] => {
   for (const match of text.matchAll(SENTENCE_END)) {
     const end = (match.index ?? 0) + match[0].length;
     const sentence = text.slice(start, end).trim();
-    if (sentence) sentences.push(sentence);
+    if (sentence) sentences.push(...splitLongSentence(sentence));
     start = end;
   }
-  const rest = text.slice(start).trim();
-  if (final && rest) sentences.push(rest);
+  const rest = splitLongSentence(text.slice(start).trim());
+  sentences.push(...(final ? rest : rest.slice(0, -1)));
   return sentences;
 };
 
