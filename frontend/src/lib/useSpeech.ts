@@ -45,6 +45,12 @@ const liveReplies: LiveReplySource = {
 export interface UseSpeechOptions {
   /** The open chat: switching it stops reading and starts auto-read afresh. */
   scope?: string | null;
+  /**
+   * The user's latest message in the chat. A new one starts a new turn:
+   * whatever is still being read or queued from before is dropped, so the
+   * answers to the new message are heard next instead of after the old ones.
+   */
+  turnKey?: string | null;
   /** Replies of the open chat, oldest first. */
   replies?: readonly SpeechReply[];
   live?: LiveReplySource;
@@ -71,6 +77,7 @@ export const speechParts = (
  */
 export const useSpeech = ({
   scope = null,
+  turnKey = null,
   replies = EMPTY,
   live = liveReplies,
   onFailure,
@@ -121,6 +128,15 @@ export const useSpeech = ({
   useEffect(() => {
     if (!autoOn && !manualOn) player.cancelAll();
   }, [player, autoOn, manualOn]);
+
+  // The user spoke again: drop the old turn before the new replies are
+  // offered (this effect runs before the one below in the same commit).
+  const turnRef = useRef(turnKey);
+  useEffect(() => {
+    if (turnRef.current === turnKey) return;
+    turnRef.current = turnKey;
+    player.cancelAll();
+  }, [player, turnKey]);
 
   // Auto-read: offer the new replies' sentences as they grow. Live text
   // streams outside React, so it is followed here without re-rendering the

@@ -1832,8 +1832,18 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
         })),
     [messages],
   );
+  const speechTurnKey = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      // The client id survives the optimistic message being confirmed, so
+      // the confirmation does not count as a new turn.
+      if (message.isUser) return message.clientMessageId ?? message.id;
+    }
+    return null;
+  }, [messages]);
   const readAloud = useSpeech({
     scope: activeSessionId,
+    turnKey: speechTurnKey,
     replies: speechReplies,
     onFailure: (reason, detail) => {
       showToast(

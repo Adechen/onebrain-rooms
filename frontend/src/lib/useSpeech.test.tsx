@@ -74,15 +74,21 @@ const makeFakes = () => {
 
 type Speech = ReturnType<typeof useSpeech>;
 let speech: Speech | null = null;
-function Harness(props: { scope: string; replies: Reply[]; fakes: ReturnType<typeof makeFakes> }) {
-  speech = useSpeech({ scope: props.scope, replies: props.replies, live: props.fakes.live, deps: props.fakes.deps });
+function Harness(props: { scope: string; replies: Reply[]; fakes: ReturnType<typeof makeFakes>; turn?: string }) {
+  speech = useSpeech({
+    scope: props.scope,
+    turnKey: props.turn ?? null,
+    replies: props.replies,
+    live: props.fakes.live,
+    deps: props.fakes.deps,
+  });
   return null;
 }
 
 const root = createRoot(document.getElementById('root')!);
-const render = (scope: string, replies: Reply[], fakes: ReturnType<typeof makeFakes>) =>
+const render = (scope: string, replies: Reply[], fakes: ReturnType<typeof makeFakes>, turn?: string) =>
   // A fresh hook per scenario (the player keeps the deps it was made with).
-  act(async () => root.render(<Harness key={fakes.id} scope={scope} replies={replies} fakes={fakes} />));
+  act(async () => root.render(<Harness key={fakes.id} scope={scope} replies={replies} fakes={fakes} turn={turn} />));
 const settle = () =>
   act(async () => {
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
@@ -230,6 +236,48 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   assert.equal(speech!.manualEnabled, false);
   await act(async () => speech!.toggle('old', '以前的回覆。'));
   assert.equal(fakes.requests.length, 1);
+}
+
+// 7. The user speaks again: the old reply stops and the new answer is next.
+{
+  const fakes = makeFakes();
+  await set({ muted: false, auto: true, manual: true, engine: 'macos' });
+  await render('chat-7', history, fakes, 'u1');
+  // Two members answer the first message; the first is being read.
+  const first = [
+    ...history,
+    { key: 'a1', running: true, runId: 'a1', text: '' },
+    { key: 'b1', running: true, runId: 'b1', text: '' },
+  ];
+  await render('chat-7', first, fakes, 'u1');
+  await fakes.stream('a1', '舊回覆第一句。舊回覆第二句。');
+  await fakes.stream('b1', '另一位的舊回覆。');
+  await settle();
+  await finishRequest(fakes, 0);
+  assert.equal(fakes.playing().length, 1);
+  assert.equal(fakes.requests.length, 1);
+
+  // The user sends u2 and a new reply starts streaming in the same update.
+  const second = [
+    ...first,
+    { key: 'a2', running: true, runId: 'a2', text: '' },
+  ];
+  await render('chat-7', second, fakes, 'u2');
+  assert.equal(fakes.playing().length, 0, 'the old reply stops');
+  await fakes.stream('a1', '舊回覆第一句。舊回覆第二句。舊回覆第三句。');
+  await fakes.stream('a2', '新的回答。');
+  await settle();
+  assert.deepEqual(
+    fakes.requests.slice(1).map((r) => r.text),
+    ['新的回答。'],
+    'the new answer is read next; the rest of the old turn is dropped',
+  );
+
+  // The same turn key again (the optimistic message confirmed): no restart.
+  await finishRequest(fakes, 1);
+  assert.equal(fakes.playing().length, 1);
+  await render('chat-7', second, fakes, 'u2');
+  assert.equal(fakes.playing().length, 1, 'a re-render with the same turn keeps reading');
 }
 
 // 6. The settings page's test button obeys mute.
