@@ -16,8 +16,9 @@ use std::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::Path,
+    extract::{DefaultBodyLimit, Multipart, Path},
     http::{HeaderValue, StatusCode, header},
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -45,6 +46,178 @@ pub fn router() -> Router<DeploymentImpl> {
             "/speech/settings/{scope}",
             get(get_settings).put(put_settings),
         )
+        .route(
+            "/speech/export",
+            post(export)
+                .layer(DefaultBodyLimit::max(MAX_EXPORT_BYTES))
+                .layer(middleware::from_fn(this_mac_only)),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+//
+// A reply or script rendered as one WAV, with SRT subtitles, saved side by
+// side in this Mac's Downloads folder for voice-overs. Only the desktop app
+// (or a browser on this Mac) may write there; browsers on LAN access get the
+// files as ordinary downloads instead and are refused here.
+
+/// About an hour of Voicebox audio (24 kHz, 32-bit float).
+const MAX_EXPORT_BYTES: usize = 512 * 1024 * 1024;
+const MAX_SRT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_STEM_CHARS: usize = 80;
+const DEFAULT_STEM: &str = "OneBrain speech";
+
+async fn this_mac_only(request: axum::extract::Request, next: middleware::Next) -> Response {
+    if !crate::lan::is_local_request(&request) {
+        return ApiError::Forbidden("Saving to Downloads works only on this Mac.".to_string())
+            .into_response();
+    }
+    next.run(request).await
+}
+
+/// A file name stem safe on macOS: no path separators, colons, control
+/// characters or leading dots, at most `MAX_STEM_CHARS` characters.
+fn safe_stem(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem: String = cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_start_matches(['.', ' '])
+        .chars()
+        .take(MAX_STEM_CHARS)
+        .collect();
+    let stem = stem.trim().to_string();
+    if stem.is_empty() {
+        DEFAULT_STEM.to_string()
+    } else {
+        stem
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavedExport {
+    pub wav: String,
+    pub srt: String,
+}
+
+fn is_wav(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+}
+
+/// Writes `stem.wav` and `stem.srt` into `dir`, never replacing a file: the
+/// first free `stem`, `stem (2)`, ... is used for both.
+async fn save_export(
+    dir: &std::path::Path,
+    stem: &str,
+    wav: &[u8],
+    srt: &str,
+) -> Result<SavedExport, ApiError> {
+    use tokio::fs::OpenOptions;
+    tokio::fs::create_dir_all(dir).await?;
+    for n in 1..=999 {
+        let name = if n == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} ({n})")
+        };
+        let wav_path = dir.join(format!("{name}.wav"));
+        let srt_path = dir.join(format!("{name}.srt"));
+        if tokio::fs::try_exists(&srt_path).await? {
+            continue;
+        }
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&wav_path)
+            .await
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        };
+        file.write_all(wav).await?;
+        file.flush().await?;
+        let written = async {
+            let mut subtitles = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&srt_path)
+                .await?;
+            subtitles.write_all(srt.as_bytes()).await?;
+            subtitles.flush().await
+        }
+        .await;
+        if let Err(err) = written {
+            let _ = tokio::fs::remove_file(&wav_path).await;
+            return Err(err.into());
+        }
+        return Ok(SavedExport {
+            wav: wav_path.to_string_lossy().into_owned(),
+            srt: srt_path.to_string_lossy().into_owned(),
+        });
+    }
+    Err(ApiError::Conflict(
+        "Too many files with this name in Downloads.".to_string(),
+    ))
+}
+
+fn downloads_dir() -> Option<PathBuf> {
+    dirs::download_dir().or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+}
+
+async fn export(multipart: Multipart) -> Result<Json<ApiResponse<SavedExport>>, ApiError> {
+    let dir = downloads_dir()
+        .ok_or_else(|| ApiError::BadRequest("No Downloads folder on this Mac.".to_string()))?;
+    Ok(Json(ApiResponse::success(
+        export_into(&dir, multipart).await?,
+    )))
+}
+
+/// The upload's `name`, `wav` and `srt` fields, checked and saved in `dir`.
+async fn export_into(
+    dir: &std::path::Path,
+    mut multipart: Multipart,
+) -> Result<SavedExport, ApiError> {
+    let bad = |msg: &str| ApiError::BadRequest(msg.to_string());
+    let mut name = String::new();
+    let mut wav: Option<Vec<u8>> = None;
+    let mut srt: Option<String> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| ApiError::BadRequest(format!("Invalid upload: {err}")))?
+    {
+        let read_err = |err: axum::extract::multipart::MultipartError| {
+            ApiError::BadRequest(format!("Invalid upload: {err}"))
+        };
+        match field.name() {
+            Some("name") => name = field.text().await.map_err(read_err)?,
+            Some("wav") => wav = Some(field.bytes().await.map_err(read_err)?.to_vec()),
+            Some("srt") => srt = Some(field.text().await.map_err(read_err)?),
+            _ => {}
+        }
+    }
+    let wav = wav.ok_or_else(|| bad("The audio is missing."))?;
+    let srt = srt.ok_or_else(|| bad("The subtitles are missing."))?;
+    if !is_wav(&wav) {
+        return Err(bad("The audio is not a WAV file."));
+    }
+    if srt.len() > MAX_SRT_BYTES {
+        return Err(bad("The subtitles are too long."));
+    }
+    save_export(dir, &safe_stem(&name), &wav, &srt).await
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +535,168 @@ async fn speak(Json(request): Json<SpeakRequest>) -> Result<Response, ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_names_are_safe() {
+        assert_eq!(
+            safe_stem("OneBrain codex 2026-12-27 1850"),
+            "OneBrain codex 2026-12-27 1850"
+        );
+        assert_eq!(safe_stem("../../etc/passwd"), "etc passwd");
+        assert_eq!(safe_stem("a\\b:c\nd\u{0}e"), "a b c d e");
+        assert_eq!(safe_stem(" .hidden "), "hidden");
+        assert_eq!(safe_stem("  /// "), DEFAULT_STEM);
+        assert_eq!(safe_stem(&"講".repeat(200)).chars().count(), MAX_STEM_CHARS);
+        assert!(is_wav(b"RIFF\0\0\0\0WAVEfmt "));
+        assert!(!is_wav(b"RIFF\0\0\0\0AVI "));
+        assert!(!is_wav(b"RIFF"));
+    }
+
+    #[tokio::test]
+    async fn only_this_mac_saves_to_downloads() {
+        use axum::{extract::ConnectInfo, http::Request};
+        use tower::ServiceExt;
+        let app = Router::new()
+            .route("/x", post(|| async { "saved" }))
+            .layer(middleware::from_fn(this_mac_only));
+        let call = |peer: &str, host: &str, origin: Option<&str>| {
+            let mut builder = Request::post("/x").header(header::HOST, host);
+            if let Some(origin) = origin {
+                builder = builder.header(header::ORIGIN, origin);
+            }
+            let mut request = builder.body(Body::empty()).unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
+            let app = app.clone();
+            async move { app.oneshot(request).await.unwrap().status() }
+        };
+        let app_origin = Some("http://127.0.0.1:23751");
+        assert_eq!(
+            call("127.0.0.1:5000", "127.0.0.1:23751", app_origin).await,
+            StatusCode::OK
+        );
+        // A phone on LAN access, `tailscale serve` (loopback peer, outside
+        // host) and another site in a local browser are all refused.
+        assert_eq!(
+            call(
+                "192.168.1.9:5000",
+                "192.168.1.2:4433",
+                Some("https://192.168.1.2:4433")
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                "127.0.0.1:5000",
+                "mac.tail1234.ts.net",
+                Some("https://mac.tail1234.ts.net")
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                "127.0.0.1:5000",
+                "127.0.0.1:23751",
+                Some("https://evil.example")
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn export_upload_is_checked_and_saved() {
+        use axum::{extract::State, http::Request};
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let app = Router::new()
+            .route(
+                "/x",
+                post(
+                    |State(dir): State<PathBuf>, multipart: Multipart| async move {
+                        export_into(&dir, multipart)
+                            .await
+                            .map(|saved| Json(ApiResponse::<SavedExport>::success(saved)))
+                    },
+                ),
+            )
+            .with_state(dir.path().to_path_buf());
+        let upload = |fields: &[(&str, &[u8])]| {
+            let mut body = Vec::new();
+            for (name, value) in fields {
+                body.extend_from_slice(
+                    format!(
+                        "--B\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"f\"\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                body.extend_from_slice(value);
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(b"--B--\r\n");
+            let request = Request::post("/x")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=B")
+                .body(Body::from(body))
+                .unwrap();
+            let app = app.clone();
+            async move { app.oneshot(request).await.unwrap().status() }
+        };
+        let wav: &[u8] = b"RIFF\0\0\0\0WAVEdata";
+        assert_eq!(
+            upload(&[
+                ("name", "../講稿".as_bytes()),
+                ("wav", wav),
+                ("srt", "1\n".as_bytes())
+            ])
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(std::fs::read(dir.path().join("講稿.wav")).unwrap(), wav);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("講稿.srt")).unwrap(),
+            "1\n"
+        );
+        // Missing or wrong parts are refused and nothing more is written.
+        assert_eq!(upload(&[("wav", wav)]).await, StatusCode::BAD_REQUEST);
+        assert_eq!(upload(&[("srt", b"1")]).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            upload(&[("wav", b"ID3 not a wav"), ("srt", b"1")]).await,
+            StatusCode::BAD_REQUEST
+        );
+        let long = vec![b'a'; MAX_SRT_BYTES + 1];
+        assert_eq!(
+            upload(&[("wav", wav), ("srt", &long)]).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn exports_never_replace_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = b"RIFF\0\0\0\0WAVE".to_vec();
+        let first = save_export(dir.path(), "talk", &wav, "1\n").await.unwrap();
+        assert!(first.wav.ends_with("/talk.wav") && first.srt.ends_with("/talk.srt"));
+        // Either file of a pair taken: the next free name is used for both.
+        std::fs::write(dir.path().join("talk (2).srt"), "theirs").unwrap();
+        std::fs::write(dir.path().join("talk (3).wav"), "theirs").unwrap();
+        let next = save_export(dir.path(), "talk", &wav, "2\n").await.unwrap();
+        assert!(next.wav.ends_with("/talk (4).wav") && next.srt.ends_with("/talk (4).srt"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("talk (2).srt")).unwrap(),
+            "theirs"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("talk (3).wav")).unwrap(),
+            "theirs"
+        );
+        assert_eq!(std::fs::read(&next.wav).unwrap(), wav);
+        assert_eq!(std::fs::read_to_string(&next.srt).unwrap(), "2\n");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 6);
+    }
 
     #[tokio::test]
     async fn settings_round_trip_and_bad_input() {

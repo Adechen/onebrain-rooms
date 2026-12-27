@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FileAudio, FolderOpen, Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect';
 import {
@@ -22,6 +22,9 @@ import {
   type PronunciationEntry,
 } from '@/lib/pronunciation';
 import { useSpeechTest } from '@/lib/useSpeech';
+import { useSpeechExport } from '@/lib/useSpeechExport';
+import type { SpeechExport } from '@/lib/speechExport';
+import { openInSystemFileManager } from '@/lib/systemFileManager';
 import { voiceboxApi, type VoiceboxLanguage, type VoiceboxStatus } from '@/lib/voicebox';
 
 type Strings = Record<'en' | 'zh' | 'tw', string>;
@@ -160,6 +163,26 @@ const STRINGS = {
   resetLexicon: { en: 'Restore defaults', zh: '恢复默认', tw: '恢復預設' },
   removeTerm: { en: 'Remove', zh: '删除', tw: '刪除' },
   noTerms: { en: 'No entries.', zh: '没有条目。', tw: '沒有條目。' },
+  script: { en: 'Save a script as audio', zh: '讲稿存成音频', tw: '講稿存成音檔' },
+  scriptDesc: {
+    en: 'Paste a talk or voice-over script: it is read with the engine, voice and pronunciation above and saved as one WAV with SRT subtitles (on this Mac, in Downloads). Always at 1.0x; sound may stay off.',
+    zh: '贴上演讲稿或配音稿，用上方的引擎、声音和发音字典念成一个 WAV，并附 SRT 字幕（在这台 Mac 上存到「下载」）。固定 1.0x 语速；不用开声音。',
+    tw: '貼上演講稿或配音稿，用上方的引擎、聲音和發音字典念成一個 WAV，並附 SRT 字幕（在這台 Mac 上存到「下載」）。固定 1.0x 語速；不用開聲音。',
+  },
+  scriptPlaceholder: { en: 'Script text…', zh: '讲稿内容…', tw: '講稿內容…' },
+  scriptSave: { en: 'Save audio', zh: '存成音频', tw: '存成音檔' },
+  scriptCancel: { en: 'Cancel', zh: '取消', tw: '取消' },
+  scriptProgress: { en: 'Generating', zh: '生成中', tw: '生成中' },
+  scriptSaved: { en: 'Saved:', zh: '已存：', tw: '已存：' },
+  scriptDownloaded: { en: 'Downloaded:', zh: '已下载：', tw: '已下載：' },
+  scriptReveal: { en: 'Show in Finder', zh: '在 Finder 中显示', tw: '在 Finder 中顯示' },
+  scriptEmpty: { en: 'Nothing to read in this text.', zh: '这段文字没有可朗读的内容。', tw: '這段文字沒有可朗讀的內容。' },
+  scriptFailed: { en: 'Could not save:', zh: '无法存档：', tw: '無法存檔：' },
+  scriptUnavailable: {
+    en: 'Choose a working engine and voice above first.',
+    zh: '请先在上方选好可用的引擎和声音。',
+    tw: '請先在上方選好可用的引擎和聲音。',
+  },
 } satisfies Record<string, Strings>;
 
 const LANGUAGE_LABELS: Record<Exclude<VoiceboxLanguage, 'auto'>, string> = {
@@ -231,6 +254,31 @@ export function SpeechSettingsPanel() {
   }, [status]);
 
   const speechTest = useSpeechTest();
+
+  const [script, setScript] = useState('');
+  const [exported, setExported] = useState<{ result: SpeechExport; name: string; wav: string | null } | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const scriptExport = useSpeechExport({
+    onSaved: (saved, result, name) => setExported({ result, name, wav: saved.wav }),
+    onFailure: (reason, detail) =>
+      setExportError(
+        reason === 'empty'
+          ? s('scriptEmpty')
+          : reason === 'no-voice'
+            ? s('scriptUnavailable')
+            : `${s('scriptFailed')} ${detail ?? ''}`.trim(),
+      ),
+  });
+  const previewUrl = useMemo(() => (exported ? URL.createObjectURL(exported.result.wav) : null), [exported]);
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+  const exporting = scriptExport.progress;
+  const saveScript = () => {
+    setExported(null);
+    setExportError(null);
+    void scriptExport.start('script', script, 'script');
+  };
   const testing = speechTest.testing;
   const testError = speechTest.error;
   const test = () => (testing ? speechTest.stop() : speechTest.start(s('sample')));
@@ -290,6 +338,7 @@ export function SpeechSettingsPanel() {
           .join(' · ')
       : s('notConnected');
   const canTest = !settings.muted && (voicebox ? reachable && Boolean(settings.profileId) : macVoices?.available !== false);
+  const canExport = voicebox ? reachable && Boolean(settings.profileId) : macVoices?.available !== false;
 
   return (
     <div className="settings-content-panel space-y-4">
@@ -476,6 +525,73 @@ export function SpeechSettingsPanel() {
               {testing ? s('stop') : s('test')}
             </button>
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-2.5" aria-labelledby="speech-script-title">
+        <h4 id="speech-script-title" className="settings-section-header">
+          {s('script')}
+        </h4>
+        <p className="settings-row-description leading-snug">{s('scriptDesc')}</p>
+        <div className="settings-list-group space-y-3 rounded-lg border px-4 py-3.5">
+          <textarea
+            value={script}
+            onChange={(event) => setScript(event.target.value)}
+            placeholder={s('scriptPlaceholder')}
+            aria-label={s('script')}
+            rows={6}
+            className="w-full resize-y rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] p-2 text-[13px] leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--primary)]"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="settings-row-description min-w-0" aria-live="polite">
+              {exporting
+                ? `${s('scriptProgress')} ${exporting.total > 0 ? `${exporting.done}/${exporting.total}` : '…'}`
+                : !canExport
+                  ? s('scriptUnavailable')
+                  : ''}
+            </p>
+            {exporting ? (
+              <button type="button" className={buttonClass} onClick={scriptExport.cancel}>
+                <Square className="h-3.5 w-3.5" />
+                {s('scriptCancel')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={buttonClass}
+                disabled={!canExport || !script.trim()}
+                onClick={saveScript}
+              >
+                <FileAudio className="h-3.5 w-3.5" />
+                {s('scriptSave')}
+              </button>
+            )}
+          </div>
+          {exportError && (
+            <p role="alert" className="break-all text-xs text-[var(--danger)]">
+              {exportError}
+            </p>
+          )}
+          {exported && previewUrl && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="settings-row-description min-w-0 break-all">
+                  {exported.wav ? s('scriptSaved') : s('scriptDownloaded')} {exported.name}.wav / .srt
+                </p>
+                {exported.wav && (
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={() => void openInSystemFileManager(exported.wav!)}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    {s('scriptReveal')}
+                  </button>
+                )}
+              </div>
+              <audio controls src={previewUrl} className="w-full" />
+            </div>
+          )}
         </div>
       </section>
 

@@ -69,8 +69,11 @@ import {
   Forward,
   Loader2,
   Volume2,
+  FileAudio,
 } from "lucide-react";
 import { useSpeech, type SpeechReply } from "@/lib/useSpeech";
+import { useSpeechSettings } from "@/lib/speech";
+import { useSpeechExport } from "@/lib/useSpeechExport";
 import { ResourceStateNotice } from "@/components/ResourceState";
 import { ScrollArea } from "@/components/ScrollArea";
 import { lazyPage } from "@/components/lazy/lazyPage";
@@ -1858,6 +1861,30 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     },
   });
 
+  const speechSettings = useSpeechSettings();
+  const speechExport = useSpeechExport({
+    onSaved: (saved, _result, name) => {
+      showToast(
+        saved.wav
+          ? `${t("message.exportSpeechSaved")} ${name}.wav / .srt`
+          : `${t("message.exportSpeechDownloaded")} ${name}.wav / .srt`,
+        "success",
+      );
+    },
+    onFailure: (reason, detail) => {
+      showToast(
+        reason === "no-voice"
+          ? t("message.readAloudNoVoice")
+          : reason === "empty"
+            ? t("message.exportSpeechEmpty")
+            : detail
+              ? `${t("message.exportSpeechFailed")}: ${detail}`
+              : t("message.exportSpeechFailed"),
+        "error",
+      );
+    },
+  });
+
   const handleCopyAgentMessage = async (messageId: string, text: string) => {
     try {
       if (!navigator.clipboard) {
@@ -3152,6 +3179,54 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                             <Square className="h-3 w-3 fill-current" />
                           ) : (
                             <Volume2 className="h-3 w-3" />
+                          )}
+                        </button>
+                      );
+                    })()}
+                    {speechSettings.manual && (() => {
+                      const exportKey = msg.runId ?? msg.id;
+                      const progress =
+                        speechExport.progress?.key === exportKey
+                          ? speechExport.progress
+                          : null;
+                      const label = progress
+                        ? t("message.exportSpeechCancel")
+                        : t("message.exportSpeech");
+                      return (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (progress) {
+                              speechExport.cancel();
+                              return;
+                            }
+                            void speechExport.start(
+                              exportKey,
+                              msg.replyText ?? msg.text,
+                              msg.sender,
+                            );
+                          }}
+                          className={`flex h-6 items-center justify-center gap-1 rounded-sm px-1 transition hover:bg-[var(--surface-2)] ${
+                            progress
+                              ? "text-[var(--primary)]"
+                              : "w-6 text-[var(--ink-tertiary)] hover:text-[var(--ink-subtle)]"
+                          }`}
+                          title={label}
+                          aria-label={label}
+                          aria-busy={Boolean(progress)}
+                        >
+                          {progress ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              {progress.total > 0 && (
+                                <span className="text-[10px] tabular-nums">
+                                  {progress.done}/{progress.total}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <FileAudio className="h-3 w-3" />
                           )}
                         </button>
                       );

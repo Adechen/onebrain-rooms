@@ -703,10 +703,11 @@ pub fn control_routes(controller: LanController) -> Router {
         .with_state(controller)
 }
 
-async fn local_only(
-    request: axum::extract::Request,
-    next: middleware::Next,
-) -> axum::response::Response {
+/// A request made on this Mac itself (the desktop app or a local browser),
+/// not over LAN access: a loopback peer, a loopback `Host` (so not
+/// `tailscale serve`, which also connects from loopback) and, when sent, an
+/// `Origin` matching that host.
+pub(crate) fn is_local_request(request: &axum::extract::Request) -> bool {
     let is_local_peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -734,7 +735,14 @@ async fn local_only(
             })
         })
         .unwrap_or(true);
-    if !is_local_peer || !local_host || !origin_ok {
+    is_local_peer && local_host && origin_ok
+}
+
+async fn local_only(
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    if !is_local_request(&request) {
         return auth::error(
             StatusCode::FORBIDDEN,
             "LAN settings are available only on this Mac.",

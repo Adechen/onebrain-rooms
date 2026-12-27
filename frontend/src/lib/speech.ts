@@ -505,21 +505,28 @@ export const mergeShortSentences = (
   sentences: readonly string[],
   final: boolean,
   min = MIN_PART_CHARS,
-): string[] => {
-  if (min <= 0 || sentences.length <= 1) return [...sentences];
-  const parts = [sentences[0]];
+): string[] => groupShortSentences(sentences, final, min).map((group) => group.join(' '));
+
+/** The sentences each part of `mergeShortSentences` is made of. */
+export const groupShortSentences = (
+  sentences: readonly string[],
+  final: boolean,
+  min = MIN_PART_CHARS,
+): string[][] => {
+  if (min <= 0 || sentences.length <= 1) return sentences.map((sentence) => [sentence]);
+  const parts = [[sentences[0]]];
   let group: string[] = [];
   let size = 0;
   for (const sentence of sentences.slice(1)) {
     group.push(sentence);
     size += Array.from(sentence).length;
     if (size >= min) {
-      parts.push(group.join(' '));
+      parts.push(group);
       group = [];
       size = 0;
     }
   }
-  if (final && group.length > 0) parts.push(group.join(' '));
+  if (final && group.length > 0) parts.push(group);
   return parts;
 };
 
