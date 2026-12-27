@@ -25,6 +25,10 @@ use crate::{DeploymentImpl, error::ApiError, routes::voicebox::MAX_SPEAK_CHARS};
 const SAY: &str = "/usr/bin/say";
 const SAY_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_MACOS_VOICE: &str = "Meijia";
+/// Use the voice chosen in System Settings > Accessibility > Spoken
+/// Content. Siri voices can be chosen there but are not listed by
+/// `say -v ?` and cannot be named with `-v`; `say` without `-v` uses them.
+pub const SYSTEM_VOICE: &str = "system";
 
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
@@ -103,14 +107,18 @@ pub struct SpeakRequest {
 /// The arguments for one rendering. The text is not among them: it goes in
 /// on stdin, so a reply starting with `-` is still just text.
 pub fn say_args(voice: &str, out: &std::path::Path) -> Vec<std::ffi::OsString> {
-    vec![
-        "-v".into(),
-        voice.into(),
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    if voice != SYSTEM_VOICE {
+        args.push("-v".into());
+        args.push(voice.into());
+    }
+    args.extend([
         "-o".into(),
         out.as_os_str().to_owned(),
         "--file-format=WAVE".into(),
         "--data-format=LEI16@22050".into(),
-    ]
+    ]);
+    args
 }
 
 /// Checks the text and picks the voice: the requested one if installed.
@@ -133,7 +141,7 @@ pub fn checked_request(
         .map(str::trim)
         .filter(|voice| !voice.is_empty())
         .unwrap_or(DEFAULT_MACOS_VOICE);
-    if !installed.iter().any(|installed| installed.name == voice) {
+    if voice != SYSTEM_VOICE && !installed.iter().any(|installed| installed.name == voice) {
         return Err(ApiError::BadRequest(format!(
             "The macOS voice \"{voice}\" is not installed."
         )));
@@ -247,6 +255,20 @@ garbage line without a hash\n";
         assert!(checked_request(&request("  ", None), &installed).is_err());
         let long = "字".repeat(MAX_SPEAK_CHARS + 1);
         assert!(checked_request(&request(&long, None), &installed).is_err());
+    }
+
+    #[test]
+    fn the_system_voice_is_allowed_and_passes_no_voice_argument() {
+        let installed = voices();
+        assert_eq!(
+            checked_request(&request("hi", Some(SYSTEM_VOICE)), &installed)
+                .unwrap()
+                .1,
+            SYSTEM_VOICE
+        );
+        let args = say_args(SYSTEM_VOICE, std::path::Path::new("/tmp/x.wav"));
+        assert!(!args.iter().any(|arg| arg == "-v"));
+        assert_eq!(args[0], "-o");
     }
 
     #[test]

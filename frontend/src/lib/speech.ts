@@ -38,6 +38,8 @@ export interface SpeechSettings {
 
 export const SPEECH_ENGINES: readonly SpeechEngine[] = ['macos', 'voicebox-0.6B', 'voicebox-1.7B'];
 export const DEFAULT_MACOS_VOICE = 'Meijia';
+/** The System Settings voice (a Siri voice can only be used this way). */
+export const SYSTEM_MACOS_VOICE = 'system';
 export const SPEECH_SETTINGS_KEY = 'onebrain.speech';
 /** Settings saved by the first, Voicebox-only version. */
 export const LEGACY_VOICEBOX_SETTINGS_KEY = 'onebrain.voicebox';

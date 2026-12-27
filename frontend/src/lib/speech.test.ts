@@ -281,10 +281,12 @@ const harness = (opts: { failOn?: string } = {}) => {
     const base = { ...DEFAULT_SPEECH_SETTINGS, profileId: 'p1' };
     await synthesizeSpeech('你好', { ...base, engine: 'macos', macosVoice: 'Flo (中文（台灣）)' }, signal);
     await synthesizeSpeech('你好', { ...base, engine: 'voicebox-0.6B' }, signal);
+    await synthesizeSpeech('系統', { ...base, engine: 'macos', macosVoice: 'system' }, signal);
     await synthesizeSpeech('hello', { ...base, engine: 'voicebox-1.7B' }, signal);
     assert.deepEqual(calls, [
       { url: '/api/speech/macos', body: { text: '你好', voice: 'Flo (中文（台灣）)' } },
       { url: '/api/voicebox/speak', body: { text: '你好', profile_id: 'p1', language: 'zh', model_size: '0.6B' } },
+      { url: '/api/speech/macos', body: { text: '系統', voice: 'system' } },
       { url: '/api/voicebox/speak', body: { text: 'hello', profile_id: 'p1', language: 'en', model_size: '1.7B' } },
     ]);
     await assert.rejects(

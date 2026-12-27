@@ -4,6 +4,7 @@ import { useWorkspace } from '@/context/WorkspaceContext';
 import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect';
 import {
   DEFAULT_MACOS_VOICE,
+  SYSTEM_MACOS_VOICE,
   isVoiceboxEngine,
   macosSpeechApi,
   updateSpeechSettings,
@@ -56,6 +57,16 @@ const STRINGS = {
     en: 'Voices installed on this Mac. Meijia is Taiwanese Mandarin.',
     zh: '这台 Mac 已安装的声音。美佳（Meijia）是台湾中文。',
     tw: '這台 Mac 已安裝的聲音。美佳（Meijia）是台灣中文。',
+  },
+  systemVoice: {
+    en: 'System voice (incl. Siri)',
+    zh: '系统声音（可用 Siri）',
+    tw: '系統聲音（可用 Siri）',
+  },
+  systemVoiceHint: {
+    en: 'Set in System Settings > Accessibility > Spoken Content',
+    zh: '在 系统设置 > 辅助功能 > 朗读内容 选择',
+    tw: '在 系統設定 > 輔助使用 > 朗讀內容 選擇',
   },
   macUnavailable: {
     en: 'macOS speech is not available on this server.',
@@ -204,9 +215,12 @@ export function SpeechSettingsPanel() {
     { id: 'voicebox-0.6B', label: s('engineVb06') },
     { id: 'voicebox-1.7B', label: s('engineVb17') },
   ];
-  const macOptions: DropdownSelectOption[] = [...(macVoices?.voices ?? [])]
-    .sort((a, b) => voiceRank(a.locale) - voiceRank(b.locale) || a.name.localeCompare(b.name))
-    .map((voice) => ({ id: voice.name, label: voice.name, hint: voice.locale }));
+  const macOptions: DropdownSelectOption[] = [
+    { id: SYSTEM_MACOS_VOICE, label: s('systemVoice'), description: s('systemVoiceHint') },
+    ...[...(macVoices?.voices ?? [])]
+      .sort((a, b) => voiceRank(a.locale) - voiceRank(b.locale) || a.name.localeCompare(b.name))
+      .map((voice) => ({ id: voice.name, label: voice.name, hint: voice.locale })),
+  ];
   const profiles = status?.profiles ?? [];
   const reachable = status?.reachable ?? false;
   const statusText = checking
@@ -280,7 +294,7 @@ export function SpeechSettingsPanel() {
                 options={macOptions}
                 showSearch
                 disabled={!macVoices?.available}
-                placeholder={settings.macosVoice}
+                placeholder={settings.macosVoice === SYSTEM_MACOS_VOICE ? s('systemVoice') : settings.macosVoice}
                 onChange={(value) => update({ macosVoice: value })}
                 className="w-full shrink-0 sm:w-[220px]"
                 maxPanelHeightClassName="max-h-[240px]"
