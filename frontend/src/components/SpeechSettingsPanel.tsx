@@ -46,9 +46,9 @@ const STRINGS = {
   },
   auto: { en: 'Read new replies automatically', zh: '自动朗读新回复', tw: '自動朗讀新回覆' },
   autoDesc: {
-    en: 'Only new replies in the open chat, one after another. macOS speech starts at the first sentence; Voicebox waits for the whole reply.',
-    zh: '只念目前对话的新回复，依序播放。macOS 语音从第一句就开始念；Voicebox 等整则回复完成才念。',
-    tw: '只念目前對話的新回覆，依序播放。macOS 語音從第一句就開始念；Voicebox 等整則回覆完成才念。',
+    en: 'Only new replies in the open chat, one after another. Reading starts at the first sentence; Voicebox then reads a sentence or two at a time.',
+    zh: '只念目前对话的新回复，依序播放。从第一句就开始念；Voicebox 之后每次念一两句。',
+    tw: '只念目前對話的新回覆，依序播放。從第一句就開始念；Voicebox 之後每次念一兩句。',
   },
   onlyToMe: { en: 'Only what is sent to me', zh: '只念给我的消息', tw: '只念給我的訊息' },
   onlyToMeDesc: {

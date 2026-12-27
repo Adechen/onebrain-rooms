@@ -347,8 +347,14 @@ export const isVoiceboxEngine = (engine: SpeechEngine) => engine !== 'macos';
 export const voiceboxModelSize = (engine: SpeechEngine): VoiceboxModelSize =>
   engine === 'voicebox-1.7B' ? '1.7B' : '0.6B';
 
-/** macOS speech is fast enough to start on the first sentence. */
-export const streamsSentences = (engine: SpeechEngine) => engine === 'macos';
+/**
+ * The shortest part Voicebox reads after the first sentence. Each request
+ * costs over a second on top of generating at about real time (measured:
+ * 1.6 s of audio in 2.9 s, 18 s in 18.3 s), so it gets a sentence or two at
+ * a time, generated while the part before plays. Longer parts would make
+ * the pause after the short first sentence longer.
+ */
+export const VOICEBOX_MIN_PART_CHARS = 40;
 
 /** Whether a send's recipient is the user (`you`, or its aliases). */
 export const isUserTarget = (to: string | undefined | null) =>

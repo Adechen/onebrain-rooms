@@ -262,7 +262,9 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   assert.equal(fakes.requests.length, 1, 'a reply running before the switch is not read');
 }
 
-// 4. Voicebox waits for the whole reply; changing the model stops reading.
+// 4. Voicebox reads the first sentence at once, then a sentence or two at a
+//    time (parts of 40+ characters) generated ahead; changing the model
+//    stops reading.
 {
   const fakes = makeFakes();
   await set({ muted: false, auto: true, engine: 'voicebox-0.6B', profileId: 'p1' });
@@ -271,13 +273,26 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   await render('chat-5', running, fakes);
   await fakes.stream('run-5', '第一句。第二句。');
   await settle();
-  assert.equal(fakes.requests.length, 0, 'Voicebox does not go sentence by sentence');
-  const finished = [...history, { key: 'run-5', running: false, runId: 'run-5', text: '第一句。第二句。' }];
-  await render('chat-5', finished, fakes);
-  await settle();
-  assert.deepEqual(fakes.requests.map((r) => r.text), ['第一句。第二句。']);
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['第一句。'], 'the first sentence goes at once');
   await set({ engine: 'voicebox-1.7B' });
   assert.equal(fakes.requests[0].signal.aborted, true, 'model change stops reading');
+
+  // A long reply: sentences are gathered into parts of 40+ characters.
+  const long = [
+    '開頭先說結論。',
+    '第一段說明這次修改的背景與原因，讓聽的人知道為什麼要這樣做比較好。',
+    '第二段描述實際做了哪些調整，以及每一項調整對使用者的影響是什麼。',
+    '第三段補充測試的方式與結果，確認沒有破壞原本已經正常運作的功能。',
+    '最後一句。',
+  ];
+  const next = [...running, { key: 'run-6', running: true, runId: 'run-6', text: '' }];
+  await render('chat-5', next, fakes, 'u-long');
+  await fakes.stream('run-6', long.join(''));
+  const finished = [...running.slice(0, -1), { key: 'run-6', running: false, runId: 'run-6', text: long.join('') }];
+  await render('chat-5', finished, fakes, 'u-long');
+  const read = (await drain(fakes)).filter((text) => text !== '第一句。');
+  assert.deepEqual(read, [long[0], `${long[1]} ${long[2]}`, `${long[3]} ${long[4]}`]);
+  assert.ok(Array.from(read[1]).length >= 40);
   await set({ engine: 'macos' });
 }
 
@@ -362,8 +377,8 @@ for (const engine of ['macos', 'voicebox-0.6B'] as const) {
     { key: 'b1', running: true, runId: 'b1', text: '' },
   ];
   await render('chat-8', first, fakes, 'u1');
-  // a1 has half a sentence (macOS) or is not complete (Voicebox); b1 is silent.
-  await fakes.stream('a1', engine === 'macos' ? '還在想' : '一句完整的話。還在');
+  // a1 has half a sentence; b1 is silent.
+  await fakes.stream('a1', '還在想');
   await settle();
   assert.equal(fakes.requests.length, 0, engine + ': nothing to read yet');
 
@@ -485,9 +500,9 @@ for (const engine of ['macos', 'voicebox-0.6B'] as const) {
   await set({ muted: false, auto: true, engine: 'voicebox-0.6B', profileId: 'p1', onlyToMe: false });
   await render('chat-9c', history, fakes, 'u1', opts);
   await render('chat-9c', [...history, { key: 'r14', running: true, runId: 'r14', text: '' }], fakes, 'u1', opts);
-  await fakes.stream('r14', '[{"type":"send","to":"codex","content":"內部討論，不該念出來。"}');
+  await fakes.stream('r14', '[{"type":"send","to":"codex","content":"內部討論還沒講完');
   await settle();
-  assert.equal(fakes.requests.length, 0, 'Voicebox waits for the whole reply');
+  assert.equal(fakes.requests.length, 0, 'no full sentence yet');
   await set({ onlyToMe: true });
   await render(
     'chat-9c',

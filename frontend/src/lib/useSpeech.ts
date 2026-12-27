@@ -7,7 +7,8 @@ import {
   isUserTarget,
   mergeShortSentences,
   splitSentences,
-  streamsSentences,
+  VOICEBOX_MIN_PART_CHARS,
+  isVoiceboxEngine,
   synthesizeSpeech,
   useSpeechSettings,
   type AutoReadMessage,
@@ -90,8 +91,10 @@ export interface UseSpeechOptions {
 }
 
 /**
- * The parts a reply is read in: sentences (short ones joined) for macOS, one
- * piece otherwise.
+ * The parts a reply is read in, as it streams: the first sentence alone, so
+ * reading starts at once, then sentences joined into parts of at least
+ * `minPartChars` (macOS) or `VOICEBOX_MIN_PART_CHARS` (Voicebox, slower per
+ * request).
  */
 export const speechParts = (
   markdown: string,
@@ -100,13 +103,10 @@ export const speechParts = (
   minPartChars = MIN_PART_CHARS,
 ): string[] => {
   const text = speakableText(markdown);
-  if (streamsSentences(settings.engine)) {
-    // A line break ends a sentence, also the last one (cleaning trims it).
-    const closed = final || /\n[ \t]*$/.test(markdown);
-    return mergeShortSentences(splitSentences(text, closed), final, minPartChars);
-  }
-  // Voicebox is too slow to go sentence by sentence; it reads a whole reply.
-  return final && text ? [text] : [];
+  // A line break ends a sentence, also the last one (cleaning trims it).
+  const closed = final || /\n[ \t]*$/.test(markdown);
+  const min = isVoiceboxEngine(settings.engine) ? VOICEBOX_MIN_PART_CHARS : minPartChars;
+  return mergeShortSentences(splitSentences(text, closed), final, min);
 };
 
 /**
