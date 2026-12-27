@@ -8,6 +8,8 @@ import {
   SPEECH_SETTINGS_KEY,
   SpeechPlayer,
   applyLaunchMute,
+  initSpeechSettings,
+  resetSpeechSettingsRemote,
   isUserTarget,
   loadSpeechSettings,
   mergeShortSentences,
@@ -67,6 +69,72 @@ updateSpeechSettings({ muted: false, muteOnLaunch: false }, storage);
 applyLaunchMute(storage);
 assert.equal(loadSpeechSettings(storage).muted, false, 'opted out: stays on');
 updateSpeechSettings({ muteOnLaunch: true }, storage);
+
+// Settings saved on the server survive the new, empty storage of each
+// launch (the desktop app's server takes a new port every time).
+{
+  const makeStore = () => {
+    const map = new Map<string, string>();
+    return {
+      map,
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => void map.set(key, value),
+    };
+  };
+  const makeServer = (saved: unknown, failLoad = false) => {
+    const saves: Array<Record<string, unknown>> = [];
+    return {
+      saves,
+      load: async () => {
+        if (failLoad) throw new Error('offline');
+        return saved;
+      },
+      save: async (settings: object) => {
+        saves.push({ ...settings });
+      },
+    };
+  };
+
+  // Saved settings are loaded; the launch mute still applies and is saved.
+  const launch = makeStore();
+  const server = makeServer({ muted: false, auto: true, macosVoice: 'system', rate: 1.3, engine: 'bogus' });
+  await initSpeechSettings(server, launch);
+  const loaded = loadSpeechSettings(launch);
+  assert.equal(loaded.auto, true, 'auto-read is kept across launches');
+  assert.equal(loaded.macosVoice, 'system');
+  assert.equal(loaded.rate, 1.3);
+  assert.equal(loaded.engine, 'macos', 'fields are checked when read');
+  assert.equal(loaded.muted, true, 'muted again on launch');
+  assert.equal(server.saves.at(-1)?.muted, true, 'and saved muted');
+  // Every later change is saved on the server too.
+  updateSpeechSettings({ rate: 1.5 }, launch);
+  assert.equal(server.saves.at(-1)?.rate, 1.5);
+  resetSpeechSettingsRemote();
+
+  // Opted out of the launch mute: sound stays as it was left.
+  const optedOut = makeStore();
+  const keepOn = makeServer({ muted: false, muteOnLaunch: false });
+  await initSpeechSettings(keepOn, optedOut);
+  assert.equal(loadSpeechSettings(optedOut).muted, false);
+  assert.equal(keepOn.saves.length, 0, 'nothing to save');
+  resetSpeechSettingsRemote();
+
+  // Nothing on the server yet: this page's settings are saved there.
+  const first = makeStore();
+  first.setItem(SPEECH_SETTINGS_KEY, JSON.stringify({ auto: true, muted: true }));
+  const empty = makeServer(null);
+  await initSpeechSettings(empty, first);
+  assert.equal(empty.saves[0]?.auto, true);
+  resetSpeechSettingsRemote();
+
+  // Server unreachable: the page keeps its own settings, muted.
+  const offline = makeStore();
+  offline.setItem(SPEECH_SETTINGS_KEY, JSON.stringify({ auto: true, muted: false }));
+  await initSpeechSettings(makeServer(null, true), offline);
+  assert.equal(loadSpeechSettings(offline).auto, true);
+  assert.equal(loadSpeechSettings(offline).muted, true);
+  resetSpeechSettingsRemote();
+}
 
 // Recipients that mean the user.
 assert.ok(isUserTarget('you') && isUserTarget('@You') && isUserTarget(' user '));

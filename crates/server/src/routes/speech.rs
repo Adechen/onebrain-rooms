@@ -21,6 +21,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::{io::AsyncWriteExt, process::Command};
 use utils::response::ApiResponse;
 use uuid::Uuid;
@@ -39,6 +40,71 @@ pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/speech/macos/voices", get(voices))
         .route("/speech/macos", post(speak))
+        .route("/speech/settings", get(get_settings).put(put_settings))
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+//
+// The read-aloud settings live here rather than only in the page's
+// localStorage: the desktop app's backend takes a new port on every launch,
+// so the web view sees a new origin with empty storage and the settings
+// (voice, speed, auto-read) were lost on each restart. The server keeps the
+// object as the page sent it; the page checks every field when it reads it.
+
+const SETTINGS_FILE: &str = "speech-settings.json";
+const MAX_SETTINGS_BYTES: usize = 4096;
+
+fn settings_path() -> PathBuf {
+    utils::assets::asset_dir().join(SETTINGS_FILE)
+}
+
+/// The saved settings object, or None when nothing (valid) was saved yet.
+async fn read_settings(path: &std::path::Path) -> Option<Value> {
+    let bytes = tokio::fs::read(path).await.ok()?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// A settings object as it is stored: a JSON object of bounded size.
+fn checked_settings(value: &Value) -> Result<Vec<u8>, ApiError> {
+    if !value.is_object() {
+        return Err(ApiError::BadRequest(
+            "Speech settings must be an object".into(),
+        ));
+    }
+    let bytes = serde_json::to_vec(value)
+        .map_err(|err| ApiError::BadRequest(format!("Invalid speech settings: {err}")))?;
+    if bytes.len() > MAX_SETTINGS_BYTES {
+        return Err(ApiError::BadRequest("Speech settings are too large".into()));
+    }
+    Ok(bytes)
+}
+
+/// Replace the file in one step, so a reader never sees half of it.
+async fn write_settings(path: &std::path::Path, bytes: &[u8]) -> Result<(), ApiError> {
+    let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
+    if let Err(err) = tokio::fs::write(&tmp, bytes).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err.into());
+    }
+    if let Err(err) = tokio::fs::rename(&tmp, path).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+async fn get_settings() -> Json<ApiResponse<Option<Value>>> {
+    Json(ApiResponse::success(read_settings(&settings_path()).await))
+}
+
+async fn put_settings(Json(value): Json<Value>) -> Result<Json<ApiResponse<()>>, ApiError> {
+    let bytes = checked_settings(&value)?;
+    write_settings(&settings_path(), &bytes).await?;
+    Ok(Json(ApiResponse::success(())))
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -270,6 +336,34 @@ async fn speak(Json(request): Json<SpeakRequest>) -> Result<Response, ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn settings_round_trip_and_bad_input() {
+        let dir = std::env::temp_dir().join(format!("onebrain-speech-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SETTINGS_FILE);
+
+        assert_eq!(read_settings(&path).await, None, "nothing saved yet");
+        let value = serde_json::json!({"muted": false, "auto": true, "rate": 1.2});
+        write_settings(&path, &checked_settings(&value).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(read_settings(&path).await, Some(value));
+        // Only the file itself is left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        assert!(checked_settings(&serde_json::json!([1])).is_err());
+        assert!(checked_settings(&serde_json::json!("x")).is_err());
+        let big = serde_json::json!({ "x": "a".repeat(MAX_SETTINGS_BYTES) });
+        assert!(checked_settings(&big).is_err());
+
+        // A damaged or non-object file reads as nothing saved.
+        std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(read_settings(&path).await, None);
+        std::fs::write(&path, b"[1,2]").unwrap();
+        assert_eq!(read_settings(&path).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     const SAMPLE: &str = "Albert              en_US    # Hello! My name is Albert.\n\
 Bad News            en_US    # Hello! My name is Bad News.\n\

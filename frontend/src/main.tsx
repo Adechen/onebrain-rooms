@@ -2,7 +2,7 @@ import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from '@/App';
 import { installKeyboardViewport } from '@/lib/keyboardViewport';
-import { applyLaunchMute } from '@/lib/speech';
+import { applyLaunchMute, initSpeechSettings } from '@/lib/speech';
 import { installPushNavigation } from '@/lib/webPush';
 import './index.css';
 import './styles/ui-theme.css';
@@ -18,8 +18,10 @@ if (isMacOsTauri) {
 
 installPushNavigation();
 installKeyboardViewport();
-// Opening the app never starts out loud unless the user opted out.
+// Opening the app never starts out loud unless the user opted out; then
+// the read-aloud settings saved on the server replace this launch's empty ones.
 applyLaunchMute();
+void initSpeechSettings();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

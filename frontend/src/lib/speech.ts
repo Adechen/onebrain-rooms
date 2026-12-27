@@ -143,6 +143,23 @@ export const loadSpeechSettings = (storage: SettingsStorage | null = defaultStor
   }
 };
 
+/** Where settings are kept besides this page's storage (the server). */
+export interface SpeechSettingsRemote {
+  load: () => Promise<unknown>;
+  save: (settings: SpeechSettings) => Promise<unknown>;
+}
+
+export const speechSettingsApi: SpeechSettingsRemote = {
+  load: async () => handleApiResponse<unknown>(await makeRequest('/api/speech/settings')),
+  save: async (settings) =>
+    handleApiResponse<unknown>(
+      await makeRequest('/api/speech/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+    ),
+};
+
+/** Set by `initSpeechSettings`: every change is also saved there. */
+let remote: SpeechSettingsRemote | null = null;
+
 /** Save a change on top of what is saved (two quick changes keep both). */
 export const updateSpeechSettings = (
   patch: Partial<SpeechSettings>,
@@ -154,6 +171,7 @@ export const updateSpeechSettings = (
   } catch {
     // Storage full or blocked: the change still applies to this page.
   }
+  remote?.save(next).catch(() => undefined);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: next }));
   }
@@ -164,6 +182,43 @@ export const updateSpeechSettings = (
 export const applyLaunchMute = (storage: SettingsStorage | null = defaultStorage()) => {
   const settings = loadSpeechSettings(storage);
   if (settings.muteOnLaunch && !settings.muted) updateSpeechSettings({ muted: true }, storage);
+};
+
+/**
+ * Called once when the app opens, after the launch mute. The desktop app's
+ * server takes a new port on every launch, so this page's storage starts
+ * empty each time; the settings saved on the server are loaded into it
+ * (the first time, the ones here are saved there instead). Then the launch
+ * mute applies again, and from now on every change is saved on the server.
+ */
+export const initSpeechSettings = async (
+  server: SpeechSettingsRemote = speechSettingsApi,
+  storage: SettingsStorage | null = defaultStorage(),
+) => {
+  try {
+    const saved = await server.load();
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      // Checked field by field whenever it is read.
+      storage?.setItem(SPEECH_SETTINGS_KEY, JSON.stringify(saved));
+    } else {
+      await server.save(loadSpeechSettings(storage));
+    }
+  } catch {
+    // Server unreachable: keep what this page has.
+  }
+  remote = server;
+  // Mutes (and saves that) unless opted out; tells open screens either way.
+  const settings = loadSpeechSettings(storage);
+  if (settings.muteOnLaunch && !settings.muted) {
+    updateSpeechSettings({ muted: true }, storage);
+  } else if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: settings }));
+  }
+};
+
+/** Tests only: stop saving to the server. */
+export const resetSpeechSettingsRemote = () => {
+  remote = null;
 };
 
 /** The saved settings, kept current across components and tabs. */
