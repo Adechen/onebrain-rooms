@@ -1,0 +1,500 @@
+/**
+ * Reading replies aloud: settings, engines, sentence splitting, the playback
+ * queue and the rule for which replies auto-read picks up. React glue lives
+ * in `useSpeech.ts`; everything here is plain so it can be tested.
+ *
+ * The audio is always made on the server and played here, in the browser the
+ * user is operating, so a phone on LAN access plays it itself and the host's
+ * speaker stays silent.
+ */
+import { useEffect, useState } from 'react';
+import { handleApiResponse, makeRequest } from './apiCore';
+import {
+  resolveVoiceboxLanguage,
+  voiceboxApi,
+  type VoiceboxLanguage,
+  type VoiceboxModelSize,
+} from './voicebox';
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+export type SpeechEngine = 'macos' | 'voicebox-0.6B' | 'voicebox-1.7B';
+
+export interface SpeechSettings {
+  /** Silent: nothing is generated or played. On until the user turns it off. */
+  muted: boolean;
+  engine: SpeechEngine;
+  macosVoice: string;
+  /** Voicebox voice profile. */
+  profileId: string;
+  language: VoiceboxLanguage;
+  /** A read-aloud button on each reply. */
+  manual: boolean;
+  /** New replies in the open chat are read as they arrive. */
+  auto: boolean;
+}
+
+export const SPEECH_ENGINES: readonly SpeechEngine[] = ['macos', 'voicebox-0.6B', 'voicebox-1.7B'];
+export const DEFAULT_MACOS_VOICE = 'Meijia';
+export const SPEECH_SETTINGS_KEY = 'onebrain.speech';
+/** Settings saved by the first, Voicebox-only version. */
+export const LEGACY_VOICEBOX_SETTINGS_KEY = 'onebrain.voicebox';
+const SETTINGS_EVENT = 'onebrain:speech-settings';
+const LANGUAGES: readonly VoiceboxLanguage[] = ['auto', 'zh', 'en', 'ja', 'ko'];
+
+export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
+  muted: true,
+  engine: 'macos',
+  macosVoice: DEFAULT_MACOS_VOICE,
+  profileId: '',
+  language: 'auto',
+  manual: true,
+  auto: false,
+};
+
+type SettingsStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+const defaultStorage = (): SettingsStorage | null => {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+};
+
+const asObject = (raw: string | null): Record<string, unknown> | null => {
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+export const parseSpeechSettings = (raw: string | null, legacyRaw: string | null = null): SpeechSettings => {
+  const value = asObject(raw);
+  if (!value) {
+    // Keep the voice picked in the Voicebox-only version; stay muted.
+    const legacy = asObject(legacyRaw);
+    return {
+      ...DEFAULT_SPEECH_SETTINGS,
+      profileId: typeof legacy?.profileId === 'string' ? legacy.profileId : '',
+      language: LANGUAGES.includes(legacy?.language as VoiceboxLanguage)
+        ? (legacy?.language as VoiceboxLanguage)
+        : 'auto',
+    };
+  }
+  const bool = (key: keyof SpeechSettings) =>
+    typeof value[key] === 'boolean' ? (value[key] as boolean) : (DEFAULT_SPEECH_SETTINGS[key] as boolean);
+  return {
+    muted: bool('muted'),
+    engine: SPEECH_ENGINES.includes(value.engine as SpeechEngine)
+      ? (value.engine as SpeechEngine)
+      : DEFAULT_SPEECH_SETTINGS.engine,
+    macosVoice:
+      typeof value.macosVoice === 'string' && value.macosVoice.trim()
+        ? value.macosVoice
+        : DEFAULT_MACOS_VOICE,
+    profileId: typeof value.profileId === 'string' ? value.profileId : '',
+    language: LANGUAGES.includes(value.language as VoiceboxLanguage)
+      ? (value.language as VoiceboxLanguage)
+      : 'auto',
+    manual: bool('manual'),
+    auto: bool('auto'),
+  };
+};
+
+export const loadSpeechSettings = (storage: SettingsStorage | null = defaultStorage()): SpeechSettings => {
+  try {
+    return parseSpeechSettings(
+      storage?.getItem(SPEECH_SETTINGS_KEY) ?? null,
+      storage?.getItem(LEGACY_VOICEBOX_SETTINGS_KEY) ?? null,
+    );
+  } catch {
+    return DEFAULT_SPEECH_SETTINGS;
+  }
+};
+
+/** Save a change on top of what is saved (two quick changes keep both). */
+export const updateSpeechSettings = (
+  patch: Partial<SpeechSettings>,
+  storage: SettingsStorage | null = defaultStorage(),
+): SpeechSettings => {
+  const next = { ...loadSpeechSettings(storage), ...patch };
+  try {
+    storage?.setItem(SPEECH_SETTINGS_KEY, JSON.stringify(next));
+  } catch {
+    // Storage full or blocked: the change still applies to this page.
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: next }));
+  }
+  return next;
+};
+
+/** The saved settings, kept current across components and tabs. */
+export const useSpeechSettings = (): SpeechSettings => {
+  const [settings, setSettings] = useState(loadSpeechSettings);
+  useEffect(() => {
+    const reload = () => setSettings(loadSpeechSettings());
+    window.addEventListener(SETTINGS_EVENT, reload);
+    window.addEventListener('storage', reload);
+    return () => {
+      window.removeEventListener(SETTINGS_EVENT, reload);
+      window.removeEventListener('storage', reload);
+    };
+  }, []);
+  return settings;
+};
+
+export const isVoiceboxEngine = (engine: SpeechEngine) => engine !== 'macos';
+
+export const voiceboxModelSize = (engine: SpeechEngine): VoiceboxModelSize =>
+  engine === 'voicebox-1.7B' ? '1.7B' : '0.6B';
+
+/** macOS speech is fast enough to start on the first sentence. */
+export const streamsSentences = (engine: SpeechEngine) => engine === 'macos';
+
+// ---------------------------------------------------------------------------
+// Engines
+// ---------------------------------------------------------------------------
+
+export interface MacVoice {
+  name: string;
+  locale: string;
+}
+
+export interface MacVoices {
+  available: boolean;
+  default_voice: string;
+  voices: MacVoice[];
+}
+
+export const macosSpeechApi = {
+  voices: async (): Promise<MacVoices> =>
+    handleApiResponse<MacVoices>(await makeRequest('/api/speech/macos/voices')),
+  speak: async (request: { text: string; voice: string }, signal?: AbortSignal): Promise<Blob> => {
+    const response = await makeRequest('/api/speech/macos', {
+      method: 'POST',
+      body: JSON.stringify(request),
+      signal,
+    });
+    if (!response.ok) await handleApiResponse<never>(response);
+    return response.blob();
+  },
+};
+
+export class SpeechError extends Error {
+  constructor(
+    public reason: 'no-voice' | 'failed',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SpeechError';
+  }
+}
+
+/** WAV audio of `text` with the chosen engine. */
+export const synthesizeSpeech = async (
+  text: string,
+  settings: SpeechSettings,
+  signal: AbortSignal,
+): Promise<Blob> => {
+  if (!isVoiceboxEngine(settings.engine)) {
+    return macosSpeechApi.speak({ text, voice: settings.macosVoice }, signal);
+  }
+  if (!settings.profileId) throw new SpeechError('no-voice', 'No Voicebox voice chosen');
+  return voiceboxApi.speak(
+    {
+      text,
+      profile_id: settings.profileId,
+      language: resolveVoiceboxLanguage(text, settings.language),
+      model_size: voiceboxModelSize(settings.engine),
+    },
+    signal,
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Sentences
+// ---------------------------------------------------------------------------
+
+// A sentence ends at CJK or Latin end punctuation (with closing quotes or
+// brackets), or a line break. A full stop counts only before a space, so
+// "3.5" and "v1.2" stay whole.
+const SENTENCE_END = /[。！？!?；;…]+["'」』）)\]]*|\.+["')\]]*(?=\s)|\n+/g;
+
+/**
+ * The sentences of `text`. While a reply still streams (`final` false) the
+ * unfinished last sentence is left out; it is picked up once it ends.
+ */
+export const splitSentences = (text: string, final: boolean): string[] => {
+  const sentences: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
+    const end = (match.index ?? 0) + match[0].length;
+    const sentence = text.slice(start, end).trim();
+    if (sentence) sentences.push(sentence);
+    start = end;
+  }
+  const rest = text.slice(start).trim();
+  if (final && rest) sentences.push(rest);
+  return sentences;
+};
+
+// ---------------------------------------------------------------------------
+// Playback queue
+// ---------------------------------------------------------------------------
+
+/** The bits of an audio element the player uses. */
+export interface SpeechAudio {
+  addEventListener: (type: 'ended' | 'error', listener: () => void) => void;
+  play: () => Promise<void>;
+  pause: () => void;
+}
+
+export interface SpeechPlayerDeps {
+  synthesize: (text: string, signal: AbortSignal) => Promise<Blob>;
+  createAudio: (blob: Blob) => { audio: SpeechAudio; release: () => void };
+  onError?: (error: unknown) => void;
+}
+
+export const browserAudio: SpeechPlayerDeps['createAudio'] = (blob) => {
+  const url = URL.createObjectURL(blob);
+  return { audio: new Audio(url), release: () => URL.revokeObjectURL(url) };
+};
+
+interface Track {
+  key: string;
+  parts: string[];
+  next: number;
+  final: boolean;
+}
+
+export interface SpeechPlayerState {
+  /** The reply being read (or generated), if any. */
+  activeKey: string | null;
+  /** Its audio is still being generated. */
+  loading: boolean;
+}
+
+const DONE_KEYS_KEPT = 500;
+
+/**
+ * Reads replies one after another, never two at once. Each reply is a track
+ * of parts (sentences) that may still grow while it streams; the next track
+ * starts only when the one before is complete and played. A reply is read
+ * once: parts already queued are not queued again, and a finished or
+ * cancelled reply is not picked up again (unless played on request).
+ * `cancelAll` stops at once: playback, generation and the queue, and audio
+ * that arrives afterwards is thrown away.
+ */
+export class SpeechPlayer {
+  private tracks: Track[] = [];
+  private done = new Set<string>();
+  private generation = 0;
+  private busy = false;
+  private current: {
+    abort: AbortController;
+    audio: SpeechAudio | null;
+    release: (() => void) | null;
+    finish: (() => void) | null;
+  } | null = null;
+  private state: SpeechPlayerState = { activeKey: null, loading: false };
+  private listeners = new Set<() => void>();
+
+  constructor(private deps: SpeechPlayerDeps) {}
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getState = (): SpeechPlayerState => this.state;
+
+  private setState(next: SpeechPlayerState) {
+    if (next.activeKey === this.state.activeKey && next.loading === this.state.loading) return;
+    this.state = next;
+    this.listeners.forEach((listener) => listener());
+  }
+
+  private markDone(key: string) {
+    this.done.delete(key);
+    this.done.add(key);
+    while (this.done.size > DONE_KEYS_KEPT) {
+      const oldest = this.done.values().next().value;
+      if (oldest === undefined) break;
+      this.done.delete(oldest);
+    }
+  }
+
+  /**
+   * All sentences of a reply known so far; only the ones not queued yet are
+   * added. `final` says no more will come.
+   */
+  offer(key: string, parts: readonly string[], final: boolean) {
+    if (this.done.has(key)) return;
+    let track = this.tracks.find((candidate) => candidate.key === key);
+    if (!track) {
+      if (parts.length === 0 && !final) return;
+      track = { key, parts: [], next: 0, final: false };
+      this.tracks.push(track);
+    }
+    if (parts.length > track.parts.length) track.parts.push(...parts.slice(track.parts.length));
+    track.final = track.final || final;
+    void this.pump();
+  }
+
+  /** Read one reply now, dropping whatever was playing or queued. */
+  playNow(key: string, parts: readonly string[]) {
+    this.cancelAll();
+    this.done.delete(key);
+    this.offer(key, parts, true);
+  }
+
+  /** Stop everything at once; nothing queued or in flight plays later. */
+  cancelAll() {
+    this.generation += 1;
+    for (const track of this.tracks) this.markDone(track.key);
+    this.tracks = [];
+    const current = this.current;
+    this.current = null;
+    this.busy = false;
+    if (current) {
+      current.abort.abort();
+      current.audio?.pause();
+      current.release?.();
+      current.finish?.();
+    }
+    this.setState({ activeKey: null, loading: false });
+  }
+
+  private async pump(): Promise<void> {
+    if (this.busy) return;
+    const track = this.tracks[0];
+    if (!track) {
+      this.setState({ activeKey: null, loading: false });
+      return;
+    }
+    if (track.next >= track.parts.length) {
+      if (track.final) {
+        this.tracks.shift();
+        this.markDone(track.key);
+        return this.pump();
+      }
+      // Waiting for the reply to say more.
+      this.setState({ activeKey: track.key, loading: true });
+      return;
+    }
+
+    const generation = this.generation;
+    const text = track.parts[track.next];
+    track.next += 1;
+    this.busy = true;
+    const current: NonNullable<SpeechPlayer['current']> = {
+      abort: new AbortController(),
+      audio: null,
+      release: null,
+      finish: null,
+    };
+    this.current = current;
+    this.setState({ activeKey: track.key, loading: true });
+    try {
+      const blob = await this.deps.synthesize(text, current.abort.signal);
+      if (generation !== this.generation) return;
+      const { audio, release } = this.deps.createAudio(blob);
+      current.audio = audio;
+      current.release = release;
+      const ended = new Promise<void>((resolve) => {
+        current.finish = resolve;
+        audio.addEventListener('ended', () => resolve());
+        audio.addEventListener('error', () => resolve());
+      });
+      this.setState({ activeKey: track.key, loading: false });
+      await audio.play();
+      await ended;
+      if (generation !== this.generation) return;
+      release();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      // Skip the rest of this reply rather than fail on every sentence.
+      this.tracks = this.tracks.filter((candidate) => candidate !== track);
+      this.markDone(track.key);
+      this.deps.onError?.(error);
+    }
+    if (generation !== this.generation) return;
+    this.current = null;
+    this.busy = false;
+    return this.pump();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-read
+// ---------------------------------------------------------------------------
+
+export interface AutoReadMessage {
+  /** The run id when there is one: a reply keeps it after it finishes. */
+  key: string;
+  running: boolean;
+  text: string;
+}
+
+export interface AutoReadOffer {
+  key: string;
+  text: string;
+  final: boolean;
+}
+
+/**
+ * Which replies auto-read takes: only ones it saw still running while it
+ * was on, in this chat. History, replies that were already running when it
+ * was switched on (or unmuted, or the chat opened) and replies that came in
+ * while muted are left alone.
+ */
+export class AutoReader {
+  private skipped = new Set<string>();
+  private followed = new Set<string>();
+  private armed = false;
+
+  /** A new chat: forget everything. */
+  reset() {
+    this.skipped.clear();
+    this.followed.clear();
+    this.armed = false;
+  }
+
+  observe(messages: readonly AutoReadMessage[], active: boolean): AutoReadOffer[] {
+    if (!active || !this.armed) {
+      // Everything here now belongs to before reading was on, including a
+      // reply that was being read when it went off.
+      for (const message of messages) this.skipped.add(message.key);
+      this.followed.clear();
+      this.armed = active;
+      return [];
+    }
+    const offers: AutoReadOffer[] = [];
+    for (const message of messages) {
+      if (this.skipped.has(message.key)) continue;
+      if (message.running) this.followed.add(message.key);
+      if (!this.followed.has(message.key)) {
+        // Showed up already finished (loaded history): not new.
+        this.skipped.add(message.key);
+        continue;
+      }
+      offers.push({ key: message.key, text: message.text, final: !message.running });
+      if (!message.running) {
+        this.followed.delete(message.key);
+        this.skipped.add(message.key);
+      }
+    }
+    return offers;
+  }
+}

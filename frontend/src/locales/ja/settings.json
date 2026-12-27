@@ -56,7 +56,7 @@
   "settings.menu.item.providers": "プロバイダー",
   "settings.menu.item.routing": "スマートルーティング",
   "settings.menu.item.shortcuts": "ショートカット",
-  "settings.menu.item.voicebox": "Voicebox 音声",
+  "settings.menu.item.speech": "読み上げ",
   "settings.menu.section.ai": "エージェント",
   "settings.menu.section.app": "アプリ",
   "settings.menu.section.integrations": "連携",

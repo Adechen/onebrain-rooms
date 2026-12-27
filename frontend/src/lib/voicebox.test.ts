@@ -1,48 +1,6 @@
 // Run with: pnpm exec tsx src/lib/voicebox.test.ts
 import assert from 'node:assert/strict';
-import {
-  DEFAULT_VOICEBOX_SETTINGS,
-  MAX_SPEAK_CHARS,
-  VOICEBOX_SETTINGS_KEY,
-  loadVoiceboxSettings,
-  parseVoiceboxSettings,
-  resolveVoiceboxLanguage,
-  saveVoiceboxSettings,
-  speakableText,
-} from './voicebox';
-
-// Settings: anything broken or unknown falls back to the defaults.
-assert.deepEqual(parseVoiceboxSettings(null), DEFAULT_VOICEBOX_SETTINGS);
-assert.deepEqual(parseVoiceboxSettings('not json'), DEFAULT_VOICEBOX_SETTINGS);
-assert.deepEqual(
-  parseVoiceboxSettings('{"enabled":"yes","profileId":3,"language":"de"}'),
-  DEFAULT_VOICEBOX_SETTINGS,
-);
-assert.deepEqual(
-  parseVoiceboxSettings('{"enabled":true,"profileId":"p1","language":"zh"}'),
-  { enabled: true, profileId: 'p1', language: 'zh' },
-);
-
-const store = new Map<string, string>();
-const storage = {
-  getItem: (key: string) => store.get(key) ?? null,
-  setItem: (key: string, value: string) => void store.set(key, value),
-};
-assert.deepEqual(loadVoiceboxSettings(storage), DEFAULT_VOICEBOX_SETTINGS);
-saveVoiceboxSettings({ enabled: true, profileId: 'p1', language: 'auto' }, storage);
-assert.ok(store.has(VOICEBOX_SETTINGS_KEY));
-assert.deepEqual(loadVoiceboxSettings(storage), {
-  enabled: true,
-  profileId: 'p1',
-  language: 'auto',
-});
-const throwing = {
-  getItem: () => {
-    throw new Error('blocked');
-  },
-  setItem: () => undefined,
-};
-assert.deepEqual(loadVoiceboxSettings(throwing), DEFAULT_VOICEBOX_SETTINGS);
+import { MAX_SPEAK_CHARS, resolveVoiceboxLanguage, speakableText } from './voicebox';
 
 // Speakable text: code and markup go, the words stay.
 assert.equal(

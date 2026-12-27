@@ -1,0 +1,405 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Play, RefreshCw, Square } from 'lucide-react';
+import { useWorkspace } from '@/context/WorkspaceContext';
+import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect';
+import {
+  DEFAULT_MACOS_VOICE,
+  browserAudio,
+  isVoiceboxEngine,
+  macosSpeechApi,
+  synthesizeSpeech,
+  updateSpeechSettings,
+  useSpeechSettings,
+  type MacVoices,
+  type SpeechEngine,
+  type SpeechSettings,
+} from '@/lib/speech';
+import { voiceboxApi, type VoiceboxLanguage, type VoiceboxStatus } from '@/lib/voicebox';
+
+type Strings = Record<'en' | 'zh' | 'tw', string>;
+
+const STRINGS = {
+  title: { en: 'Read aloud', zh: '语音朗读', tw: '語音朗讀' },
+  intro: {
+    en: 'Hear agent replies. The audio is made on this computer and plays on the device you are using; it never goes to another service.',
+    zh: '把 agent 回复念出来。声音在这台电脑上生成，在你正在操作的设备上播放，不会送到其他服务。',
+    tw: '把 agent 回覆念出來。聲音在這台電腦上生成，在你正在操作的裝置上播放，不會送到其他服務。',
+  },
+  sound: { en: 'Sound', zh: '声音开关', tw: '聲音開關' },
+  soundDesc: {
+    en: 'Off (muted) by default. When muted nothing is generated or played. The speaker button next to the message box does the same.',
+    zh: '默认关闭（静音）。静音时不生成也不播放任何声音。输入框旁的喇叭按钮也能切换。',
+    tw: '預設關閉（靜音）。靜音時不生成也不播放任何聲音。輸入框旁的喇叭按鈕也能切換。',
+  },
+  manual: { en: 'Read-aloud button on replies', zh: '回复显示朗读按钮', tw: '回覆顯示朗讀按鈕' },
+  manualDesc: {
+    en: 'A speaker button next to Copy reads that reply. Code blocks are skipped; at most 5000 characters.',
+    zh: '「复制」旁的喇叭按钮会朗读该则回复。跳过程序代码区块，最多 5000 字。',
+    tw: '「複製」旁的喇叭按鈕會朗讀該則回覆。跳過程式碼區塊，最多 5000 字。',
+  },
+  auto: { en: 'Read new replies automatically', zh: '自动朗读新回复', tw: '自動朗讀新回覆' },
+  autoDesc: {
+    en: 'Only new replies in the open chat, one after another. macOS speech starts at the first sentence; Voicebox waits for the whole reply.',
+    zh: '只念目前对话的新回复，依序播放。macOS 语音从第一句就开始念；Voicebox 等整则回复完成才念。',
+    tw: '只念目前對話的新回覆，依序播放。macOS 語音從第一句就開始念；Voicebox 等整則回覆完成才念。',
+  },
+  engine: { en: 'Engine', zh: '语音引擎', tw: '語音引擎' },
+  engineDesc: {
+    en: 'macOS speech is instant; Voicebox speaks in your cloned voice but takes seconds.',
+    zh: 'macOS 语音几乎即时；Voicebox 用你的克隆声音，但要几秒钟。',
+    tw: 'macOS 語音幾乎即時；Voicebox 用你的克隆聲音，但要幾秒鐘。',
+  },
+  engineMac: { en: 'macOS speech', zh: 'macOS 内置语音', tw: 'macOS 內建語音' },
+  engineVb06: { en: 'Voicebox 0.6B (faster)', zh: 'Voicebox 0.6B（较快）', tw: 'Voicebox 0.6B（較快）' },
+  engineVb17: { en: 'Voicebox 1.7B (better)', zh: 'Voicebox 1.7B（音质较好）', tw: 'Voicebox 1.7B（音質較好）' },
+  macVoice: { en: 'macOS voice', zh: 'macOS 声音', tw: 'macOS 聲音' },
+  macVoiceDesc: {
+    en: 'Voices installed on this Mac. Meijia is Taiwanese Mandarin.',
+    zh: '这台 Mac 已安装的声音。美佳（Meijia）是台湾中文。',
+    tw: '這台 Mac 已安裝的聲音。美佳（Meijia）是台灣中文。',
+  },
+  macUnavailable: {
+    en: 'macOS speech is not available on this server.',
+    zh: '这台服务器没有 macOS 语音。',
+    tw: '這台伺服器沒有 macOS 語音。',
+  },
+  connection: { en: 'Voicebox connection', zh: 'Voicebox 连接', tw: 'Voicebox 連線' },
+  checking: { en: 'Checking…', zh: '检查中…', tw: '檢查中…' },
+  connected: { en: 'Connected', zh: '已连接', tw: '已連線' },
+  notConnected: {
+    en: 'Not reachable. Open Voicebox and check again.',
+    zh: '连不上。请先打开 Voicebox 再重新检查。',
+    tw: '連不上。請先開啟 Voicebox 再重新檢查。',
+  },
+  loadedModel: { en: 'loaded', zh: '已加载', tw: '已載入' },
+  recheck: { en: 'Check again', zh: '重新检查', tw: '重新檢查' },
+  voice: { en: 'Voicebox voice', zh: 'Voicebox 声音', tw: 'Voicebox 聲音' },
+  voiceDesc: { en: 'A voice profile made in Voicebox.', zh: '在 Voicebox 建立的声音档案。', tw: '在 Voicebox 建立的聲音檔案。' },
+  noVoices: {
+    en: 'No voices yet. Create one in Voicebox first.',
+    zh: '还没有声音，请先在 Voicebox 建立。',
+    tw: '還沒有聲音，請先在 Voicebox 建立。',
+  },
+  chooseVoice: { en: 'Choose a voice', zh: '选择声音', tw: '選擇聲音' },
+  language: { en: 'Language', zh: '朗读语言', tw: '朗讀語言' },
+  languageDesc: {
+    en: 'Auto picks Chinese, Japanese, Korean or English from the text.',
+    zh: '自动：依文字判断中文、日文、韩文或英文。',
+    tw: '自動：依文字判斷中文、日文、韓文或英文。',
+  },
+  autoLang: { en: 'Auto', zh: '自动', tw: '自動' },
+  test: { en: 'Test', zh: '试听', tw: '試聽' },
+  testDesc: {
+    en: 'Speak a short sentence with these settings (works even when muted).',
+    zh: '用目前设置念一句话（静音时也可试听）。',
+    tw: '用目前設定念一句話（靜音時也可試聽）。',
+  },
+  sample: {
+    en: 'Hello, this is OneBrain reading aloud.',
+    zh: '你好，这是 OneBrain 的语音朗读。',
+    tw: '你好，這是 OneBrain 的語音朗讀。',
+  },
+  stop: { en: 'Stop', zh: '停止', tw: '停止' },
+  testFailed: { en: 'Could not play:', zh: '无法播放：', tw: '無法播放：' },
+} satisfies Record<string, Strings>;
+
+const LANGUAGE_LABELS: Record<Exclude<VoiceboxLanguage, 'auto'>, string> = {
+  zh: '中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
+};
+
+/** Taiwanese voices first, then other Chinese, then the rest. */
+const voiceRank = (locale: string) =>
+  locale === 'zh_TW' ? 0 : locale.startsWith('zh') ? 1 : locale.startsWith('en') ? 2 : 3;
+
+export function SpeechSettingsPanel() {
+  const { locale } = useWorkspace();
+  const key: keyof Strings = locale === 'zh-TW' ? 'tw' : locale === 'zh' ? 'zh' : 'en';
+  const s = (name: keyof typeof STRINGS) => STRINGS[name][key];
+
+  const settings = useSpeechSettings();
+  const update = (patch: Partial<SpeechSettings>) => updateSpeechSettings(patch);
+  const voicebox = isVoiceboxEngine(settings.engine);
+
+  const [macVoices, setMacVoices] = useState<MacVoices | null>(null);
+  const [status, setStatus] = useState<VoiceboxStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testError, setTestError] = useState<string | null>(null);
+  const testRef = useRef<{ abort: AbortController; stop: () => void } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    macosSpeechApi
+      .voices()
+      .then((voices) => alive && setMacVoices(voices))
+      .catch(() => alive && setMacVoices({ available: false, default_voice: DEFAULT_MACOS_VOICE, voices: [] }));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const check = useCallback(async () => {
+    setChecking(true);
+    try {
+      setStatus(await voiceboxApi.status());
+    } catch (error) {
+      setStatus({
+        url: '',
+        reachable: false,
+        model_loaded: false,
+        model_size: null,
+        backend: null,
+        profiles: [],
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (voicebox && !status && !checking) void check();
+  }, [voicebox, status, checking, check]);
+
+  // Pick the only Voicebox voice, or drop one that no longer exists.
+  useEffect(() => {
+    if (!status?.reachable) return;
+    const ids = status.profiles.map((profile) => profile.id);
+    if (settings.profileId && ids.includes(settings.profileId)) return;
+    const next = ids.length === 1 ? ids[0] : '';
+    if (next !== settings.profileId) update({ profileId: next });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  const stopTest = useCallback(() => {
+    testRef.current?.abort.abort();
+    testRef.current?.stop();
+    testRef.current = null;
+    setTesting(false);
+  }, []);
+
+  useEffect(() => stopTest, [stopTest]);
+  // Changing the engine or voice makes a running test stale.
+  useEffect(stopTest, [stopTest, settings.engine, settings.macosVoice, settings.profileId]);
+
+  const test = async () => {
+    if (testing) {
+      stopTest();
+      return;
+    }
+    const abort = new AbortController();
+    const entry = { abort, stop: () => undefined as void };
+    testRef.current = entry;
+    setTesting(true);
+    setTestError(null);
+    try {
+      const blob = await synthesizeSpeech(s('sample'), settings, abort.signal);
+      if (testRef.current !== entry) return;
+      const { audio, release } = browserAudio(blob);
+      entry.stop = () => {
+        audio.pause();
+        release();
+      };
+      audio.addEventListener('ended', () => {
+        if (testRef.current === entry) stopTest();
+      });
+      await audio.play();
+    } catch (error) {
+      if (testRef.current !== entry) return;
+      setTestError(error instanceof Error ? error.message : String(error));
+      stopTest();
+    }
+  };
+
+  const toggleClass = (on: boolean) =>
+    `relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+      on ? 'border-[var(--primary)] bg-[var(--primary)]' : 'border-[var(--hairline-strong)] bg-[var(--surface-3)]'
+    }`;
+  const buttonClass =
+    'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--ink)] transition hover:border-[var(--hairline-strong)] disabled:cursor-not-allowed disabled:opacity-50';
+  const rowClass =
+    'settings-preference-row flex flex-col gap-3 border-b border-[var(--hairline)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between';
+
+  const Toggle = ({ id, on, onToggle }: { id: string; on: boolean; onToggle: () => void }) => (
+    <button type="button" role="switch" aria-checked={on} aria-labelledby={id} onClick={onToggle} className={toggleClass(on)}>
+      <span
+        className={`absolute left-0.5 top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform ${
+          on ? 'translate-x-5' : 'translate-x-0'
+        }`}
+      />
+    </button>
+  );
+
+  const engineOptions: DropdownSelectOption[] = [
+    { id: 'macos', label: s('engineMac') },
+    { id: 'voicebox-0.6B', label: s('engineVb06') },
+    { id: 'voicebox-1.7B', label: s('engineVb17') },
+  ];
+  const macOptions: DropdownSelectOption[] = [...(macVoices?.voices ?? [])]
+    .sort((a, b) => voiceRank(a.locale) - voiceRank(b.locale) || a.name.localeCompare(b.name))
+    .map((voice) => ({ id: voice.name, label: voice.name, hint: voice.locale }));
+  const profiles = status?.profiles ?? [];
+  const reachable = status?.reachable ?? false;
+  const statusText = checking
+    ? s('checking')
+    : reachable
+      ? [s('connected'), status?.model_size && `${status.model_size} ${s('loadedModel')}`, status?.backend?.toUpperCase()]
+          .filter(Boolean)
+          .join(' · ')
+      : s('notConnected');
+  const canTest = voicebox ? reachable && Boolean(settings.profileId) : macVoices?.available !== false;
+
+  return (
+    <div className="settings-content-panel space-y-4">
+      <section className="space-y-2.5" aria-labelledby="speech-title">
+        <h4 id="speech-title" className="settings-section-header">
+          {s('title')}
+        </h4>
+        <p className="settings-row-description leading-snug">{s('intro')}</p>
+        <div className="settings-list-group rounded-lg border">
+          <div className={rowClass}>
+            <div className="min-w-0">
+              <p id="speech-sound-label" className="settings-row-title">{s('sound')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('soundDesc')}</p>
+            </div>
+            <Toggle id="speech-sound-label" on={!settings.muted} onToggle={() => update({ muted: !settings.muted })} />
+          </div>
+          <div className={rowClass}>
+            <div className="min-w-0">
+              <p id="speech-manual-label" className="settings-row-title">{s('manual')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('manualDesc')}</p>
+            </div>
+            <Toggle id="speech-manual-label" on={settings.manual} onToggle={() => update({ manual: !settings.manual })} />
+          </div>
+          <div className={`${rowClass} border-b-0`}>
+            <div className="min-w-0">
+              <p id="speech-auto-label" className="settings-row-title">{s('auto')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('autoDesc')}</p>
+            </div>
+            <Toggle id="speech-auto-label" on={settings.auto} onToggle={() => update({ auto: !settings.auto })} />
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-2.5">
+        <div className="settings-list-group rounded-lg border">
+          <div className={rowClass}>
+            <div className="min-w-0">
+              <p className="settings-row-title">{s('engine')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('engineDesc')}</p>
+            </div>
+            <DropdownSelect
+              value={settings.engine}
+              options={engineOptions}
+              showSearch={false}
+              placeholder={s('engine')}
+              onChange={(value) => update({ engine: value as SpeechEngine })}
+              className="w-full shrink-0 sm:w-[220px]"
+            />
+          </div>
+
+          {!voicebox && (
+            <div className={rowClass}>
+              <div className="min-w-0">
+                <p className="settings-row-title">{s('macVoice')}</p>
+                <p className="settings-row-description mt-1 leading-snug">
+                  {macVoices?.available === false ? s('macUnavailable') : s('macVoiceDesc')}
+                </p>
+              </div>
+              <DropdownSelect
+                value={settings.macosVoice}
+                options={macOptions}
+                showSearch
+                disabled={!macVoices?.available}
+                placeholder={settings.macosVoice}
+                onChange={(value) => update({ macosVoice: value })}
+                className="w-full shrink-0 sm:w-[220px]"
+                maxPanelHeightClassName="max-h-[240px]"
+              />
+            </div>
+          )}
+
+          {voicebox && (
+            <>
+              <div className={rowClass}>
+                <div className="min-w-0">
+                  <p className="settings-row-title">{s('connection')}</p>
+                  <p
+                    role="status"
+                    className={`settings-row-description mt-1 leading-snug ${!checking && !reachable ? 'text-[var(--danger)]' : ''}`}
+                  >
+                    {statusText}
+                  </p>
+                  {!checking && !reachable && status?.error && (
+                    <p className="settings-row-description mt-1 break-all text-xs opacity-70">{status.error}</p>
+                  )}
+                </div>
+                <button type="button" className={buttonClass} disabled={checking} onClick={() => void check()}>
+                  {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  {s('recheck')}
+                </button>
+              </div>
+              <div className={rowClass}>
+                <div className="min-w-0">
+                  <p className="settings-row-title">{s('voice')}</p>
+                  <p className="settings-row-description mt-1 leading-snug">
+                    {reachable && profiles.length === 0 ? s('noVoices') : s('voiceDesc')}
+                  </p>
+                </div>
+                <DropdownSelect
+                  value={settings.profileId}
+                  options={profiles.map((profile) => ({
+                    id: profile.id,
+                    label: profile.name,
+                    hint: profile.language ?? undefined,
+                  }))}
+                  showSearch={false}
+                  disabled={!reachable || profiles.length === 0}
+                  placeholder={s('chooseVoice')}
+                  onChange={(value) => update({ profileId: value })}
+                  className="w-full shrink-0 sm:w-[220px]"
+                />
+              </div>
+              <div className={rowClass}>
+                <div className="min-w-0">
+                  <p className="settings-row-title">{s('language')}</p>
+                  <p className="settings-row-description mt-1 leading-snug">{s('languageDesc')}</p>
+                </div>
+                <DropdownSelect
+                  value={settings.language}
+                  options={[
+                    { id: 'auto', label: s('autoLang') },
+                    ...Object.entries(LANGUAGE_LABELS).map(([id, label]) => ({ id, label })),
+                  ]}
+                  showSearch={false}
+                  placeholder={s('language')}
+                  onChange={(value) => update({ language: value as VoiceboxLanguage })}
+                  className="w-full shrink-0 sm:w-[220px]"
+                />
+              </div>
+            </>
+          )}
+
+          <div className="settings-preference-row flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="min-w-0">
+              <p className="settings-row-title">{s('test')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('testDesc')}</p>
+              {testError && (
+                <p role="alert" className="mt-1 break-all text-xs text-[var(--danger)]">
+                  {s('testFailed')} {testError}
+                </p>
+              )}
+            </div>
+            <button type="button" className={buttonClass} disabled={!canTest && !testing} onClick={() => void test()}>
+              {testing ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {testing ? s('stop') : s('test')}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

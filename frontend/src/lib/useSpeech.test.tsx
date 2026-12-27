@@ -1,0 +1,236 @@
+// Run with: pnpm exec tsx src/lib/useSpeech.test.tsx
+// Nothing here plays sound: audio is a fake and synthesis is injected.
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+
+const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost' });
+Object.assign(globalThis, {
+  window: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+const { updateSpeechSettings, SPEECH_SETTINGS_KEY } = await import('./speech');
+const { useSpeech } = await import('./useSpeech');
+type Reply = import('./useSpeech').SpeechReply;
+type Live = import('./useSpeech').LiveReplySource;
+type Deps = NonNullable<import('./useSpeech').UseSpeechOptions['deps']>;
+
+class FakeAudio {
+  playing = false;
+  private listeners: Array<() => void> = [];
+  addEventListener(_type: string, listener: () => void) {
+    this.listeners.push(listener);
+  }
+  play = async () => {
+    this.playing = true;
+  };
+  pause = () => {
+    this.playing = false;
+  };
+  end() {
+    this.playing = false;
+    this.listeners.forEach((listener) => listener());
+  }
+}
+
+let fakesSeq = 0;
+const makeFakes = () => {
+  const id = ++fakesSeq;
+  const requests: Array<{ text: string; signal: AbortSignal; resolve: () => void }> = [];
+  const audios: FakeAudio[] = [];
+  const deps: Deps = {
+    synthesize: (text, signal) =>
+      new Promise<Blob>((resolve) => {
+        requests.push({ text, signal, resolve: () => resolve(new Blob([text])) });
+      }),
+    createAudio: () => {
+      const audio = new FakeAudio();
+      audios.push(audio);
+      return { audio, release: () => undefined };
+    },
+  };
+  const texts = new Map<string, string>();
+  const listeners = new Set<() => void>();
+  const live: Live = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    text: (runId) => texts.get(runId) ?? null,
+  };
+  const stream = (runId: string, text: string) =>
+    act(async () => {
+      texts.set(runId, text);
+      listeners.forEach((listener) => listener());
+    });
+  return { id, deps, live, requests, audios, stream, playing: () => audios.filter((a) => a.playing) };
+};
+
+type Speech = ReturnType<typeof useSpeech>;
+let speech: Speech | null = null;
+function Harness(props: { scope: string; replies: Reply[]; fakes: ReturnType<typeof makeFakes> }) {
+  speech = useSpeech({ scope: props.scope, replies: props.replies, live: props.fakes.live, deps: props.fakes.deps });
+  return null;
+}
+
+const root = createRoot(document.getElementById('root')!);
+const render = (scope: string, replies: Reply[], fakes: ReturnType<typeof makeFakes>) =>
+  // A fresh hook per scenario (the player keeps the deps it was made with).
+  act(async () => root.render(<Harness key={fakes.id} scope={scope} replies={replies} fakes={fakes} />));
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+const set = (patch: Parameters<typeof updateSpeechSettings>[0]) => act(async () => void updateSpeechSettings(patch));
+const finishRequest = async (fakes: ReturnType<typeof makeFakes>, index: number) => {
+  await act(async () => fakes.requests[index].resolve());
+  await settle();
+};
+
+window.localStorage.removeItem(SPEECH_SETTINGS_KEY);
+const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆。' }];
+
+// 1. Muted by default: no button, no generation, even with auto-read on.
+{
+  const fakes = makeFakes();
+  await set({ auto: true });
+  await render('chat-1', history, fakes);
+  assert.equal(speech!.settings.muted, true);
+  assert.equal(speech!.manualEnabled, false);
+  await act(async () => speech!.toggle('old', '以前的回覆。'));
+  const running = [...history, { key: 'run-1', running: true, runId: 'run-1', text: '' }];
+  await render('chat-1', running, fakes);
+  await fakes.stream('run-1', '第一句。第二句。');
+  await settle();
+  assert.equal(fakes.requests.length, 0, 'nothing generated while muted');
+}
+
+// 2. Unmuted with auto-read: a new reply is read sentence by sentence as it
+//    streams; muting stops it at once and its late audio never plays;
+//    unmuting does not read what came in meanwhile.
+{
+  const fakes = makeFakes();
+  await render('chat-2', history, fakes);
+  await set({ muted: false, auto: true, engine: 'macos' });
+  assert.equal(speech!.manualEnabled, true);
+  const running = [...history, { key: 'run-2', running: true, runId: 'run-2', text: '' }];
+  await render('chat-2', running, fakes);
+  await fakes.stream('run-2', '你好。這是');
+  await settle();
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['你好。']);
+  await fakes.stream('run-2', '你好。這是第二句。');
+  await fakes.stream('run-2', '你好。這是第二句。'); // same text again: no duplicate
+  await finishRequest(fakes, 0);
+  assert.equal(fakes.playing().length, 1);
+  await act(async () => fakes.audios[0].end());
+  await settle();
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['你好。', '這是第二句。']);
+
+  // Mute while the second sentence is generating.
+  await set({ muted: true });
+  assert.equal(fakes.requests[1].signal.aborted, true);
+  assert.equal(speech!.activeKey, null);
+  await finishRequest(fakes, 1);
+  assert.equal(fakes.audios.length, 1, 'late audio after muting is dropped');
+
+  // More text and the end arrive while muted; then unmute.
+  await fakes.stream('run-2', '你好。這是第二句。第三句。');
+  const finished = [...history, { key: 'run-2', running: false, runId: 'run-2', text: '你好。這是第二句。第三句。' }];
+  await render('chat-2', finished, fakes);
+  await set({ muted: false });
+  await settle();
+  assert.equal(fakes.requests.length, 2, 'the backlog is not read after unmuting');
+
+  // A reply that starts after unmuting is read.
+  const next = [...finished, { key: 'run-3', running: true, runId: 'run-3', text: '' }];
+  await render('chat-2', next, fakes);
+  await fakes.stream('run-3', '新的一則。');
+  await settle();
+  assert.equal(fakes.requests.at(-1)!.text, '新的一則。');
+
+  // Mute while playing: stops at once.
+  await finishRequest(fakes, 2);
+  assert.equal(fakes.playing().length, 1);
+  await set({ muted: true });
+  assert.equal(fakes.playing().length, 0);
+}
+
+// 3. Switching chats while generating: aborted, never plays, and the new
+//    chat's history is not read.
+{
+  const fakes = makeFakes();
+  await set({ muted: false, auto: true });
+  await render('chat-3', history, fakes);
+  const running = [...history, { key: 'run-4', running: true, runId: 'run-4', text: '' }];
+  await render('chat-3', running, fakes);
+  await fakes.stream('run-4', '切換前。');
+  await settle();
+  assert.equal(fakes.requests.length, 1);
+  await render('chat-4', [], fakes);
+  assert.equal(fakes.requests[0].signal.aborted, true);
+  await finishRequest(fakes, 0);
+  assert.equal(fakes.audios.length, 0);
+  const otherHistory: Reply[] = [{ key: 'h', running: false, text: '別的對話歷史。' }];
+  await render('chat-4', otherHistory, fakes);
+  await settle();
+  assert.equal(fakes.requests.length, 1, 'history of the new chat is not read');
+
+  // A chat opened while one of its replies is already running: not read.
+  const busy: Reply[] = [{ key: 'run-x', running: true, runId: 'run-x', text: '' }];
+  await render('chat-5b', busy, fakes);
+  await fakes.stream('run-x', '開啟前就在跑。');
+  await settle();
+  assert.equal(fakes.requests.length, 1, 'a reply running before the switch is not read');
+}
+
+// 4. Voicebox waits for the whole reply; changing the model stops reading.
+{
+  const fakes = makeFakes();
+  await set({ muted: false, auto: true, engine: 'voicebox-0.6B', profileId: 'p1' });
+  await render('chat-5', history, fakes);
+  const running = [...history, { key: 'run-5', running: true, runId: 'run-5', text: '' }];
+  await render('chat-5', running, fakes);
+  await fakes.stream('run-5', '第一句。第二句。');
+  await settle();
+  assert.equal(fakes.requests.length, 0, 'Voicebox does not go sentence by sentence');
+  const finished = [...history, { key: 'run-5', running: false, runId: 'run-5', text: '第一句。第二句。' }];
+  await render('chat-5', finished, fakes);
+  await settle();
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['第一句。第二句。']);
+  await set({ engine: 'voicebox-1.7B' });
+  assert.equal(fakes.requests[0].signal.aborted, true, 'model change stops reading');
+  await set({ engine: 'macos' });
+}
+
+// 5. Manual button: click reads, second click stops; auto-read off by itself.
+{
+  const fakes = makeFakes();
+  await set({ muted: false, auto: false, manual: true });
+  await render('chat-6', history, fakes);
+  const running = [...history, { key: 'run-6', running: true, runId: 'run-6', text: '' }];
+  await render('chat-6', running, fakes);
+  await fakes.stream('run-6', '不該自動念。');
+  await settle();
+  assert.equal(fakes.requests.length, 0, 'auto-read is off');
+  await act(async () => speech!.toggle('old', '以前的回覆。第二句。'));
+  await settle();
+  assert.equal(speech!.activeKey, 'old');
+  assert.equal(fakes.requests[0].text, '以前的回覆。');
+  await act(async () => speech!.toggle('old', '以前的回覆。第二句。'));
+  assert.equal(speech!.activeKey, null);
+  assert.equal(fakes.requests[0].signal.aborted, true);
+  // Manual off hides the button and does nothing.
+  await set({ manual: false });
+  assert.equal(speech!.manualEnabled, false);
+  await act(async () => speech!.toggle('old', '以前的回覆。'));
+  assert.equal(fakes.requests.length, 1);
+}
+
+await act(async () => root.unmount());
+console.log('useSpeech tests passed');

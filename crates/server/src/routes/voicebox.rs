@@ -154,7 +154,15 @@ pub struct SpeakRequest {
     pub profile_id: String,
     #[serde(default)]
     pub language: Option<String>,
+    /// `0.6B` (faster) or `1.7B` (better). Always sent, so Voicebox never
+    /// falls back to its own default and switches models between readings.
+    #[serde(default)]
+    pub model_size: Option<String>,
 }
+
+/// Model sizes OneBrain offers; both are Qwen3-TTS.
+pub const MODEL_SIZES: [&str; 2] = ["0.6B", "1.7B"];
+pub const DEFAULT_MODEL_SIZE: &str = "0.6B";
 
 /// Checks a request before it reaches Voicebox and returns the body to send.
 pub fn speak_payload(request: &SpeakRequest) -> Result<serde_json::Value, ApiError> {
@@ -173,7 +181,19 @@ pub fn speak_payload(request: &SpeakRequest) -> Result<serde_json::Value, ApiErr
             "Choose a Voicebox voice first.".to_string(),
         ));
     }
+    let model_size = request
+        .model_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|size| !size.is_empty())
+        .unwrap_or(DEFAULT_MODEL_SIZE);
+    if !MODEL_SIZES.contains(&model_size) {
+        return Err(ApiError::BadRequest(format!(
+            "Unknown Voicebox model size \"{model_size}\"."
+        )));
+    }
     let mut body = serde_json::json!({
+        "model_size": model_size,
         "profile_id": profile_id,
         "text": text,
         // Never let a read-aloud click start a multi-GB model download.
@@ -238,7 +258,19 @@ mod tests {
             text: text.to_string(),
             profile_id: profile.to_string(),
             language: language.map(str::to_string),
+            model_size: None,
         }
+    }
+
+    #[test]
+    fn model_size_is_always_sent_and_checked() {
+        let body = speak_payload(&request("hi", "p1", None)).unwrap();
+        assert_eq!(body["model_size"], "0.6B");
+        let mut big = request("hi", "p1", None);
+        big.model_size = Some("1.7B".into());
+        assert_eq!(speak_payload(&big).unwrap()["model_size"], "1.7B");
+        big.model_size = Some("7B".into());
+        assert!(speak_payload(&big).is_err());
     }
 
     /// A stand-in Voicebox on a random port; records each /generate/stream body.
@@ -353,5 +385,6 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0]["text"], "讀這段");
         assert_eq!(seen[0]["require_downloaded"], true);
+        assert_eq!(seen[0]["model_size"], "0.6B");
     }
 }

@@ -47,6 +47,7 @@ import {
 } from '@/lib/chatInputPrefill';
 import type { AsyncResourceState } from '@/lib/asyncResource';
 import { insertSpokenText, startVoiceInput, type VoiceInput } from '@/lib/voiceInput';
+import { SpeechMuteButton } from '@/components/SpeechMuteButton';
 import type { Member, QuotedMessageReference } from '@/types';
 import {
   CHAT_ATTACHMENT_ACCEPT,
@@ -888,6 +889,8 @@ const ChatComposerComponent: React.FC<ChatComposerProps> = ({
                 )}
               </div>
             )}
+
+            <SpeechMuteButton t={t} />
 
             <button
               type="button"

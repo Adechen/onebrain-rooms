@@ -4,7 +4,7 @@ import { ProjectDenyRulesSettings } from "./ProjectDenyRulesSettings";
 import { ContextEconomySettings } from "./ContextEconomySettings";
 import { DailyTokenAlertSettings } from "./DailyTokenAlertSettings";
 import { RecallAutoSyncSettings } from "./RecallAutoSyncSettings";
-import { VoiceboxSettings } from "./VoiceboxSettings";
+import { SpeechSettingsPanel } from "./SpeechSettingsPanel";
 import { PushNotificationSettings } from "./PushNotificationSettings";
 import type React from 'react';
 import { useEffect, useState } from 'react';
@@ -1338,8 +1338,8 @@ export const SettingsWorkspace: React.FC = () => {
           </div>
         );
 
-      case 'voicebox':
-        return <VoiceboxSettings />;
+      case 'speech':
+        return <SpeechSettingsPanel />;
 
       case 'shortcuts':
         return (

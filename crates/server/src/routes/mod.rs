@@ -27,6 +27,7 @@ pub mod project_source_control;
 pub mod projects;
 pub mod push;
 pub mod scratch;
+pub mod speech;
 pub mod tags;
 mod untrusted_file;
 pub mod version;
@@ -90,6 +91,7 @@ pub(crate) fn application(deployment: DeploymentImpl) -> Router {
         .merge(mcp_secrets::router())
         .merge(admin::router())
         .merge(voicebox::router())
+        .merge(speech::router())
         .nest("/images", images::routes())
         .layer(ValidateRequestHeaderLayer::custom(
             middleware::validate_origin,

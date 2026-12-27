@@ -1,0 +1,285 @@
+// Run with: pnpm exec tsx src/lib/speech.test.ts
+// Nothing here plays sound: audio is a fake and requests are intercepted.
+import assert from 'node:assert/strict';
+import {
+  AutoReader,
+  DEFAULT_SPEECH_SETTINGS,
+  LEGACY_VOICEBOX_SETTINGS_KEY,
+  SPEECH_SETTINGS_KEY,
+  SpeechPlayer,
+  loadSpeechSettings,
+  parseSpeechSettings,
+  splitSentences,
+  synthesizeSpeech,
+  updateSpeechSettings,
+  type SpeechPlayerDeps,
+} from './speech';
+
+// ---- Settings --------------------------------------------------------------
+assert.equal(DEFAULT_SPEECH_SETTINGS.muted, true, 'muted by default');
+assert.equal(DEFAULT_SPEECH_SETTINGS.auto, false, 'auto-read off by default');
+assert.equal(DEFAULT_SPEECH_SETTINGS.engine, 'macos');
+assert.equal(DEFAULT_SPEECH_SETTINGS.macosVoice, 'Meijia');
+assert.deepEqual(parseSpeechSettings(null), DEFAULT_SPEECH_SETTINGS);
+assert.deepEqual(parseSpeechSettings('[1]'), DEFAULT_SPEECH_SETTINGS);
+assert.deepEqual(
+  parseSpeechSettings('{"muted":"no","engine":"espeak","macosVoice":" ","language":"de","auto":1}'),
+  DEFAULT_SPEECH_SETTINGS,
+);
+// The Voicebox-only version's voice is kept, but sound stays off.
+assert.deepEqual(
+  parseSpeechSettings(null, '{"enabled":true,"profileId":"p1","language":"zh"}'),
+  { ...DEFAULT_SPEECH_SETTINGS, profileId: 'p1', language: 'zh' },
+);
+
+const store = new Map<string, string>();
+const storage = {
+  getItem: (key: string) => store.get(key) ?? null,
+  setItem: (key: string, value: string) => void store.set(key, value),
+};
+store.set(LEGACY_VOICEBOX_SETTINGS_KEY, '{"profileId":"p1"}');
+assert.equal(loadSpeechSettings(storage).profileId, 'p1');
+updateSpeechSettings({ muted: false }, storage);
+updateSpeechSettings({ engine: 'voicebox-1.7B' }, storage);
+assert.deepEqual(loadSpeechSettings(storage), {
+  ...DEFAULT_SPEECH_SETTINGS,
+  profileId: 'p1',
+  muted: false,
+  engine: 'voicebox-1.7B',
+});
+assert.ok(store.has(SPEECH_SETTINGS_KEY));
+
+// ---- Sentences -------------------------------------------------------------
+assert.deepEqual(splitSentences('第一句。第二句！還沒', false), ['第一句。', '第二句！']);
+assert.deepEqual(splitSentences('第一句。第二句！還沒', true), ['第一句。', '第二句！', '還沒']);
+assert.deepEqual(splitSentences('Version 3.5 is out. Next', false), ['Version 3.5 is out.']);
+// A full stop at the very end may still be "3." of "3.5": wait while streaming.
+assert.deepEqual(splitSentences('Pin 3.', false), []);
+assert.deepEqual(splitSentences('Pin 3.', true), ['Pin 3.']);
+assert.deepEqual(splitSentences('「好的。」接著\n下一行', true), ['「好的。」', '接著', '下一行']);
+assert.deepEqual(splitSentences('  ', true), []);
+
+// ---- Player ----------------------------------------------------------------
+const tick = async () => {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+};
+
+class FakeAudio {
+  playing = false;
+  private listeners: Array<() => void> = [];
+  constructor(public text: string) {}
+  addEventListener(_type: string, listener: () => void) {
+    this.listeners.push(listener);
+  }
+  play = async () => {
+    this.playing = true;
+  };
+  pause = () => {
+    this.playing = false;
+  };
+  end() {
+    this.playing = false;
+    this.listeners.forEach((listener) => listener());
+  }
+}
+
+const harness = (opts: { failOn?: string } = {}) => {
+  const requests: Array<{ text: string; signal: AbortSignal; resolve: () => void; reject: (e: Error) => void }> = [];
+  const audios: FakeAudio[] = [];
+  const errors: unknown[] = [];
+  const deps: SpeechPlayerDeps = {
+    synthesize: (text, signal) =>
+      new Promise<Blob>((resolve, reject) => {
+        requests.push({
+          text,
+          signal,
+          resolve: () => resolve(new Blob([text])),
+          reject,
+        });
+        if (opts.failOn === text) reject(new Error('boom'));
+      }),
+    createAudio: (blob) => {
+      const audio = new FakeAudio((blob as Blob & { size: number }).size ? String(requests.at(-1)?.text) : '');
+      audios.push(audio);
+      return { audio, release: () => undefined };
+    },
+    onError: (error) => errors.push(error),
+  };
+  const player = new SpeechPlayer(deps);
+  /** Let the pending request finish and its audio start. */
+  const finishRequest = async () => {
+    const request = requests.find((r) => !('done' in r));
+    assert.ok(request, 'a request is pending');
+    Object.assign(request, { done: true });
+    request.resolve();
+    await tick();
+  };
+  const playing = () => audios.filter((audio) => audio.playing);
+  return { player, requests, audios, errors, finishRequest, playing };
+};
+
+// Sentences of one reply play in order, one at a time, never twice.
+{
+  const h = harness();
+  h.player.offer('r1', ['一。'], false);
+  await tick();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.player.getState().activeKey, 'r1');
+  assert.equal(h.player.getState().loading, true);
+  // The same sentences offered again (every streamed word) are not queued again.
+  h.player.offer('r1', ['一。'], false);
+  h.player.offer('r1', ['一。', '二。'], false);
+  await h.finishRequest();
+  assert.equal(h.playing().length, 1);
+  assert.equal(h.requests.length, 1, 'the next sentence waits for this one');
+  h.audios[0].end();
+  await tick();
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].text, '二。');
+  await h.finishRequest();
+  h.audios[1].end();
+  await tick();
+  // Not final: waits for more rather than finishing the reply.
+  assert.equal(h.player.getState().activeKey, 'r1');
+  h.player.offer('r1', ['一。', '二。', '三。'], true);
+  await tick();
+  await h.finishRequest();
+  h.audios[2].end();
+  await tick();
+  assert.deepEqual(h.requests.map((r) => r.text), ['一。', '二。', '三。']);
+  assert.equal(h.player.getState().activeKey, null);
+  // Finished replies are not read again.
+  h.player.offer('r1', ['一。', '二。', '三。'], true);
+  await tick();
+  assert.equal(h.requests.length, 3);
+}
+
+// Two members replying at once: one reply after the other, no overlap.
+{
+  const h = harness();
+  h.player.offer('a', ['A1。'], false);
+  h.player.offer('b', ['B1。', 'B2。'], true);
+  h.player.offer('a', ['A1。', 'A2。'], true);
+  const order: string[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    await tick();
+    order.push(h.requests.at(-1)!.text);
+    await h.finishRequest();
+    assert.equal(h.playing().length, 1, 'never two at once');
+    h.audios.at(-1)!.end();
+  }
+  await tick();
+  assert.deepEqual(order, ['A1。', 'A2。', 'B1。', 'B2。']);
+}
+
+// Cancel while generating: the request is aborted and its audio never plays.
+{
+  const h = harness();
+  h.player.offer('r', ['一。', '二。'], true);
+  await tick();
+  h.player.cancelAll();
+  assert.equal(h.requests[0].signal.aborted, true);
+  assert.deepEqual(h.player.getState(), { activeKey: null, loading: false });
+  h.requests[0].resolve();
+  await tick();
+  assert.equal(h.audios.length, 0, 'late audio is dropped');
+  assert.equal(h.requests.length, 1, 'the queue is cleared');
+  // A cancelled reply is not picked up again by auto-read...
+  h.player.offer('r', ['一。', '二。', '三。'], true);
+  await tick();
+  assert.equal(h.requests.length, 1);
+  // ...but can be played on request.
+  h.player.playNow('r', ['一。']);
+  await tick();
+  assert.equal(h.requests.length, 2);
+}
+
+// Cancel while playing: it stops at once and the queue is cleared.
+{
+  const h = harness();
+  h.player.offer('r', ['一。', '二。'], true);
+  h.player.offer('s', ['三。'], true);
+  await tick();
+  await h.finishRequest();
+  assert.equal(h.audios[0].playing, true);
+  h.player.cancelAll();
+  assert.equal(h.audios[0].playing, false);
+  await tick();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.player.getState().activeKey, null);
+}
+
+// A failed sentence skips the rest of that reply and reports once.
+{
+  const h = harness({ failOn: '壞。' });
+  h.player.offer('r', ['壞。', '後面。'], true);
+  h.player.offer('s', ['下一則。'], true);
+  await tick();
+  await tick();
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.requests.at(-1)!.text, '下一則。');
+}
+
+// ---- Auto-read -------------------------------------------------------------
+{
+  const reader = new AutoReader();
+  const history = [{ key: 'old', running: false, text: '舊的。' }];
+  // Off: nothing offered.
+  assert.deepEqual(reader.observe(history, false), []);
+  // Turned on: what is here is old, even a reply already running.
+  const atOn = [...history, { key: 'mid', running: true, text: '已經在跑。' }];
+  assert.deepEqual(reader.observe(atOn, true), []);
+  assert.deepEqual(reader.observe(atOn, true), []);
+  // A new reply seen running is followed until it finishes.
+  const live = [...atOn, { key: 'new', running: true, text: '新的。' }];
+  assert.deepEqual(reader.observe(live, true), [{ key: 'new', text: '新的。', final: false }]);
+  const done = [...atOn, { key: 'new', running: false, text: '新的。完成。' }];
+  assert.deepEqual(reader.observe(done, true), [{ key: 'new', text: '新的。完成。', final: true }]);
+  assert.deepEqual(reader.observe(done, true), [], 'offered once when final');
+
+  // Muted while a reply streams, then unmuted: the backlog is not read.
+  const during = [...done, { key: 'muted', running: true, text: '靜音中。' }];
+  assert.deepEqual(reader.observe(during, false), []);
+  assert.deepEqual(reader.observe(during, true), []);
+  const after = [...done, { key: 'muted', running: false, text: '靜音中。完成。' }];
+  assert.deepEqual(reader.observe(after, true), []);
+  // Replies starting after unmuting are read again.
+  const next = [...after, { key: 'next', running: true, text: '下一則。' }];
+  assert.equal(reader.observe(next, true).length, 1);
+
+  // Another chat: its history loads finished and is never read.
+  reader.reset();
+  assert.deepEqual(reader.observe([], true), []);
+  const loaded = [{ key: 'h1', running: false, text: '歷史。' }, { key: 'h2', running: false, text: '歷史。' }];
+  assert.deepEqual(reader.observe(loaded, true), []);
+}
+
+// ---- Engines: the model size is always sent; macOS uses its own route ----
+{
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, body: JSON.parse(String(init?.body)) });
+    return new Response(new Blob(['RIFF']), { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+  }) as typeof fetch;
+  try {
+    const signal = new AbortController().signal;
+    const base = { ...DEFAULT_SPEECH_SETTINGS, profileId: 'p1' };
+    await synthesizeSpeech('你好', { ...base, engine: 'macos', macosVoice: 'Flo (中文（台灣）)' }, signal);
+    await synthesizeSpeech('你好', { ...base, engine: 'voicebox-0.6B' }, signal);
+    await synthesizeSpeech('hello', { ...base, engine: 'voicebox-1.7B' }, signal);
+    assert.deepEqual(calls, [
+      { url: '/api/speech/macos', body: { text: '你好', voice: 'Flo (中文（台灣）)' } },
+      { url: '/api/voicebox/speak', body: { text: '你好', profile_id: 'p1', language: 'zh', model_size: '0.6B' } },
+      { url: '/api/voicebox/speak', body: { text: 'hello', profile_id: 'p1', language: 'en', model_size: '1.7B' } },
+    ]);
+    await assert.rejects(
+      synthesizeSpeech('hi', { ...base, profileId: '', engine: 'voicebox-0.6B' }, signal),
+      (error: { reason?: string }) => error.reason === 'no-voice',
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+console.log('speech tests passed');

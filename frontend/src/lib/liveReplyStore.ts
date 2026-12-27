@@ -83,6 +83,9 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
+/** Called whenever any run's live text changes. */
+export const subscribeLiveReplies = subscribe;
+
 /** The live send text of a run, or null when there is none to show. */
 export const useLiveReplyText = (runId: string | undefined, enabled: boolean) =>
   useSyncExternalStore(
