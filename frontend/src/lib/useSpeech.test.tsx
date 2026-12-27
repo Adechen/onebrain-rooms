@@ -16,7 +16,7 @@ Object.assign(globalThis, {
 });
 
 const { updateSpeechSettings, SPEECH_SETTINGS_KEY } = await import('./speech');
-const { useSpeech } = await import('./useSpeech');
+const { useSpeech, useSpeechTest } = await import('./useSpeech');
 type Reply = import('./useSpeech').SpeechReply;
 type Live = import('./useSpeech').LiveReplySource;
 type Deps = NonNullable<import('./useSpeech').UseSpeechOptions['deps']>;
@@ -230,6 +230,52 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   assert.equal(speech!.manualEnabled, false);
   await act(async () => speech!.toggle('old', '以前的回覆。'));
   assert.equal(fakes.requests.length, 1);
+}
+
+// 6. The settings page's test button obeys mute.
+{
+  let tester: ReturnType<typeof useSpeechTest> | null = null;
+  function TestHarness({ fakes }: { fakes: ReturnType<typeof makeFakes> }) {
+    tester = useSpeechTest(fakes.deps);
+    return null;
+  }
+  const renderTest = (fakes: ReturnType<typeof makeFakes>) =>
+    act(async () => root.render(<TestHarness key={`t${fakes.id}`} fakes={fakes} />));
+
+  // Muted: pressing Test generates nothing.
+  const muted = makeFakes();
+  await set({ muted: true, engine: 'macos' });
+  await renderTest(muted);
+  await act(async () => void tester!.start('試聽。'));
+  await settle();
+  assert.equal(muted.requests.length, 0, 'no test while muted');
+  assert.equal(tester!.testing, false);
+
+  // Muting while the test is generating: aborted, late audio never plays.
+  const generating = makeFakes();
+  await set({ muted: false });
+  await renderTest(generating);
+  await act(async () => void tester!.start('試聽。'));
+  await settle();
+  assert.equal(generating.requests.length, 1);
+  assert.equal(tester!.testing, true);
+  await set({ muted: true });
+  assert.equal(generating.requests[0].signal.aborted, true);
+  assert.equal(tester!.testing, false);
+  await finishRequest(generating, 0);
+  assert.equal(generating.audios.length, 0, 'late test audio is dropped');
+
+  // Muting while the test is playing: stops at once.
+  const playing = makeFakes();
+  await set({ muted: false });
+  await renderTest(playing);
+  await act(async () => void tester!.start('試聽。'));
+  await settle();
+  await finishRequest(playing, 0);
+  assert.equal(playing.playing().length, 1);
+  await set({ muted: true });
+  assert.equal(playing.playing().length, 0, 'test playback stops when muted');
+  assert.equal(tester!.testing, false);
 }
 
 await act(async () => root.unmount());

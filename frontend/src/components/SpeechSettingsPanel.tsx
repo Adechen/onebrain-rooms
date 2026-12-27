@@ -1,19 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Play, RefreshCw, Square } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect';
 import {
   DEFAULT_MACOS_VOICE,
-  browserAudio,
   isVoiceboxEngine,
   macosSpeechApi,
-  synthesizeSpeech,
   updateSpeechSettings,
   useSpeechSettings,
   type MacVoices,
   type SpeechEngine,
   type SpeechSettings,
 } from '@/lib/speech';
+import { useSpeechTest } from '@/lib/useSpeech';
 import { voiceboxApi, type VoiceboxLanguage, type VoiceboxStatus } from '@/lib/voicebox';
 
 type Strings = Record<'en' | 'zh' | 'tw', string>;
@@ -90,9 +89,14 @@ const STRINGS = {
   autoLang: { en: 'Auto', zh: '自动', tw: '自動' },
   test: { en: 'Test', zh: '试听', tw: '試聽' },
   testDesc: {
-    en: 'Speak a short sentence with these settings (works even when muted).',
-    zh: '用目前设置念一句话（静音时也可试听）。',
-    tw: '用目前設定念一句話（靜音時也可試聽）。',
+    en: 'Speak a short sentence with these settings.',
+    zh: '用目前设置念一句话。',
+    tw: '用目前設定念一句話。',
+  },
+  testMuted: {
+    en: 'Sound is off. Turn it on above to test.',
+    zh: '目前静音，请先在上方开启声音再试听。',
+    tw: '目前靜音，請先在上方開啟聲音再試聽。',
   },
   sample: {
     en: 'Hello, this is OneBrain reading aloud.',
@@ -126,9 +130,6 @@ export function SpeechSettingsPanel() {
   const [macVoices, setMacVoices] = useState<MacVoices | null>(null);
   const [status, setStatus] = useState<VoiceboxStatus | null>(null);
   const [checking, setChecking] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testError, setTestError] = useState<string | null>(null);
-  const testRef = useRef<{ abort: AbortController; stop: () => void } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -174,45 +175,10 @@ export function SpeechSettingsPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
-  const stopTest = useCallback(() => {
-    testRef.current?.abort.abort();
-    testRef.current?.stop();
-    testRef.current = null;
-    setTesting(false);
-  }, []);
-
-  useEffect(() => stopTest, [stopTest]);
-  // Changing the engine or voice makes a running test stale.
-  useEffect(stopTest, [stopTest, settings.engine, settings.macosVoice, settings.profileId]);
-
-  const test = async () => {
-    if (testing) {
-      stopTest();
-      return;
-    }
-    const abort = new AbortController();
-    const entry = { abort, stop: () => undefined as void };
-    testRef.current = entry;
-    setTesting(true);
-    setTestError(null);
-    try {
-      const blob = await synthesizeSpeech(s('sample'), settings, abort.signal);
-      if (testRef.current !== entry) return;
-      const { audio, release } = browserAudio(blob);
-      entry.stop = () => {
-        audio.pause();
-        release();
-      };
-      audio.addEventListener('ended', () => {
-        if (testRef.current === entry) stopTest();
-      });
-      await audio.play();
-    } catch (error) {
-      if (testRef.current !== entry) return;
-      setTestError(error instanceof Error ? error.message : String(error));
-      stopTest();
-    }
-  };
+  const speechTest = useSpeechTest();
+  const testing = speechTest.testing;
+  const testError = speechTest.error;
+  const test = () => (testing ? speechTest.stop() : speechTest.start(s('sample')));
 
   const toggleClass = (on: boolean) =>
     `relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
@@ -250,7 +216,7 @@ export function SpeechSettingsPanel() {
           .filter(Boolean)
           .join(' · ')
       : s('notConnected');
-  const canTest = voicebox ? reachable && Boolean(settings.profileId) : macVoices?.available !== false;
+  const canTest = !settings.muted && (voicebox ? reachable && Boolean(settings.profileId) : macVoices?.available !== false);
 
   return (
     <div className="settings-content-panel space-y-4">
@@ -386,7 +352,9 @@ export function SpeechSettingsPanel() {
           <div className="settings-preference-row flex items-center justify-between gap-4 px-4 py-3.5">
             <div className="min-w-0">
               <p className="settings-row-title">{s('test')}</p>
-              <p className="settings-row-description mt-1 leading-snug">{s('testDesc')}</p>
+              <p className="settings-row-description mt-1 leading-snug">
+                {settings.muted ? s('testMuted') : s('testDesc')}
+              </p>
               {testError && (
                 <p role="alert" className="mt-1 break-all text-xs text-[var(--danger)]">
                   {s('testFailed')} {testError}

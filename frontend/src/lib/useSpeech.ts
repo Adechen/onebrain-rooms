@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AutoReader,
   SpeechPlayer,
@@ -171,4 +171,69 @@ export const useSpeech = ({
     toggle,
     stop: useCallback(() => player.cancelAll(), [player]),
   };
+};
+
+/**
+ * The settings page's test button. It obeys mute like everything else: it
+ * does nothing while muted, and muting (or changing engine or voice) stops
+ * a test that is generating or playing at once; late audio is dropped.
+ */
+export const useSpeechTest = (deps?: Pick<SpeechPlayerDeps, 'synthesize' | 'createAudio'>) => {
+  const settings = useSpeechSettings();
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [testing, setTesting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = useRef<{ abort: AbortController; stop: () => void } | null>(null);
+
+  const stop = useCallback(() => {
+    const entry = current.current;
+    current.current = null;
+    if (entry) {
+      entry.abort.abort();
+      entry.stop();
+    }
+    setTesting(false);
+  }, []);
+
+  useEffect(() => stop, [stop]);
+  useEffect(() => {
+    stop();
+  }, [stop, settings.muted, settings.engine, settings.macosVoice, settings.profileId]);
+
+  const start = useCallback(
+    async (text: string) => {
+      stop();
+      if (settingsRef.current.muted) return;
+      const abort = new AbortController();
+      const entry = { abort, stop: () => undefined as void };
+      current.current = entry;
+      setTesting(true);
+      setError(null);
+      try {
+        const blob = await (deps?.synthesize ??
+          ((t: string, signal: AbortSignal) => synthesizeSpeech(t, settingsRef.current, signal)))(
+          text,
+          abort.signal,
+        );
+        if (current.current !== entry) return;
+        const { audio, release } = (deps?.createAudio ?? browserAudio)(blob);
+        entry.stop = () => {
+          audio.pause();
+          release();
+        };
+        audio.addEventListener('ended', () => {
+          if (current.current === entry) stop();
+        });
+        await audio.play();
+      } catch (err) {
+        if (current.current !== entry) return;
+        setError(err instanceof Error ? err.message : String(err));
+        stop();
+      }
+    },
+    [deps, stop],
+  );
+
+  return { muted: settings.muted, testing, error, start, stop };
 };
