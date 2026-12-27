@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   liveStructuredReplyText,
+  liveStructuredSends,
   streamingStructuredReplyFromLines,
   streamingStructuredReplyText,
 } from './streamingReply';
@@ -110,3 +111,24 @@ assert.equal(liveStructuredReplyText('```'), '');
 assert.equal(streamingStructuredReplyFromLines(['```json']), '');
 assert.equal(liveStructuredReplyText('plain text'), null);
 console.log('streamingReply fence tests passed');
+
+// The sends so far, with their recipient once it has arrived.
+assert.equal(liveStructuredSends('plain text'), null);
+assert.deepEqual(liveStructuredSends('```json\n'), []);
+assert.deepEqual(
+  liveStructuredSends('[{"type":"send","to":"codex","content":"審查"},{"type":"record","content":"x"},{"type":"send","to":"you","content":"好了，正'),
+  [
+    { to: 'codex', content: '審查', complete: true },
+    { to: 'you', content: '好了，正', complete: false },
+  ],
+);
+// The recipient written after the content is unknown until it arrives.
+assert.deepEqual(liveStructuredSends('[{"type":"send","content":"先內容","to":"yo'), [
+  { to: undefined, content: '先內容', complete: true },
+]);
+// Same pick as the reply text: the reply wins over an example before it.
+assert.deepEqual(
+  liveStructuredSends('Example: [{"type":"send","to":"codex","content":"ex"}]\n[{"type":"send","to":"you","content":"real"}]'),
+  [{ to: 'you', content: 'real', complete: true }],
+);
+console.log('streamingReply send tests passed');

@@ -76,7 +76,7 @@ export const getLiveReplyText = (runId: string | undefined) =>
 
 // The rule that picks the reply among arrays is shared with the activity
 // line path, so it lives with the other streaming parsers.
-export { liveStructuredReplyText } from './streamingReply';
+export { liveStructuredReplyText, liveStructuredSends } from './streamingReply';
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);

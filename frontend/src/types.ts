@@ -132,6 +132,8 @@ export interface Message {
   handoffReleaseOf?: string;
   /** An agent's notify/confirm send: posted to this member without waking it. */
   notifiedTo?: string;
+  /** Who an agent's protocol send was addressed to (`you` for the user). */
+  sendTo?: string;
   /** Set when the backend posted an agent-to-agent handoff without waking the target. */
   handoffHeld?: {
     reason: string;

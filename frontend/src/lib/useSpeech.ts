@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AutoReader,
+  MIN_PART_CHARS,
   SpeechPlayer,
   browserAudio,
+  isUserTarget,
+  mergeShortSentences,
   splitSentences,
   streamsSentences,
   synthesizeSpeech,
@@ -15,8 +18,10 @@ import { speakableText } from './voicebox';
 import {
   getLiveReplyText,
   liveStructuredReplyText,
+  liveStructuredSends,
   subscribeLiveReplies,
 } from './liveReplyStore';
+import type { LiveSend } from './streamingReply';
 
 const EMPTY: readonly SpeechReply[] = [];
 
@@ -29,17 +34,40 @@ export interface SpeechReply {
   runId?: string;
   /** The finished reply's text (a running one reads its live text). */
   text: string;
+  /**
+   * Who a finished protocol send went to. A run that sends to several
+   * members leaves one message per send, all with the run's key.
+   */
+  to?: string;
 }
 
 /** Where the text of a running reply comes from, as it streams. */
 export interface LiveReplySource {
   subscribe: (listener: () => void) => () => void;
-  text: (runId: string) => string | null;
+  /** With `onlyToMe`, only the sends addressed to the user. */
+  text: (runId: string, onlyToMe: boolean) => string | null;
 }
+
+/**
+ * The streaming text of the sends to the user. A send counts once its
+ * recipient has arrived, so nothing meant for another member is read first
+ * and dropped later. When the last one is complete its final sentence is
+ * closed, so it is read without waiting for the run to end.
+ */
+export const textSentToUser = (sends: readonly LiveSend[]): string => {
+  const mine = sends.filter((send) => isUserTarget(send.to));
+  const text = mine.map((send) => send.content).join('\n\n');
+  return mine.length > 0 && mine[mine.length - 1].complete ? `${text}\n` : text;
+};
 
 const liveReplies: LiveReplySource = {
   subscribe: subscribeLiveReplies,
-  text: (runId) => liveStructuredReplyText(getLiveReplyText(runId)),
+  text: (runId, onlyToMe) => {
+    const raw = getLiveReplyText(runId);
+    if (!onlyToMe) return liveStructuredReplyText(raw);
+    const sends = liveStructuredSends(raw);
+    return sends === null ? null : textSentToUser(sends);
+  },
 };
 
 export interface UseSpeechOptions {
@@ -57,18 +85,71 @@ export interface UseSpeechOptions {
   onFailure?: (reason: SpeechFailure, detail?: string) => void;
   /** Seams for tests. */
   deps?: Pick<SpeechPlayerDeps, 'synthesize' | 'createAudio'>;
+  /** See `mergeShortSentences`; tests pass 0 to read sentence by sentence. */
+  minPartChars?: number;
 }
 
-/** The parts a reply is read in: sentences for macOS, one piece otherwise. */
+/**
+ * The parts a reply is read in: sentences (short ones joined) for macOS, one
+ * piece otherwise.
+ */
 export const speechParts = (
   markdown: string,
   final: boolean,
   settings: Pick<SpeechSettings, 'engine'>,
+  minPartChars = MIN_PART_CHARS,
 ): string[] => {
   const text = speakableText(markdown);
-  if (streamsSentences(settings.engine)) return splitSentences(text, final);
+  if (streamsSentences(settings.engine)) {
+    // A line break ends a sentence, also the last one (cleaning trims it).
+    const closed = final || /\n[ \t]*$/.test(markdown);
+    return mergeShortSentences(splitSentences(text, closed), final, minPartChars);
+  }
   // Voicebox is too slow to go sentence by sentence; it reads a whole reply.
   return final && text ? [text] : [];
+};
+
+/**
+ * One entry per run, as auto-read sees it. A finished run may have left
+ * several messages (one per send) that arrive one at a time; their text is
+ * what the run streamed when that is longer, since the first message alone
+ * can replace the running card before the send to the user is saved. With
+ * `onlyToMe`, sends to other members are left out.
+ */
+const runMessages = (
+  replies: readonly SpeechReply[],
+  onlyToMe: boolean,
+  live: LiveReplySource,
+  lastLive: Map<string, string>,
+): AutoReadMessage[] => {
+  const runs = new Map<string, { running: boolean; runId?: string; texts: string[] }>();
+  for (const reply of replies) {
+    let run = runs.get(reply.key);
+    if (!run) {
+      run = { running: false, texts: [] };
+      runs.set(reply.key, run);
+    }
+    run.running ||= reply.running;
+    run.runId ??= reply.runId;
+    if (reply.running) continue;
+    if (onlyToMe && reply.to !== undefined && !isUserTarget(reply.to)) continue;
+    run.texts.push(reply.text);
+  }
+  return [...runs].map(([key, run]) => {
+    if (run.running) {
+      const text = (run.runId && live.text(run.runId, onlyToMe)) || '';
+      if (text) lastLive.set(key, text);
+      return { key, running: true, text };
+    }
+    const saved = run.texts.join('\n\n');
+    const streamed = lastLive.get(key);
+    if (!streamed) return { key, running: false, text: saved };
+    const longer =
+      Array.from(speakableText(streamed)).length > Array.from(speakableText(saved)).length
+        ? streamed
+        : saved;
+    return { key, running: false, text: longer };
+  });
 };
 
 /**
@@ -82,6 +163,7 @@ export const useSpeech = ({
   live = liveReplies,
   onFailure,
   deps,
+  minPartChars = MIN_PART_CHARS,
 }: UseSpeechOptions = {}) => {
   const settings = useSpeechSettings();
   const settingsRef = useRef(settings);
@@ -96,6 +178,7 @@ export const useSpeech = ({
           deps?.synthesize ??
           ((text, signal) => synthesizeSpeech(text, settingsRef.current, signal)),
         createAudio: deps?.createAudio ?? browserAudio,
+        rate: () => settingsRef.current.rate,
         onError: (error) => {
           const reason =
             error && typeof error === 'object' && 'reason' in error && error.reason === 'no-voice'
@@ -117,13 +200,20 @@ export const useSpeech = ({
 
   // Unmount, muting, another chat, another engine or voice: stop at once.
   useEffect(() => () => player.cancelAll(), [player]);
+  // What each followed run last streamed, kept for when it finishes (see below).
+  const lastLive = useRef(new Map<string, string>()).current;
   useEffect(() => {
     player.cancelAll();
     reader.reset();
-  }, [player, reader, scope]);
+    lastLive.clear();
+  }, [player, reader, lastLive, scope]);
+  // A different filter would change the text of a reply mid-way.
   useEffect(() => {
     player.cancelAll();
-  }, [player, settings.engine, settings.macosVoice, settings.profileId]);
+  }, [player, settings.engine, settings.macosVoice, settings.profileId, settings.onlyToMe]);
+  useEffect(() => {
+    player.refreshRate();
+  }, [player, settings.rate]);
   // Muted makes both false, so muting always lands here.
   useEffect(() => {
     if (!autoOn && !manualOn) player.cancelAll();
@@ -147,22 +237,20 @@ export const useSpeech = ({
   repliesRef.current = replies;
   useEffect(() => {
     const observe = () => {
-      const messages: AutoReadMessage[] = repliesRef.current.map((reply) => ({
-        key: reply.key,
-        running: reply.running,
-        text: reply.running ? ((reply.runId && live.text(reply.runId)) || '') : reply.text,
-      }));
+      const current = settingsRef.current;
+      const messages = runMessages(repliesRef.current, current.onlyToMe, live, lastLive);
       for (const offer of reader.observe(messages, autoOn)) {
+        if (offer.final) lastLive.delete(offer.key);
         player.offer(
           offer.key,
-          speechParts(offer.text, offer.final, settingsRef.current),
+          speechParts(offer.text, offer.final, current, minPartChars),
           offer.final,
         );
       }
     };
     observe();
     return autoOn ? live.subscribe(observe) : undefined;
-  }, [player, reader, replies, live, autoOn, scope]);
+  }, [player, reader, replies, live, lastLive, autoOn, scope, minPartChars]);
 
   const toggle = useCallback(
     (key: string, markdown: string) => {
@@ -172,11 +260,11 @@ export const useSpeech = ({
       }
       const current = settingsRef.current;
       if (current.muted || !current.manual) return;
-      const parts = speechParts(markdown, true, current);
+      const parts = speechParts(markdown, true, current, minPartChars);
       if (parts.length === 0) return;
       player.playNow(key, parts);
     },
-    [player],
+    [player, minPartChars],
   );
 
   return {
@@ -235,6 +323,7 @@ export const useSpeechTest = (deps?: Pick<SpeechPlayerDeps, 'synthesize' | 'crea
         );
         if (current.current !== entry) return;
         const { audio, release } = (deps?.createAudio ?? browserAudio)(blob);
+        audio.playbackRate = settingsRef.current.rate;
         entry.stop = () => {
           audio.pause();
           release();

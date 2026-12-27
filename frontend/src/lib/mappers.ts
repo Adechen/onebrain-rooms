@@ -219,6 +219,13 @@ export const notifiedToFromMeta = (
   return target;
 };
 
+/** The recipient of an agent's protocol send, as the agent wrote it (without `@`). */
+export const sendToFromMeta = (meta: JsonValue | undefined): string | undefined => {
+  const protocol = jsonObject(jsonObject(meta)?.protocol);
+  if (protocol?.type !== 'send' || typeof protocol.to !== 'string') return undefined;
+  return protocol.to.trim().replace(/^@+/, '') || undefined;
+};
+
 export const handoffHeldFromMeta = (
   meta: JsonValue | undefined,
   mentions?: readonly string[],
@@ -509,6 +516,7 @@ export const mapMessage = (
     // A notify/confirm send woke nobody, so it has no handoff to hold or release.
     handoffHeld: notifiedTo ? undefined : handoffHeldFromMeta(backend.meta, backend.mentions),
     notifiedTo,
+    sendTo: backend.sender_type === 'agent' ? sendToFromMeta(backend.meta) : undefined,
     handoffReleaseOf: handoffReleaseOfFromMeta(backend.meta),
     protocolRetryWithdrawn: isWithdrawnProtocolRetryMeta(backend.meta) || undefined,
     protocolRawFallback: isProtocolRawFallbackMeta(backend.meta) || undefined,

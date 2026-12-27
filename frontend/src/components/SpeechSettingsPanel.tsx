@@ -4,6 +4,7 @@ import { useWorkspace } from '@/context/WorkspaceContext';
 import { DropdownSelect, type DropdownSelectOption } from './DropdownSelect';
 import {
   DEFAULT_MACOS_VOICE,
+  SPEECH_RATES,
   SYSTEM_MACOS_VOICE,
   isVoiceboxEngine,
   macosSpeechApi,
@@ -31,6 +32,12 @@ const STRINGS = {
     zh: '默认关闭（静音）。静音时不生成也不播放任何声音。输入框旁的喇叭按钮也能切换。',
     tw: '預設關閉（靜音）。靜音時不生成也不播放任何聲音。輸入框旁的喇叭按鈕也能切換。',
   },
+  launchMute: { en: 'Muted when the app opens', zh: '每次打开 app 都先静音', tw: '每次開啟 app 都先靜音' },
+  launchMuteDesc: {
+    en: 'Sound left on stays off next time until you turn it on, so the app never starts talking at the office.',
+    zh: '就算上次开着声音，下次打开也会先静音，要用时再按喇叭开启，避免在公司一打开就出声。',
+    tw: '就算上次開著聲音，下次開啟也會先靜音，要用時再按喇叭開啟，避免在公司一打開就出聲。',
+  },
   manual: { en: 'Read-aloud button on replies', zh: '回复显示朗读按钮', tw: '回覆顯示朗讀按鈕' },
   manualDesc: {
     en: 'A speaker button next to Copy reads that reply. Code blocks are skipped; at most 5000 characters.',
@@ -42,6 +49,18 @@ const STRINGS = {
     en: 'Only new replies in the open chat, one after another. macOS speech starts at the first sentence; Voicebox waits for the whole reply.',
     zh: '只念目前对话的新回复，依序播放。macOS 语音从第一句就开始念；Voicebox 等整则回复完成才念。',
     tw: '只念目前對話的新回覆，依序播放。macOS 語音從第一句就開始念；Voicebox 等整則回覆完成才念。',
+  },
+  onlyToMe: { en: 'Only what is sent to me', zh: '只念给我的消息', tw: '只念給我的訊息' },
+  onlyToMeDesc: {
+    en: 'Auto-read skips what members send each other (reviews, handoffs). The button on each reply still reads anything.',
+    zh: '自动朗读略过成员之间互传的消息（审查、交接）。每则回复上的朗读按钮仍可念任何消息。',
+    tw: '自動朗讀略過成員之間互傳的訊息（審查、交接）。每則回覆上的朗讀按鈕仍可念任何訊息。',
+  },
+  rate: { en: 'Speed', zh: '语速', tw: '語速' },
+  rateDesc: {
+    en: 'Applies at once, also to what is playing. Tables, code, web addresses and paths are never read in full.',
+    zh: '立即生效，包括正在播放的。表格、代码、网址和路径不会整段照念。',
+    tw: '立即生效，包括正在播放的。表格、程式碼、網址和路徑不會整段照念。',
   },
   engine: { en: 'Engine', zh: '语音引擎', tw: '語音引擎' },
   engineDesc: {
@@ -249,17 +268,39 @@ export function SpeechSettingsPanel() {
           </div>
           <div className={rowClass}>
             <div className="min-w-0">
+              <p id="speech-launch-label" className="settings-row-title">{s('launchMute')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('launchMuteDesc')}</p>
+            </div>
+            <Toggle
+              id="speech-launch-label"
+              on={settings.muteOnLaunch}
+              onToggle={() => update({ muteOnLaunch: !settings.muteOnLaunch })}
+            />
+          </div>
+          <div className={rowClass}>
+            <div className="min-w-0">
               <p id="speech-manual-label" className="settings-row-title">{s('manual')}</p>
               <p className="settings-row-description mt-1 leading-snug">{s('manualDesc')}</p>
             </div>
             <Toggle id="speech-manual-label" on={settings.manual} onToggle={() => update({ manual: !settings.manual })} />
           </div>
-          <div className={`${rowClass} border-b-0`}>
+          <div className={rowClass}>
             <div className="min-w-0">
               <p id="speech-auto-label" className="settings-row-title">{s('auto')}</p>
               <p className="settings-row-description mt-1 leading-snug">{s('autoDesc')}</p>
             </div>
             <Toggle id="speech-auto-label" on={settings.auto} onToggle={() => update({ auto: !settings.auto })} />
+          </div>
+          <div className={`${rowClass} border-b-0`}>
+            <div className="min-w-0">
+              <p id="speech-only-me-label" className="settings-row-title">{s('onlyToMe')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('onlyToMeDesc')}</p>
+            </div>
+            <Toggle
+              id="speech-only-me-label"
+              on={settings.onlyToMe}
+              onToggle={() => update({ onlyToMe: !settings.onlyToMe })}
+            />
           </div>
         </div>
       </section>
@@ -362,6 +403,21 @@ export function SpeechSettingsPanel() {
               </div>
             </>
           )}
+
+          <div className={rowClass}>
+            <div className="min-w-0">
+              <p className="settings-row-title">{s('rate')}</p>
+              <p className="settings-row-description mt-1 leading-snug">{s('rateDesc')}</p>
+            </div>
+            <DropdownSelect
+              value={String(settings.rate)}
+              options={SPEECH_RATES.map((rate) => ({ id: String(rate), label: `${rate.toFixed(1)}x` }))}
+              showSearch={false}
+              placeholder={s('rate')}
+              onChange={(value) => update({ rate: Number(value) })}
+              className="w-full shrink-0 sm:w-[220px]"
+            />
+          </div>
 
           <div className="settings-preference-row flex items-center justify-between gap-4 px-4 py-3.5">
             <div className="min-w-0">

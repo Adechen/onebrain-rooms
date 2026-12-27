@@ -5,10 +5,12 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 ## [Unreleased]
 
 ### Read aloud
-- **Speaker switch next to the message box**: muted by default and remembered. Muting stops at once: playback, audio still being generated and everything queued; audio that arrives later is dropped, and nothing is generated while muted.
+- **Speaker switch next to the message box**: muted by default, and muted again each time the app opens, so sound left on at home does not follow you to the office ("Muted when the app opens" turns this off). Muting stops at once: playback, audio still being generated and everything queued; audio that arrives later is dropped, and nothing is generated while muted.
 - **Read-aloud button and auto-read, set separately** (Settings → Integrations → Read aloud): the button on each reply reads that reply. Auto-read (off by default) reads only new replies in the open chat, one reply after another; it never reads history, replies that began before it was switched on or the chat was opened, or replies that came in while muted.
 - **Three engines**: macOS speech (default voice Meijia, Taiwanese Mandarin; any installed voice can be picked) starts at the first sentence while a reply streams; Voicebox 0.6B (faster) and 1.7B (better) read in your cloned voice once a reply is complete. The chosen Voicebox model size is always sent, so Voicebox no longer switches models on its own.
 - **Siri voices and no pauses between sentences**: "System voice (incl. Siri)" uses the voice chosen in System Settings > Accessibility > Spoken Content, the only way a Siri voice can be used. The next sentence is generated while the current one plays, and the installed-voice list is cached, so sentences follow each other without a gap.
+- **Only what is sent to you, read cleanly**: auto-read skips what members send each other (reviews, handoffs), deciding while a reply streams, so nothing meant for another member is read first; the button on a reply still reads anything. Tables, commit hashes and the opening `@member` are skipped, web addresses are read as their site and file paths as their file name, and short sentences after the first are read together for fewer pauses.
+- **Speed 1.0x to 1.5x**: applies at once, also to what is playing, for both engines.
 - **Audio stays with you**: speech is rendered on the computer running OneBrain and played by the browser you are using, so on LAN access a phone plays it and the host's speaker stays silent. macOS speech gets the text on stdin and only installed voice names, with no shell; Voicebox is called on loopback only and never through a system proxy.
 
 ## [0.2.3] - 2026-12-05

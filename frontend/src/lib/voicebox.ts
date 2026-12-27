@@ -27,19 +27,53 @@ export type VoiceboxModelSize = '0.6B' | '1.7B';
 /** Same limit as the server (`MAX_SPEAK_CHARS`). */
 export const MAX_SPEAK_CHARS = 5000;
 
+const FILE_EXTENSION = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
+
+/** A file path is read as its file name: `frontend/src/lib/speech.ts` → `speech.ts`. */
+const shortenPaths = (text: string) =>
+  text.replace(
+    /(?<![\w.~/-])(~\/|\.{1,2}\/|\/)?((?:[\w.@-]+\/)+)([\w@-][\w.@-]*)/g,
+    (path: string, root: string | undefined, _dirs: string, name: string) =>
+      root || FILE_EXTENSION.test(name) ? name : path,
+  );
+
+/** A web address is read as its site: `https://www.example.com/a?b` → `example.com`. */
+const shortenUrls = (text: string) =>
+  text.replace(/\bhttps?:\/\/[^\s<>()\]]+/g, (url) => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+      return ' ';
+    }
+  });
+
 /**
- * What is worth hearing in a Markdown reply: code blocks, links, tables and
- * markup are dropped or reduced to their words, then cut to the limit.
+ * What is worth hearing in a Markdown reply: code blocks, tables, commit
+ * hashes and the `@member` a message opens with are dropped; links, web
+ * addresses and file paths are reduced to their words, site or file name;
+ * markup is removed. Then it is cut to the limit.
+ *
+ * A table row is any line that starts with `|`, so a row still streaming is
+ * left out from its first character and the sentences before and after it
+ * never shift.
  */
 export const speakableText = (markdown: string, limit = MAX_SPEAK_CHARS): string => {
-  const text = markdown
-    .replace(/```[\s\S]*?(```|$)/g, ' ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  const text = shortenPaths(
+    shortenUrls(
+      markdown
+        .replace(/```[\s\S]*?(```|$)/g, ' ')
+        .replace(/^[ \t]*\|.*$\n?/gm, '')
+        .replace(/^[ \t]*:?-{3,}[-: \t]*\|[-|: \t]*$\n?/gm, '')
+        .replace(/^[ \t]{0,3}([-*_])([ \t]*\1){2,}[ \t]*$/gm, '')
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'),
+    ),
+  )
     .replace(/<[^>]+>/g, ' ')
+    .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, ' ')
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '')
-    .replace(/^\s*\|?\s*:?-{3,}[-|:\s]*$\n?/gm, '')
+    .replace(/^[ \t]*@[\w-]+[ \t]+/gm, '')
     .replace(/\|/g, ' ')
     .replace(/(\*\*|__|~~|\*|_)(\S[\s\S]*?\S|\S)\1/g, '$2')
     .replace(/[ \t]+/g, ' ')

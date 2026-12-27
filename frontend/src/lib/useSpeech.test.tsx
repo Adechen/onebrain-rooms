@@ -16,13 +16,15 @@ Object.assign(globalThis, {
 });
 
 const { updateSpeechSettings, SPEECH_SETTINGS_KEY } = await import('./speech');
-const { useSpeech, useSpeechTest } = await import('./useSpeech');
+const { useSpeech, useSpeechTest, textSentToUser } = await import('./useSpeech');
+const { liveStructuredSends } = await import('./streamingReply');
 type Reply = import('./useSpeech').SpeechReply;
 type Live = import('./useSpeech').LiveReplySource;
 type Deps = NonNullable<import('./useSpeech').UseSpeechOptions['deps']>;
 
 class FakeAudio {
   playing = false;
+  playbackRate = 1;
   private listeners: Array<() => void> = [];
   addEventListener(_type: string, listener: () => void) {
     this.listeners.push(listener);
@@ -42,12 +44,20 @@ class FakeAudio {
 let fakesSeq = 0;
 const makeFakes = () => {
   const id = ++fakesSeq;
-  const requests: Array<{ text: string; signal: AbortSignal; resolve: () => void }> = [];
+  const requests: Array<{ text: string; signal: AbortSignal; resolve: () => void; resolved?: boolean }> = [];
   const audios: FakeAudio[] = [];
   const deps: Deps = {
     synthesize: (text, signal) =>
       new Promise<Blob>((resolve) => {
-        requests.push({ text, signal, resolve: () => resolve(new Blob([text])) });
+        const request: (typeof requests)[number] = {
+          text,
+          signal,
+          resolve: () => {
+            request.resolved = true;
+            resolve(new Blob([text]));
+          },
+        };
+        requests.push(request);
       }),
     createAudio: () => {
       const audio = new FakeAudio();
@@ -64,31 +74,74 @@ const makeFakes = () => {
     },
     text: (runId) => texts.get(runId) ?? null,
   };
+  // The real rule for protocol replies: only sends to the user, when asked.
+  const protocolLive: Live = {
+    subscribe: live.subscribe,
+    text: (runId, onlyToMe) => {
+      const sends = liveStructuredSends(texts.get(runId) ?? '');
+      if (sends === null) return null;
+      return onlyToMe
+        ? textSentToUser(sends)
+        : sends.map((send) => send.content).join('\n\n');
+    },
+  };
   const stream = (runId: string, text: string) =>
     act(async () => {
       texts.set(runId, text);
       listeners.forEach((listener) => listener());
     });
-  return { id, deps, live, requests, audios, stream, playing: () => audios.filter((a) => a.playing) };
+  return {
+    id,
+    deps,
+    live,
+    protocolLive,
+    requests,
+    audios,
+    stream,
+    playing: () => audios.filter((a) => a.playing),
+  };
 };
 
 type Speech = ReturnType<typeof useSpeech>;
 let speech: Speech | null = null;
-function Harness(props: { scope: string; replies: Reply[]; fakes: ReturnType<typeof makeFakes>; turn?: string }) {
+interface HarnessOptions {
+  /** Read live text with the real protocol rule. */
+  protocol?: boolean;
+  /** Short-sentence merging; off (0) unless a scenario tests it. */
+  minPartChars?: number;
+}
+function Harness(props: {
+  scope: string;
+  replies: Reply[];
+  fakes: ReturnType<typeof makeFakes>;
+  turn?: string;
+  options?: HarnessOptions;
+}) {
   speech = useSpeech({
     scope: props.scope,
     turnKey: props.turn ?? null,
     replies: props.replies,
-    live: props.fakes.live,
+    live: props.options?.protocol ? props.fakes.protocolLive : props.fakes.live,
     deps: props.fakes.deps,
+    minPartChars: props.options?.minPartChars ?? 0,
   });
   return null;
 }
 
 const root = createRoot(document.getElementById('root')!);
-const render = (scope: string, replies: Reply[], fakes: ReturnType<typeof makeFakes>, turn?: string) =>
+const render = (
+  scope: string,
+  replies: Reply[],
+  fakes: ReturnType<typeof makeFakes>,
+  turn?: string,
+  options?: HarnessOptions,
+) =>
   // A fresh hook per scenario (the player keeps the deps it was made with).
-  act(async () => root.render(<Harness key={fakes.id} scope={scope} replies={replies} fakes={fakes} turn={turn} />));
+  act(async () =>
+    root.render(
+      <Harness key={fakes.id} scope={scope} replies={replies} fakes={fakes} turn={turn} options={options} />,
+    ),
+  );
 const settle = () =>
   act(async () => {
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
@@ -97,6 +150,20 @@ const set = (patch: Parameters<typeof updateSpeechSettings>[0]) => act(async () 
 const finishRequest = async (fakes: ReturnType<typeof makeFakes>, index: number) => {
   await act(async () => fakes.requests[index].resolve());
   await settle();
+};
+/** Generate and play to the end everything queued; the texts generated. */
+const drain = async (fakes: ReturnType<typeof makeFakes>) => {
+  for (let round = 0; round < 30; round += 1) {
+    const pending = fakes.requests.filter((r) => !r.resolved && !r.signal.aborted);
+    const playing = fakes.playing();
+    if (pending.length === 0 && playing.length === 0) break;
+    await act(async () => {
+      pending.forEach((r) => r.resolve());
+      playing.forEach((a) => a.end());
+    });
+    await settle();
+  }
+  return fakes.requests.filter((r) => !r.signal.aborted).map((r) => r.text);
 };
 
 window.localStorage.removeItem(SPEECH_SETTINGS_KEY);
@@ -325,6 +392,123 @@ for (const engine of ['macos', 'voicebox-0.6B'] as const) {
     ['新的回答。'],
     engine + ': only the new answer is read',
   );
+}
+
+// 9. Only what is sent to the user: sends to other members are skipped while
+//    the reply streams (a send counts once its recipient has arrived), and
+//    the whole send to the user is read even when the run's first saved
+//    message is the one to another member.
+{
+  const fakes = makeFakes();
+  const opts = { protocol: true };
+  await set({ muted: false, auto: true, engine: 'macos', onlyToMe: true });
+  await render('chat-9', history, fakes, 'u1', opts);
+  const running: Reply[] = [...history, { key: 'r9', running: true, runId: 'r9', text: '' }];
+  await render('chat-9', running, fakes, 'u1', opts);
+  const toCodex = '{"type":"send","to":"codex","content":"請審查 5e547c7。第二點。"}';
+  const toYou = '{"type":"send","to":"you","content":"已完成。最後一句沒有句號"}';
+  const late = '{"type":"send","content":"收件人寫在後面。","to":"you"}';
+  await fakes.stream('r9', `[${toCodex},{"type":"send","to":"you","content":"已完成。最後`);
+  await settle();
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['已完成。'], 'the send to codex is not read');
+  await fakes.stream('r9', `[${toCodex},${toYou},{"type":"send","content":"收件人寫在後面。"`);
+  await settle();
+  // A complete send's last sentence is read without waiting for the run to end.
+  assert.deepEqual(await drain(fakes), ['已完成。', '最後一句沒有句號']);
+  assert.ok(
+    !fakes.requests.some((r) => r.text.includes('收件人')),
+    'a send is not read before its recipient arrives',
+  );
+  await fakes.stream('r9', `[${toCodex},${toYou},${late},{"type":"conclusion","content":"完成"}]`);
+  // The saved messages arrive one at a time; the first is the one to codex.
+  const firstSaved: Reply[] = [
+    ...history,
+    { key: 'r9', running: false, runId: 'r9', to: 'codex', text: '@codex 請審查 5e547c7。第二點。' },
+  ];
+  await render('chat-9', firstSaved, fakes, 'u1', opts);
+  const allSaved: Reply[] = [
+    ...firstSaved,
+    { key: 'r9', running: false, runId: 'r9', to: 'you', text: '@you 已完成。最後一句沒有句號' },
+    { key: 'r9', running: false, runId: 'r9', to: 'you', text: '@you 收件人寫在後面。' },
+  ];
+  await render('chat-9', allSaved, fakes, 'u1', opts);
+  assert.deepEqual(await drain(fakes), ['已完成。', '最後一句沒有句號', '收件人寫在後面。']);
+
+  // Without a stream to go by (it was missed), the saved recipients decide.
+  const unstreamed: Reply[] = [...allSaved, { key: 'r12', running: true, runId: 'r12', text: '' }];
+  await render('chat-9', unstreamed, fakes, 'u1', opts);
+  const unstreamedSaved: Reply[] = [
+    ...allSaved,
+    { key: 'r12', running: false, runId: 'r12', to: 'codex', text: '@codex 給審查者。' },
+    { key: 'r12', running: false, runId: 'r12', to: 'you', text: '@you 給你的。' },
+  ];
+  await render('chat-9', unstreamedSaved, fakes, 'u1', opts);
+  assert.deepEqual((await drain(fakes)).slice(3), ['給你的。']);
+
+  // Turned off: everything the run sends is read.
+  await set({ onlyToMe: false });
+  const next: Reply[] = [...unstreamedSaved, { key: 'r10', running: true, runId: 'r10', text: '' }];
+  await render('chat-9', next, fakes, 'u2', opts);
+  await fakes.stream('r10', `[${toCodex}`);
+  await settle();
+  assert.equal(fakes.requests.at(-1)!.text, '請審查 。', 'sends to members are read when the filter is off');
+  await set({ onlyToMe: true });
+}
+
+// 9b. With short sentences joined, the send to the user's short last group
+//     is still read when the run's first saved message is to another member.
+{
+  const fakes = makeFakes();
+  const opts = { protocol: true, minPartChars: 16 };
+  await set({ muted: false, auto: true, engine: 'macos', onlyToMe: true });
+  await render('chat-9b', history, fakes, 'u1', opts);
+  await render('chat-9b', [...history, { key: 'r13', running: true, runId: 'r13', text: '' }], fakes, 'u1', opts);
+  await fakes.stream(
+    'r13',
+    '[{"type":"send","to":"you","content":"開頭。這是一句足夠長的中間句子喔對吧。短尾。"},{"type":"send","to":"codex","content":"審查"}]',
+  );
+  await render(
+    'chat-9b',
+    [...history, { key: 'r13', running: false, runId: 'r13', to: 'codex', text: '@codex 審查' }],
+    fakes,
+    'u1',
+    opts,
+  );
+  assert.deepEqual(await drain(fakes), ['開頭。', '這是一句足夠長的中間句子喔對吧。', '短尾。']);
+}
+
+// 10. Speed applies to new audio and at once to what is playing.
+{
+  const fakes = makeFakes();
+  await set({ muted: false, auto: false, manual: true, engine: 'macos', rate: 1.3 });
+  await render('chat-10', history, fakes);
+  await act(async () => speech!.toggle('old', '以前的回覆。'));
+  await finishRequest(fakes, 0);
+  assert.equal(fakes.audios[0].playbackRate, 1.3);
+  await set({ rate: 1.5 });
+  assert.equal(fakes.audios[0].playbackRate, 1.5, 'the playing audio speeds up');
+  await set({ rate: 1 });
+}
+
+// 11. Short sentences are read together, except the first; a reply still
+//     streaming keeps a short last group until more comes.
+{
+  const fakes = makeFakes();
+  const opts = { minPartChars: 16 };
+  await set({ muted: false, auto: true, engine: 'macos' });
+  await render('chat-11', history, fakes, 'u1', opts);
+  const running: Reply[] = [...history, { key: 'r11', running: true, runId: 'r11', text: '' }];
+  await render('chat-11', running, fakes, 'u1', opts);
+  await fakes.stream('r11', '好。短句一。短句二。');
+  await settle();
+  assert.deepEqual(fakes.requests.map((r) => r.text), ['好。'], 'the first sentence goes alone, at once');
+  await fakes.stream('r11', '好。短句一。短句二。這一句比較長一點點了。結尾。');
+  const finished: Reply[] = [
+    ...history,
+    { key: 'r11', running: false, runId: 'r11', text: '好。短句一。短句二。這一句比較長一點點了。結尾。' },
+  ];
+  await render('chat-11', finished, fakes, 'u1', opts);
+  assert.deepEqual(await drain(fakes), ['好。', '短句一。 短句二。 這一句比較長一點點了。', '結尾。']);
 }
 
 // 6. The settings page's test button obeys mute.

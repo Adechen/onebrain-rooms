@@ -1829,6 +1829,7 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
           running: Boolean(message.isAgentRunning),
           runId: message.runId,
           text: message.replyText ?? message.text,
+          to: message.sendTo,
         })),
     [messages],
   );

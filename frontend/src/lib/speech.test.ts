@@ -7,7 +7,10 @@ import {
   LEGACY_VOICEBOX_SETTINGS_KEY,
   SPEECH_SETTINGS_KEY,
   SpeechPlayer,
+  applyLaunchMute,
+  isUserTarget,
   loadSpeechSettings,
+  mergeShortSentences,
   parseSpeechSettings,
   splitSentences,
   synthesizeSpeech,
@@ -20,6 +23,14 @@ assert.equal(DEFAULT_SPEECH_SETTINGS.muted, true, 'muted by default');
 assert.equal(DEFAULT_SPEECH_SETTINGS.auto, false, 'auto-read off by default');
 assert.equal(DEFAULT_SPEECH_SETTINGS.engine, 'macos');
 assert.equal(DEFAULT_SPEECH_SETTINGS.macosVoice, 'Meijia');
+assert.equal(DEFAULT_SPEECH_SETTINGS.muteOnLaunch, true, 'muted again on launch by default');
+assert.equal(DEFAULT_SPEECH_SETTINGS.onlyToMe, true, 'only sends to the user by default');
+assert.equal(DEFAULT_SPEECH_SETTINGS.rate, 1);
+// Speed is kept between 1 and 1.5, in steps of 0.1.
+assert.equal(parseSpeechSettings('{"rate":1.27}').rate, 1.3);
+assert.equal(parseSpeechSettings('{"rate":3}').rate, 1.5);
+assert.equal(parseSpeechSettings('{"rate":0.5}').rate, 1);
+assert.equal(parseSpeechSettings('{"rate":"fast"}').rate, 1);
 assert.deepEqual(parseSpeechSettings(null), DEFAULT_SPEECH_SETTINGS);
 assert.deepEqual(parseSpeechSettings('[1]'), DEFAULT_SPEECH_SETTINGS);
 assert.deepEqual(
@@ -49,6 +60,18 @@ assert.deepEqual(loadSpeechSettings(storage), {
 });
 assert.ok(store.has(SPEECH_SETTINGS_KEY));
 
+// Opening the app mutes again, unless the user opted out.
+applyLaunchMute(storage);
+assert.equal(loadSpeechSettings(storage).muted, true, 'sound left on is off after launch');
+updateSpeechSettings({ muted: false, muteOnLaunch: false }, storage);
+applyLaunchMute(storage);
+assert.equal(loadSpeechSettings(storage).muted, false, 'opted out: stays on');
+updateSpeechSettings({ muteOnLaunch: true }, storage);
+
+// Recipients that mean the user.
+assert.ok(isUserTarget('you') && isUserTarget('@You') && isUserTarget(' user '));
+assert.ok(!isUserTarget('codex') && !isUserTarget(undefined) && !isUserTarget('yours'));
+
 // ---- Sentences -------------------------------------------------------------
 assert.deepEqual(splitSentences('第一句。第二句！還沒', false), ['第一句。', '第二句！']);
 assert.deepEqual(splitSentences('第一句。第二句！還沒', true), ['第一句。', '第二句！', '還沒']);
@@ -58,6 +81,25 @@ assert.deepEqual(splitSentences('Pin 3.', false), []);
 assert.deepEqual(splitSentences('Pin 3.', true), ['Pin 3.']);
 assert.deepEqual(splitSentences('「好的。」接著\n下一行', true), ['「好的。」', '接著', '下一行']);
 assert.deepEqual(splitSentences('  ', true), []);
+
+// Short sentences are joined, except the first; parts never change once
+// complete, so a streaming reply's parts only grow.
+assert.deepEqual(mergeShortSentences(['好。', '一。', '二。', '這是一句足夠長的句子了吧。'], true, 10), [
+  '好。',
+  '一。 二。 這是一句足夠長的句子了吧。',
+]);
+assert.deepEqual(mergeShortSentences(['好。', '一。', '二。'], false, 10), ['好。'], 'a short last group waits');
+assert.deepEqual(mergeShortSentences(['好。', '一。', '二。'], true, 10), ['好。', '一。 二。'], 'and is read at the end');
+assert.deepEqual(mergeShortSentences(['好。', '一。'], true, 0), ['好。', '一。'], '0 turns merging off');
+{
+  const sentences = ['開頭。', '短。', '這一句比較長，超過門檻。', '又短。', '最後一句也夠長了喔對。'];
+  let previous: string[] = [];
+  for (let n = 1; n <= sentences.length; n += 1) {
+    const parts = mergeShortSentences(sentences.slice(0, n), false, 8);
+    assert.deepEqual(parts.slice(0, previous.length), previous, 'earlier parts never change');
+    previous = parts;
+  }
+}
 
 // ---- Player ----------------------------------------------------------------
 const tick = async () => {

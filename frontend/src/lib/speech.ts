@@ -34,6 +34,15 @@ export interface SpeechSettings {
   manual: boolean;
   /** New replies in the open chat are read as they arrive. */
   auto: boolean;
+  /**
+   * Back to muted each time the app opens, whatever was left on, so sound
+   * turned on at home stays off at the office until asked for.
+   */
+  muteOnLaunch: boolean;
+  /** Auto-read only what members send to the user, not their talk among themselves. */
+  onlyToMe: boolean;
+  /** Playback speed, 1 to 1.5. */
+  rate: number;
 }
 
 export const SPEECH_ENGINES: readonly SpeechEngine[] = ['macos', 'voicebox-0.6B', 'voicebox-1.7B'];
@@ -45,6 +54,7 @@ export const SPEECH_SETTINGS_KEY = 'onebrain.speech';
 export const LEGACY_VOICEBOX_SETTINGS_KEY = 'onebrain.voicebox';
 const SETTINGS_EVENT = 'onebrain:speech-settings';
 const LANGUAGES: readonly VoiceboxLanguage[] = ['auto', 'zh', 'en', 'ja', 'ko'];
+export const SPEECH_RATES: readonly number[] = [1, 1.1, 1.2, 1.3, 1.4, 1.5];
 
 export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
   muted: true,
@@ -54,6 +64,14 @@ export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
   language: 'auto',
   manual: true,
   auto: false,
+  muteOnLaunch: true,
+  onlyToMe: true,
+  rate: 1,
+};
+
+const parseRate = (value: unknown): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_SPEECH_SETTINGS.rate;
+  return Math.round(Math.min(1.5, Math.max(1, value)) * 10) / 10;
 };
 
 type SettingsStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -108,6 +126,9 @@ export const parseSpeechSettings = (raw: string | null, legacyRaw: string | null
       : 'auto',
     manual: bool('manual'),
     auto: bool('auto'),
+    muteOnLaunch: bool('muteOnLaunch'),
+    onlyToMe: bool('onlyToMe'),
+    rate: parseRate(value.rate),
   };
 };
 
@@ -139,6 +160,12 @@ export const updateSpeechSettings = (
   return next;
 };
 
+/** Called once when the app opens: mute again unless the user opted out. */
+export const applyLaunchMute = (storage: SettingsStorage | null = defaultStorage()) => {
+  const settings = loadSpeechSettings(storage);
+  if (settings.muteOnLaunch && !settings.muted) updateSpeechSettings({ muted: true }, storage);
+};
+
 /** The saved settings, kept current across components and tabs. */
 export const useSpeechSettings = (): SpeechSettings => {
   const [settings, setSettings] = useState(loadSpeechSettings);
@@ -161,6 +188,10 @@ export const voiceboxModelSize = (engine: SpeechEngine): VoiceboxModelSize =>
 
 /** macOS speech is fast enough to start on the first sentence. */
 export const streamsSentences = (engine: SpeechEngine) => engine === 'macos';
+
+/** Whether a send's recipient is the user (`you`, or its aliases). */
+export const isUserTarget = (to: string | undefined | null) =>
+  typeof to === 'string' && ['you', 'user'].includes(to.trim().replace(/^@+/, '').toLowerCase());
 
 // ---------------------------------------------------------------------------
 // Engines
@@ -249,6 +280,38 @@ export const splitSentences = (text: string, final: boolean): string[] => {
   return sentences;
 };
 
+/** Sentences shorter than this are read together with the next ones. */
+export const MIN_PART_CHARS = 16;
+
+/**
+ * Fewer, longer parts: after the first sentence (kept alone so reading starts
+ * at once), short sentences are joined with the ones after until a part is
+ * at least `min` characters. A part never changes once it is complete, so
+ * the parts of a streaming reply only grow; while it streams (`final`
+ * false) a short last group waits for more.
+ */
+export const mergeShortSentences = (
+  sentences: readonly string[],
+  final: boolean,
+  min = MIN_PART_CHARS,
+): string[] => {
+  if (min <= 0 || sentences.length <= 1) return [...sentences];
+  const parts = [sentences[0]];
+  let group: string[] = [];
+  let size = 0;
+  for (const sentence of sentences.slice(1)) {
+    group.push(sentence);
+    size += Array.from(sentence).length;
+    if (size >= min) {
+      parts.push(group.join(' '));
+      group = [];
+      size = 0;
+    }
+  }
+  if (final && group.length > 0) parts.push(group.join(' '));
+  return parts;
+};
+
 // ---------------------------------------------------------------------------
 // Playback queue
 // ---------------------------------------------------------------------------
@@ -258,12 +321,15 @@ export interface SpeechAudio {
   addEventListener: (type: 'ended' | 'error', listener: () => void) => void;
   play: () => Promise<void>;
   pause: () => void;
+  playbackRate?: number;
 }
 
 export interface SpeechPlayerDeps {
   synthesize: (text: string, signal: AbortSignal) => Promise<Blob>;
   createAudio: (blob: Blob) => { audio: SpeechAudio; release: () => void };
   onError?: (error: unknown) => void;
+  /** Playback speed, read for each part (and by `refreshRate`). */
+  rate?: () => number;
 }
 
 export const browserAudio: SpeechPlayerDeps['createAudio'] = (blob) => {
@@ -401,6 +467,12 @@ export class SpeechPlayer {
     return { blob: this.deps.synthesize(track.parts[index], signal), abort: null };
   }
 
+  /** The speed changed: apply it to what is playing now too. */
+  refreshRate() {
+    const audio = this.current?.audio;
+    if (audio && this.deps.rate) audio.playbackRate = this.deps.rate();
+  }
+
   /** Read one reply now, dropping whatever was playing or queued. */
   playNow(key: string, parts: readonly string[]) {
     this.cancelAll();
@@ -466,6 +538,7 @@ export class SpeechPlayer {
       const blob = await source.blob;
       if (generation !== this.generation) return;
       const { audio, release } = this.deps.createAudio(blob);
+      if (this.deps.rate) audio.playbackRate = this.deps.rate();
       current.audio = audio;
       current.release = release;
       const ended = new Promise<void>((resolve) => {

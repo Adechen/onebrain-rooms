@@ -201,21 +201,61 @@ const arrayEnd = (text: string, start: number): number => {
  * (`last_separate_protocol_array`), so the kept reply is the one that streamed.
  */
 export const liveStructuredReplyText = (text: string): string | null => {
-  let found: string | null = null;
-  let best: string | null = null;
+  const start = liveReplyArrayStart(text);
+  if (start === 'fence') return '';
+  return start === null ? null : streamingStructuredReplyText(text.slice(start));
+};
+
+/**
+ * Where the kept protocol array starts (see `liveStructuredReplyText`):
+ * its index, 'fence' while only a json fence has arrived, null when the text
+ * is not a protocol reply.
+ */
+const liveReplyArrayStart = (text: string): number | 'fence' | null => {
+  let found: number | null = null;
+  let best: number | null = null;
   let candidateEnd = 0;
   for (const match of text.matchAll(PROTOCOL_OPENING)) {
     const start = text.indexOf('[', match.index);
     if (start < candidateEnd) continue;
     const reply = streamingStructuredReplyText(text.slice(start));
-    if (reply) best = reply;
-    found ??= reply;
+    if (reply) best = start;
+    if (found === null && reply !== null) found = start;
     const end = arrayEnd(text, start);
     if (end < 0) break;
     candidateEnd = end;
   }
   // Only the fence has arrived (a json fence, no `[` yet): a protocol reply
   // with nothing to show, not plain text to fall back to.
-  if (found === null && FENCE_ONLY.test(text) && text.trim().length > 0) return '';
+  if (found === null && FENCE_ONLY.test(text) && text.trim().length > 0) return 'fence';
   return best ?? found;
+};
+
+export interface LiveSend {
+  /** The recipient, once its value has fully arrived. */
+  to?: string;
+  content: string;
+  /** The content's closing quote has arrived. */
+  complete: boolean;
+}
+
+/**
+ * The `send` items so far of a streamed protocol reply, picked by the same
+ * rule as `liveStructuredReplyText`; null if it is not one. Read-aloud uses
+ * this to keep only what is sent to the user while the reply streams.
+ */
+export const liveStructuredSends = (text: string): LiveSend[] | null => {
+  const start = liveReplyArrayStart(text);
+  if (start === 'fence') return [];
+  if (start === null) return null;
+  return readPartialItems(text, start + 1)
+    .filter((item) => item.type?.complete && item.type.value === 'send')
+    .map((item) => {
+      const content = contentOf(item);
+      return {
+        to: item.to?.complete ? item.to.value : undefined,
+        content: content?.value ?? '',
+        complete: content?.complete ?? false,
+      };
+    });
 };

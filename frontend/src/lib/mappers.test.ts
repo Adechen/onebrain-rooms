@@ -21,6 +21,7 @@ import {
   mapSessionAgentsToMembers,
   handoffReleaseOfFromMeta,
   notifiedToFromMeta,
+  sendToFromMeta,
   monogramFromName,
   renderKeyMask,
 } from './mappers';
@@ -427,6 +428,12 @@ eq('confirm names its member', notifiedToFromMeta(sendMeta(' Confirm ', '@codex'
 eq('a request is a handoff', notifiedToFromMeta(sendMeta('request'), []), undefined);
 eq('a notify that woke its target (old row)', notifiedToFromMeta(sendMeta('notify'), ['codex']), undefined);
 eq('a notify to the user', notifiedToFromMeta(sendMeta('notify', 'you'), []), undefined);
+
+// Every send keeps its recipient, so read-aloud can keep only those to the user.
+eq('send recipient', sendToFromMeta(sendMeta('request', '@you')), 'you');
+eq('send recipient to a member', sendToFromMeta(sendMeta('notify')), 'codex');
+eq('no protocol, no recipient', sendToFromMeta({ run_id: 'r' }), undefined);
+eq('mapped onto agent messages', mapMessage({ ...agentMsg, meta: sendMeta('reply', 'you') }, { now }).sendTo, 'you');
 
 // A notice sent while the user spoke has no handoff to hold or pass on by hand.
 const heldSend = (intent: string, mentions: string[]) =>
