@@ -67,7 +67,10 @@ import {
   FilePlus,
   Focus,
   Forward,
+  Loader2,
+  Volume2,
 } from "lucide-react";
+import { useReadAloud } from "@/lib/voicebox";
 import { ResourceStateNotice } from "@/components/ResourceState";
 import { ScrollArea } from "@/components/ScrollArea";
 import { lazyPage } from "@/components/lazy/lazyPage";
@@ -1817,6 +1820,17 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
     }
   };
 
+  const readAloud = useReadAloud((reason, detail) => {
+    showToast(
+      reason === "no-voice"
+        ? t("message.readAloudNoVoice")
+        : detail
+          ? `${t("message.readAloudFailed")}: ${detail}`
+          : t("message.readAloudFailed"),
+      "error",
+    );
+  });
+
   const handleCopyAgentMessage = async (messageId: string, text: string) => {
     try {
       if (!navigator.clipboard) {
@@ -3080,6 +3094,42 @@ export const FreeChatWorkspace: React.FC<FreeChatWorkspaceProps> = ({
                         <Copy className="h-3 w-3" />
                       )}
                     </button>
+                    {readAloud.enabled && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void readAloud.toggle(
+                            msg.id,
+                            msg.replyText ?? msg.text,
+                          );
+                        }}
+                        className={`flex h-6 w-6 items-center justify-center rounded-sm transition hover:bg-[var(--surface-2)] ${
+                          readAloud.activeId === msg.id
+                            ? "text-[var(--primary)]"
+                            : "text-[var(--ink-tertiary)] hover:text-[var(--ink-subtle)]"
+                        }`}
+                        title={t(
+                          readAloud.activeId === msg.id
+                            ? "message.readAloudStop"
+                            : "message.readAloud",
+                        )}
+                        aria-label={t(
+                          readAloud.activeId === msg.id
+                            ? "message.readAloudStop"
+                            : "message.readAloud",
+                        )}
+                        aria-pressed={readAloud.activeId === msg.id}
+                      >
+                        {readAloud.activeId === msg.id && readAloud.loading ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : readAloud.activeId === msg.id ? (
+                          <Square className="h-3 w-3 fill-current" />
+                        ) : (
+                          <Volume2 className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(event) => {

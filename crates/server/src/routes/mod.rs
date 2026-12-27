@@ -30,6 +30,7 @@ pub mod scratch;
 pub mod tags;
 mod untrusted_file;
 pub mod version;
+pub mod voicebox;
 pub mod workflow;
 
 /// The app router. LAN access is not remembered across restarts; the
@@ -88,6 +89,7 @@ pub(crate) fn application(deployment: DeploymentImpl) -> Router {
         .merge(push::router())
         .merge(mcp_secrets::router())
         .merge(admin::router())
+        .merge(voicebox::router())
         .nest("/images", images::routes())
         .layer(ValidateRequestHeaderLayer::custom(
             middleware::validate_origin,

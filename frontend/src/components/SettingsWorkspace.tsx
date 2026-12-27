@@ -4,6 +4,7 @@ import { ProjectDenyRulesSettings } from "./ProjectDenyRulesSettings";
 import { ContextEconomySettings } from "./ContextEconomySettings";
 import { DailyTokenAlertSettings } from "./DailyTokenAlertSettings";
 import { RecallAutoSyncSettings } from "./RecallAutoSyncSettings";
+import { VoiceboxSettings } from "./VoiceboxSettings";
 import { PushNotificationSettings } from "./PushNotificationSettings";
 import type React from 'react';
 import { useEffect, useState } from 'react';
@@ -21,6 +22,7 @@ import {
   CircleArrowUp,
   Cpu,
   CreditCard,
+  AudioLines,
   FlaskConical,
   FolderOpen,
   Github,
@@ -1336,6 +1338,9 @@ export const SettingsWorkspace: React.FC = () => {
           </div>
         );
 
+      case 'voicebox':
+        return <VoiceboxSettings />;
+
       case 'shortcuts':
         return (
           <div className="settings-content-panel space-y-4">
@@ -1364,6 +1369,7 @@ export const SettingsWorkspace: React.FC = () => {
       shield: <ShieldCheck {...iconProps} />,
       keyboard: <Keyboard {...iconProps} />,
       flask: <FlaskConical {...iconProps} />,
+      audio: <AudioLines {...iconProps} />,
     };
     return icons[icon] ?? <SlidersHorizontal {...iconProps} />;
   };

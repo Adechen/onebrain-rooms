@@ -474,6 +474,7 @@ export const mockSettingsOptions: SettingsOptionsMock = {
     {
       section: 'Integrations',
       items: [
+        { id: 'voicebox', label: 'Voicebox', icon: 'audio' },
         { id: 'github', label: 'GitHub', icon: 'github', disabled: true },
         { id: 'apikeys', label: 'API keys', icon: 'key', disabled: true },
       ],
