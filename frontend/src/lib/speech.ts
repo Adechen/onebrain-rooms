@@ -464,6 +464,17 @@ export class AutoReader {
   private followed = new Set<string>();
   private armed = false;
 
+  /**
+   * The user sent a new message: replies followed so far belong to the old
+   * turn, even those that have not said a full sentence yet (a member still
+   * thinking, or Voicebox waiting for the whole reply), so they are never
+   * offered again. Replies that start after this are followed as usual.
+   */
+  newTurn() {
+    for (const key of this.followed) this.skipped.add(key);
+    this.followed.clear();
+  }
+
   /** A new chat: forget everything. */
   reset() {
     this.skipped.clear();

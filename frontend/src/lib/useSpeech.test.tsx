@@ -280,6 +280,51 @@ const history: Reply[] = [{ key: 'old', running: false, text: '以前的回覆�
   assert.equal(fakes.playing().length, 1, 'a re-render with the same turn keeps reading');
 }
 
+// 8. A new message also drops old replies that have not been read yet:
+//    still thinking (macOS, no full sentence) or waiting to be complete
+//    (Voicebox), including a second member still thinking.
+for (const engine of ['macos', 'voicebox-0.6B'] as const) {
+  const fakes = makeFakes();
+  await set({ muted: false, auto: true, engine, profileId: 'p1' });
+  await render('chat-8', history, fakes, 'u1');
+  const first = [
+    ...history,
+    { key: 'a1', running: true, runId: 'a1', text: '' },
+    { key: 'b1', running: true, runId: 'b1', text: '' },
+  ];
+  await render('chat-8', first, fakes, 'u1');
+  // a1 has half a sentence (macOS) or is not complete (Voicebox); b1 is silent.
+  await fakes.stream('a1', engine === 'macos' ? '還在想' : '一句完整的話。還在');
+  await settle();
+  assert.equal(fakes.requests.length, 0, engine + ': nothing to read yet');
+
+  // The user sends u2; a new reply starts.
+  const second = [...first, { key: 'a2', running: true, runId: 'a2', text: '' }];
+  await render('chat-8', second, fakes, 'u2');
+  // The old replies finish after the new turn began.
+  await fakes.stream('a1', '還在想的舊回答。');
+  await fakes.stream('b1', '另一位的舊回答。');
+  const finishedOld = [
+    ...history,
+    { key: 'a1', running: false, runId: 'a1', text: '還在想的舊回答。' },
+    { key: 'b1', running: false, runId: 'b1', text: '另一位的舊回答。' },
+    { key: 'a2', running: true, runId: 'a2', text: '' },
+  ];
+  await render('chat-8', finishedOld, fakes, 'u2');
+  await fakes.stream('a2', '新的回答。');
+  const done = [
+    ...finishedOld.slice(0, -1),
+    { key: 'a2', running: false, runId: 'a2', text: '新的回答。' },
+  ];
+  await render('chat-8', done, fakes, 'u2');
+  await settle();
+  assert.deepEqual(
+    fakes.requests.map((r) => r.text),
+    ['新的回答。'],
+    engine + ': only the new answer is read',
+  );
+}
+
 // 6. The settings page's test button obeys mute.
 {
   let tester: ReturnType<typeof useSpeechTest> | null = null;

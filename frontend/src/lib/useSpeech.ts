@@ -135,8 +135,9 @@ export const useSpeech = ({
   useEffect(() => {
     if (turnRef.current === turnKey) return;
     turnRef.current = turnKey;
+    reader.newTurn();
     player.cancelAll();
-  }, [player, turnKey]);
+  }, [player, reader, turnKey]);
 
   // Auto-read: offer the new replies' sentences as they grow. Live text
   // streams outside React, so it is followed here without re-rendering the

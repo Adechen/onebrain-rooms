@@ -254,6 +254,20 @@ const harness = (opts: { failOn?: string } = {}) => {
   assert.deepEqual(reader.observe(loaded, true), []);
 }
 
+// A new turn drops followed replies that have not said anything yet.
+{
+  const reader = new AutoReader();
+  reader.observe([], true);
+  const thinking = [{ key: 'old', running: true, text: '' }];
+  assert.deepEqual(reader.observe(thinking, true), [{ key: 'old', text: '', final: false }]);
+  reader.newTurn();
+  const later = [
+    { key: 'old', running: false, text: '舊回答。' },
+    { key: 'new', running: true, text: '新回答。' },
+  ];
+  assert.deepEqual(reader.observe(later, true), [{ key: 'new', text: '新回答。', final: false }]);
+}
+
 // ---- Engines: the model size is always sent; macOS uses its own route ----
 {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
