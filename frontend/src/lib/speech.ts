@@ -143,22 +143,107 @@ export const loadSpeechSettings = (storage: SettingsStorage | null = defaultStor
   }
 };
 
-/** Where settings are kept besides this page's storage (the server). */
+/**
+ * Where settings are kept besides this page's storage: the server, in
+ * scopes. Most settings are shared; mute and the launch mute belong to the
+ * device (the desktop app, or a browser on LAN access), so a phone that
+ * turns sound on never makes the Mac start out loud at the office.
+ */
+export type SpeechSettingsScope = 'shared' | 'desktop' | 'lan';
+
 export interface SpeechSettingsRemote {
-  load: () => Promise<unknown>;
-  save: (settings: SpeechSettings) => Promise<unknown>;
+  load: (scope: SpeechSettingsScope) => Promise<unknown>;
+  save: (scope: SpeechSettingsScope, values: Record<string, unknown>) => Promise<unknown>;
 }
 
 export const speechSettingsApi: SpeechSettingsRemote = {
-  load: async () => handleApiResponse<unknown>(await makeRequest('/api/speech/settings')),
-  save: async (settings) =>
+  load: async (scope) =>
+    handleApiResponse<unknown>(await makeRequest(`/api/speech/settings/${scope}`)),
+  save: async (scope, values) =>
     handleApiResponse<unknown>(
-      await makeRequest('/api/speech/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+      await makeRequest(`/api/speech/settings/${scope}`, { method: 'PUT', body: JSON.stringify(values) }),
     ),
+};
+
+const DEVICE_FIELDS: readonly (keyof SpeechSettings)[] = ['muted', 'muteOnLaunch'];
+const SHARED_FIELDS = (Object.keys(DEFAULT_SPEECH_SETTINGS) as (keyof SpeechSettings)[]).filter(
+  (key) => !DEVICE_FIELDS.includes(key),
+);
+
+const pick = (value: unknown, keys: readonly (keyof SpeechSettings)[]): Record<string, unknown> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const source = value as Record<string, unknown>;
+  return Object.fromEntries(keys.filter((key) => key in source).map((key) => [key, source[key]]));
+};
+
+const isObject = (value: unknown) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+export const deviceScope = (): SpeechSettingsScope =>
+  typeof window !== 'undefined' && '__TAURI__' in window ? 'desktop' : 'lan';
+
+/**
+ * Saves to one scope run one at a time, newest wins: a change made while a
+ * save is in flight waits, and only the latest waiting values are sent, so
+ * the server never ends up with an older value than the page.
+ */
+const saveQueues = new Map<SpeechSettingsScope, { pending: Record<string, unknown> | null; done: Promise<void> | null }>();
+
+const queueSave = (server: SpeechSettingsRemote, scope: SpeechSettingsScope, values: Record<string, unknown>) => {
+  let queue = saveQueues.get(scope);
+  if (!queue) {
+    queue = { pending: null, done: null };
+    saveQueues.set(scope, queue);
+  }
+  queue.pending = values;
+  if (queue.done) return;
+  const run = queue;
+  run.done = (async () => {
+    while (run.pending) {
+      const next = run.pending;
+      run.pending = null;
+      try {
+        await server.save(scope, next);
+      } catch {
+        // Kept on this page; the next change saves again.
+      }
+    }
+    run.done = null;
+  })();
+};
+
+/** Tests: wait until every queued save has been sent. */
+export const flushSpeechSettingsSaves = async () => {
+  while ([...saveQueues.values()].some((queue) => queue.done)) {
+    await Promise.all([...saveQueues.values()].map((queue) => queue.done));
+  }
 };
 
 /** Set by `initSpeechSettings`: every change is also saved there. */
 let remote: SpeechSettingsRemote | null = null;
+/** Changes made while the saved settings are still loading. */
+let changedWhileLoading: Partial<SpeechSettings> | null = null;
+
+const saveScopes = (
+  server: SpeechSettingsRemote,
+  settings: SpeechSettings,
+  which: { shared: boolean; device: boolean },
+) => {
+  if (which.shared) queueSave(server, 'shared', pick(settings, SHARED_FIELDS));
+  if (which.device) queueSave(server, deviceScope(), pick(settings, DEVICE_FIELDS));
+};
+
+function persistChange(patch: Partial<SpeechSettings>, next: SpeechSettings) {
+  if (changedWhileLoading) {
+    Object.assign(changedWhileLoading, patch);
+    return;
+  }
+  if (!remote) return;
+  const keys = Object.keys(patch) as (keyof SpeechSettings)[];
+  saveScopes(remote, next, {
+    shared: keys.some((key) => SHARED_FIELDS.includes(key)),
+    device: keys.some((key) => DEVICE_FIELDS.includes(key)),
+  });
+}
 
 /** Save a change on top of what is saved (two quick changes keep both). */
 export const updateSpeechSettings = (
@@ -171,7 +256,7 @@ export const updateSpeechSettings = (
   } catch {
     // Storage full or blocked: the change still applies to this page.
   }
-  remote?.save(next).catch(() => undefined);
+  persistChange(patch, next);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: next }));
   }
@@ -188,28 +273,48 @@ export const applyLaunchMute = (storage: SettingsStorage | null = defaultStorage
  * Called once when the app opens, after the launch mute. The desktop app's
  * server takes a new port on every launch, so this page's storage starts
  * empty each time; the settings saved on the server are loaded into it
- * (the first time, the ones here are saved there instead). Then the launch
- * mute applies again, and from now on every change is saved on the server.
+ * (a scope with nothing saved yet gets the ones here). Changes made while
+ * loading win over what was loaded and are saved. Then the launch mute
+ * applies again, unless the user already set sound while loading.
  */
 export const initSpeechSettings = async (
   server: SpeechSettingsRemote = speechSettingsApi,
   storage: SettingsStorage | null = defaultStorage(),
 ) => {
+  const changed: Partial<SpeechSettings> = {};
+  changedWhileLoading = changed;
+  let shared: unknown;
+  let device: unknown;
+  let reachable = true;
   try {
-    const saved = await server.load();
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-      // Checked field by field whenever it is read.
-      storage?.setItem(SPEECH_SETTINGS_KEY, JSON.stringify(saved));
-    } else {
-      await server.save(loadSpeechSettings(storage));
-    }
+    [shared, device] = await Promise.all([server.load('shared'), server.load(deviceScope())]);
   } catch {
-    // Server unreachable: keep what this page has.
+    reachable = false;
+  }
+  changedWhileLoading = null;
+  const merged = {
+    ...loadSpeechSettings(storage),
+    ...pick(shared, SHARED_FIELDS),
+    ...pick(device, DEVICE_FIELDS),
+    ...changed,
+  };
+  try {
+    // Checked field by field whenever it is read.
+    storage?.setItem(SPEECH_SETTINGS_KEY, JSON.stringify(merged));
+  } catch {
+    // Storage blocked: this page keeps its defaults.
   }
   remote = server;
-  // Mutes (and saves that) unless opted out; tells open screens either way.
   const settings = loadSpeechSettings(storage);
-  if (settings.muteOnLaunch && !settings.muted) {
+  const changedKeys = Object.keys(changed) as (keyof SpeechSettings)[];
+  if (reachable) {
+    saveScopes(server, settings, {
+      shared: !isObject(shared) || changedKeys.some((key) => SHARED_FIELDS.includes(key)),
+      device: !isObject(device) || changedKeys.some((key) => DEVICE_FIELDS.includes(key)),
+    });
+  }
+  // Mutes (and saves that) unless opted out; tells open screens either way.
+  if (!('muted' in changed) && settings.muteOnLaunch && !settings.muted) {
     updateSpeechSettings({ muted: true }, storage);
   } else if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: settings }));
@@ -219,6 +324,7 @@ export const initSpeechSettings = async (
 /** Tests only: stop saving to the server. */
 export const resetSpeechSettingsRemote = () => {
   remote = null;
+  changedWhileLoading = null;
 };
 
 /** The saved settings, kept current across components and tabs. */

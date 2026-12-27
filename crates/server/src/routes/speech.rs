@@ -16,6 +16,7 @@ use std::{
 use axum::{
     Json, Router,
     body::Body,
+    extract::Path,
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -40,7 +41,10 @@ pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/speech/macos/voices", get(voices))
         .route("/speech/macos", post(speak))
-        .route("/speech/settings", get(get_settings).put(put_settings))
+        .route(
+            "/speech/settings/{scope}",
+            get(get_settings).put(put_settings),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -52,12 +56,24 @@ pub fn router() -> Router<DeploymentImpl> {
 // so the web view sees a new origin with empty storage and the settings
 // (voice, speed, auto-read) were lost on each restart. The server keeps the
 // object as the page sent it; the page checks every field when it reads it.
+// Most settings are shared; mute belongs to the device (`desktop` for the
+// app, `lan` for browsers on LAN access), each in its own file.
 
-const SETTINGS_FILE: &str = "speech-settings.json";
+const SETTINGS_SCOPES: [&str; 3] = ["shared", "desktop", "lan"];
 const MAX_SETTINGS_BYTES: usize = 4096;
 
-fn settings_path() -> PathBuf {
-    utils::assets::asset_dir().join(SETTINGS_FILE)
+fn settings_file(scope: &str) -> Result<String, ApiError> {
+    if SETTINGS_SCOPES.contains(&scope) {
+        Ok(format!("speech-settings-{scope}.json"))
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "Unknown settings scope: {scope}"
+        )))
+    }
+}
+
+fn settings_path(scope: &str) -> Result<PathBuf, ApiError> {
+    Ok(utils::assets::asset_dir().join(settings_file(scope)?))
 }
 
 /// The saved settings object, or None when nothing (valid) was saved yet.
@@ -97,13 +113,21 @@ async fn write_settings(path: &std::path::Path, bytes: &[u8]) -> Result<(), ApiE
     Ok(())
 }
 
-async fn get_settings() -> Json<ApiResponse<Option<Value>>> {
-    Json(ApiResponse::success(read_settings(&settings_path()).await))
+async fn get_settings(
+    Path(scope): Path<String>,
+) -> Result<Json<ApiResponse<Option<Value>>>, ApiError> {
+    Ok(Json(ApiResponse::success(
+        read_settings(&settings_path(&scope)?).await,
+    )))
 }
 
-async fn put_settings(Json(value): Json<Value>) -> Result<Json<ApiResponse<()>>, ApiError> {
+async fn put_settings(
+    Path(scope): Path<String>,
+    Json(value): Json<Value>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    let path = settings_path(&scope)?;
     let bytes = checked_settings(&value)?;
-    write_settings(&settings_path(), &bytes).await?;
+    write_settings(&path, &bytes).await?;
     Ok(Json(ApiResponse::success(())))
 }
 
@@ -341,7 +365,7 @@ mod tests {
     async fn settings_round_trip_and_bad_input() {
         let dir = std::env::temp_dir().join(format!("onebrain-speech-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(SETTINGS_FILE);
+        let path = dir.join(settings_file("shared").unwrap());
 
         assert_eq!(read_settings(&path).await, None, "nothing saved yet");
         let value = serde_json::json!({"muted": false, "auto": true, "rate": 1.2});
@@ -363,6 +387,15 @@ mod tests {
         std::fs::write(&path, b"[1,2]").unwrap();
         assert_eq!(read_settings(&path).await, None);
         std::fs::remove_dir_all(&dir).unwrap();
+
+        // Only the known scopes map to a file; nothing else reaches the disk.
+        assert_eq!(
+            settings_file("desktop").unwrap(),
+            "speech-settings-desktop.json"
+        );
+        for scope in ["../x", "other", "", "shared/../lan"] {
+            assert!(settings_file(scope).is_err(), "{scope}");
+        }
     }
 
     const SAMPLE: &str = "Albert              en_US    # Hello! My name is Albert.\n\

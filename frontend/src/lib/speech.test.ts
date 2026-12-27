@@ -8,6 +8,7 @@ import {
   SPEECH_SETTINGS_KEY,
   SpeechPlayer,
   applyLaunchMute,
+  flushSpeechSettingsSaves,
   initSpeechSettings,
   resetSpeechSettingsRemote,
   isUserTarget,
@@ -71,7 +72,8 @@ assert.equal(loadSpeechSettings(storage).muted, false, 'opted out: stays on');
 updateSpeechSettings({ muteOnLaunch: true }, storage);
 
 // Settings saved on the server survive the new, empty storage of each
-// launch (the desktop app's server takes a new port every time).
+// launch (the desktop app's server takes a new port every time). Outside
+// the desktop app (here) the device scope is `lan`.
 {
   const makeStore = () => {
     const map = new Map<string, string>();
@@ -81,59 +83,145 @@ updateSpeechSettings({ muteOnLaunch: true }, storage);
       setItem: (key: string, value: string) => void map.set(key, value),
     };
   };
-  const makeServer = (saved: unknown, failLoad = false) => {
-    const saves: Array<Record<string, unknown>> = [];
+  type Scope = 'shared' | 'desktop' | 'lan';
+  /** A server whose loads wait for `release()` and whose saves complete on demand. */
+  const makeServer = (saved: Partial<Record<Scope, unknown>>, opts: { failLoad?: boolean; holdSaves?: boolean } = {}) => {
+    const stored: Partial<Record<Scope, Record<string, unknown>>> = {};
+    const sent: Array<{ scope: Scope; values: Record<string, unknown>; finish: () => void }> = [];
+    let release = () => undefined as void;
+    const loaded = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     return {
-      saves,
-      load: async () => {
-        if (failLoad) throw new Error('offline');
-        return saved;
+      stored,
+      sent,
+      release: () => release(),
+      load: async (scope: Scope) => {
+        await loaded;
+        if (opts.failLoad) throw new Error('offline');
+        return saved[scope] ?? null;
       },
-      save: async (settings: object) => {
-        saves.push({ ...settings });
-      },
+      save: (scope: Scope, values: Record<string, unknown>) =>
+        new Promise<void>((resolve) => {
+          const finish = () => {
+            stored[scope] = values;
+            resolve();
+          };
+          sent.push({ scope, values, finish });
+          if (!opts.holdSaves) finish();
+        }),
     };
   };
+  const init = async (server: ReturnType<typeof makeServer>, store: ReturnType<typeof makeStore>) => {
+    const done = initSpeechSettings(server, store);
+    server.release();
+    await done;
+    await flushSpeechSettingsSaves();
+  };
 
-  // Saved settings are loaded; the launch mute still applies and is saved.
-  const launch = makeStore();
-  const server = makeServer({ muted: false, auto: true, macosVoice: 'system', rate: 1.3, engine: 'bogus' });
-  await initSpeechSettings(server, launch);
-  const loaded = loadSpeechSettings(launch);
-  assert.equal(loaded.auto, true, 'auto-read is kept across launches');
-  assert.equal(loaded.macosVoice, 'system');
-  assert.equal(loaded.rate, 1.3);
-  assert.equal(loaded.engine, 'macos', 'fields are checked when read');
-  assert.equal(loaded.muted, true, 'muted again on launch');
-  assert.equal(server.saves.at(-1)?.muted, true, 'and saved muted');
-  // Every later change is saved on the server too.
-  updateSpeechSettings({ rate: 1.5 }, launch);
-  assert.equal(server.saves.at(-1)?.rate, 1.5);
-  resetSpeechSettingsRemote();
+  // Saved settings are loaded; the launch mute still applies and is saved
+  // to this device only. Device fields found in the shared scope are ignored.
+  {
+    const launch = makeStore();
+    const server = makeServer({
+      shared: { auto: true, macosVoice: 'system', rate: 1.3, engine: 'bogus', muted: false, muteOnLaunch: false },
+      lan: { muted: false },
+    });
+    await init(server, launch);
+    const loaded = loadSpeechSettings(launch);
+    assert.equal(loaded.auto, true, 'auto-read is kept across launches');
+    assert.equal(loaded.macosVoice, 'system');
+    assert.equal(loaded.rate, 1.3);
+    assert.equal(loaded.engine, 'macos', 'fields are checked when read');
+    assert.equal(loaded.muteOnLaunch, true, 'the launch mute is per device');
+    assert.equal(loaded.muted, true, 'muted again on launch');
+    assert.deepEqual(server.stored.lan, { muted: true, muteOnLaunch: true }, 'saved muted, on this device');
+    assert.equal(server.stored.shared, undefined, 'shared settings untouched');
+    // Later changes go to their scope only.
+    updateSpeechSettings({ rate: 1.5 }, launch);
+    await flushSpeechSettingsSaves();
+    assert.equal((server.stored as Record<string, Record<string, unknown> | undefined>).shared?.rate, 1.5);
+    assert.ok(!('muted' in (server.stored.shared ?? {})), 'mute is never shared');
+    resetSpeechSettingsRemote();
+  }
 
-  // Opted out of the launch mute: sound stays as it was left.
-  const optedOut = makeStore();
-  const keepOn = makeServer({ muted: false, muteOnLaunch: false });
-  await initSpeechSettings(keepOn, optedOut);
-  assert.equal(loadSpeechSettings(optedOut).muted, false);
-  assert.equal(keepOn.saves.length, 0, 'nothing to save');
-  resetSpeechSettingsRemote();
+  // Opted out of the launch mute on this device: sound stays as left.
+  {
+    const store = makeStore();
+    const server = makeServer({ shared: { auto: true }, lan: { muted: false, muteOnLaunch: false } });
+    await init(server, store);
+    assert.equal(loadSpeechSettings(store).muted, false);
+    assert.equal(server.sent.length, 0, 'nothing to save');
+    resetSpeechSettingsRemote();
+  }
 
   // Nothing on the server yet: this page's settings are saved there.
-  const first = makeStore();
-  first.setItem(SPEECH_SETTINGS_KEY, JSON.stringify({ auto: true, muted: true }));
-  const empty = makeServer(null);
-  await initSpeechSettings(empty, first);
-  assert.equal(empty.saves[0]?.auto, true);
-  resetSpeechSettingsRemote();
+  {
+    const store = makeStore();
+    store.setItem(SPEECH_SETTINGS_KEY, JSON.stringify({ auto: true, muted: true }));
+    const server = makeServer({});
+    await init(server, store);
+    assert.equal(server.stored.shared?.auto, true);
+    assert.deepEqual(server.stored.lan, { muted: true, muteOnLaunch: true });
+    resetSpeechSettingsRemote();
+  }
 
   // Server unreachable: the page keeps its own settings, muted.
-  const offline = makeStore();
-  offline.setItem(SPEECH_SETTINGS_KEY, JSON.stringify({ auto: true, muted: false }));
-  await initSpeechSettings(makeServer(null, true), offline);
-  assert.equal(loadSpeechSettings(offline).auto, true);
-  assert.equal(loadSpeechSettings(offline).muted, true);
-  resetSpeechSettingsRemote();
+  {
+    const store = makeStore();
+    store.setItem(SPEECH_SETTINGS_KEY, JSON.stringify({ auto: true, muted: false }));
+    const server = makeServer({}, { failLoad: true });
+    await init(server, store);
+    assert.equal(loadSpeechSettings(store).auto, true);
+    assert.equal(loadSpeechSettings(store).muted, true);
+    resetSpeechSettingsRemote();
+  }
+
+  // Changes made while loading win over what loads, and are saved; sound
+  // turned on while loading is not muted again.
+  {
+    const store = makeStore();
+    const server = makeServer({ shared: { auto: false, rate: 1 }, lan: { muted: true, muteOnLaunch: true } });
+    const done = initSpeechSettings(server, store);
+    updateSpeechSettings({ auto: true, rate: 1.3 }, store);
+    updateSpeechSettings({ muted: false }, store);
+    server.release();
+    await done;
+    await flushSpeechSettingsSaves();
+    const settings = loadSpeechSettings(store);
+    assert.equal(settings.auto, true, 'auto-read set while loading is kept');
+    assert.equal(settings.rate, 1.3, 'speed set while loading is kept');
+    assert.equal(settings.muted, false, 'sound turned on while loading stays on');
+    assert.equal(server.stored.shared?.auto, true);
+    assert.equal(server.stored.shared?.rate, 1.3);
+    assert.equal(server.stored.lan?.muted, false);
+    resetSpeechSettingsRemote();
+  }
+
+  // Quick changes: one save at a time, and only the newest waiting one is
+  // sent, so the server never keeps an older speed than the page.
+  {
+    const store = makeStore();
+    const server = makeServer({ shared: { rate: 1 }, lan: { muted: true, muteOnLaunch: true } }, { holdSaves: true });
+    const done = initSpeechSettings(server, store);
+    server.release();
+    await done;
+    updateSpeechSettings({ rate: 1.1 }, store);
+    updateSpeechSettings({ rate: 1.2 }, store);
+    updateSpeechSettings({ rate: 1.4 }, store);
+    const shared = () => server.sent.filter((save) => save.scope === 'shared');
+    assert.equal(shared().length, 1, 'one save in flight');
+    shared()[0].finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(shared().length, 2, 'then the newest waiting one');
+    assert.equal(shared()[1].values.rate, 1.4);
+    shared()[1].finish();
+    await flushSpeechSettingsSaves();
+    assert.equal(server.stored.shared?.rate, 1.4);
+    assert.equal(loadSpeechSettings(store).rate, 1.4);
+    resetSpeechSettingsRemote();
+  }
 }
 
 // Recipients that mean the user.
