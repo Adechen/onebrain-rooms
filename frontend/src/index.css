@@ -4342,3 +4342,10 @@ html[data-keyboard-viewport="on"] .ot-app-scale-viewport {
     font-size: 16px !important;
   }
 }
+
+/* Nobody sees the desktop window while others cover it (lib/windowCovered). */
+html[data-window-covered] *,
+html[data-window-covered] *::before,
+html[data-window-covered] *::after {
+  animation-play-state: paused !important;
+}

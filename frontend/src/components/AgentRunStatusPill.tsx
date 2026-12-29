@@ -1,5 +1,6 @@
 import React from "react";
 import { ThinkingOrb } from "thinking-orbs";
+import { useWindowCovered } from "@/lib/windowCovered";
 
 interface AgentRunStatusPillProps {
   label?: string;
@@ -16,6 +17,7 @@ export const AgentRunStatusPill: React.FC<AgentRunStatusPillProps> = ({
       state="solving"
       size={20}
       speed={speed}
+      paused={useWindowCovered()}
       className="shrink-0"
     />
     <span className="whitespace-nowrap font-mono text-[11px]">{label}</span>

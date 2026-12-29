@@ -64,6 +64,7 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 
 ### Fixes
 - **Members get your own tools**: your shell's PATH now comes before Finder's, so `python3` is the one you installed and not the older system one.
+- **Chat keeps drawing after being covered (macOS)**: OneBrain is no longer suspended while other windows cover it. This avoids the likely cause of a rare freeze after uncovering the window, where typing and sending still worked but nothing was drawn or scrolled until a restart; the freeze itself has not been reproduced. Endless animations, such as the one on a running reply, pause while the window is covered.
 - **Updates are off in this build**, so an upstream release cannot replace it.
 - **Safer defaults**: the local API accepts only this computer unless LAN access is on, pages have a content security policy, user files are sandboxed and installer downloads are verified.
 

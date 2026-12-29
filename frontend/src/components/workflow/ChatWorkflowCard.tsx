@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useAppTranslation } from '@/hooks/useAppTranslation';
+import { useWindowCovered } from '@/lib/windowCovered';
 import { motion } from 'framer-motion';
 import type { WorkflowCardData } from '@/lib/api';
 import { AgentActivityPanel } from '@/components/AgentActivityPanel';
@@ -67,7 +68,9 @@ function getStepProgress(steps: WorkflowCardStep[]) {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
-function GeneratingPlanAnimation({ label }: { label?: string }) {
+export function GeneratingPlanAnimation({ label }: { label?: string }) {
+  const covered = useWindowCovered();
+  const text = label ?? 'Generating workflow plan';
   const nodes = [
     { label: 'Goal', x: 28, y: 56 },
     { label: 'Steps', x: 138, y: 30 },
@@ -80,6 +83,17 @@ function GeneratingPlanAnimation({ label }: { label?: string }) {
     'M162 36 C192 44 218 52 248 56',
     'M272 56 C296 48 316 40 338 40',
   ];
+
+  // framer-motion does not stop with the CSS animations. The height stays the
+  // same, so the chat does not move while nobody sees it.
+  if (covered) {
+    return (
+      <div className="flex flex-col items-center py-2">
+        <div className="h-28" />
+        <div className="text-[13px]">{text}...</div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col items-center py-2">
@@ -187,7 +201,7 @@ function GeneratingPlanAnimation({ label }: { label?: string }) {
       </div>
 
       <div className="text-[13px] font-medium text-[var(--primary)]">
-        {label ?? 'Generating workflow plan'}
+        {text}
         <motion.span
           animate={{ opacity: [0, 1, 0] }}
           transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}

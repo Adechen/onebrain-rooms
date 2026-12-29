@@ -20,6 +20,8 @@ use tauri::{
 
 mod backend_lifecycle;
 #[cfg(target_os = "macos")]
+mod macos_occlusion;
+#[cfg(target_os = "macos")]
 mod macos_reopen;
 mod update;
 
@@ -533,6 +535,8 @@ fn main() {
                     window.set_decorations(false)?;
                     apply_windows_corner_preference(&window);
                 }
+                #[cfg(target_os = "macos")]
+                macos_occlusion::keep_drawing_when_covered(&window);
                 apply_default_webview_zoom(&window);
                 wait_for_backend_then_navigate(window, port, backend_ready);
             }

@@ -68,6 +68,7 @@ extern "C" fn reopen(_: &Object, _: Sel, _: *mut Object, visible: BOOL) -> BOOL 
     {
         match WindowBuilder::from_config(app, config.clone()).build() {
             Ok(window) => {
+                super::macos_occlusion::keep_drawing_when_covered(&window);
                 super::apply_default_webview_zoom(&window);
                 // The startup failure dialog only watches the first launch, so a
                 // reopened window gets its own unobserved ready flag.

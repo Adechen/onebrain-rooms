@@ -8,6 +8,7 @@ import {
 } from '@phosphor-icons/react';
 import { LoaderCircle, SkipForward } from 'lucide-react';
 import { useAppTranslation } from '@/hooks/useAppTranslation';
+import { useWindowCovered } from '@/lib/windowCovered';
 import { motion } from 'framer-motion';
 import type { WorkflowCardData, WorkflowCardLoopData } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -436,6 +437,24 @@ function flattenEdges(
     }
   }
   return elements;
+}
+
+/** Gone while covered: framer-motion does not stop with the CSS animations. */
+export function RunningStepBar() {
+  if (useWindowCovered()) return null;
+  return (
+    <div className="absolute bottom-0 left-0 right-0 h-[2px] overflow-hidden rounded-b-lg">
+      <motion.div
+        className="h-full bg-[#5E6AD2] w-1/3"
+        animate={{ x: ['-100%', '300%'] }}
+        transition={{
+          duration: 2,
+          repeat: Infinity,
+          ease: 'linear',
+        }}
+      />
+    </div>
+  );
 }
 
 export function WorkflowGraphBoard({
@@ -906,19 +925,7 @@ export function WorkflowGraphBoard({
               {step?.title ?? dataNode.data.title}
             </div>
 
-            {status === 'running' && (
-              <div className="absolute bottom-0 left-0 right-0 h-[2px] overflow-hidden rounded-b-lg">
-                <motion.div
-                  className="h-full bg-[#5E6AD2] w-1/3"
-                  animate={{ x: ['-100%', '300%'] }}
-                  transition={{
-                    duration: 2,
-                    repeat: Infinity,
-                    ease: 'linear',
-                  }}
-                />
-              </div>
-            )}
+            {status === 'running' && <RunningStepBar />}
 
             {(canRetryStep || canSkipStep) && (
               <div className="absolute -bottom-3 right-3 z-50 flex items-center gap-1">
