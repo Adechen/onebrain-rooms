@@ -6,6 +6,7 @@ import { BOARD_COLUMNS, boardCards, countEntries, type BoardCard } from '@/lib/w
 import { plainItemText } from '@/lib/workList';
 import type { WorkBoard } from '../../../shared/types';
 
+/** Also stated in the page's introduction (`board.intro`). */
 const POLL_MS = 15_000;
 
 /**

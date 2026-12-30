@@ -708,7 +708,7 @@
   "build.cancelled": "📦 `{commit}{dirty}`에서의 패키지 생성을 {duration} 후 중지했습니다.",
   "board.rail": "보드",
   "board.title": "작업 보드",
-  "board.intro": "모든 채팅의 작업을 한곳에서 봅니다. 보기 전용이며 카드를 클릭하면 해당 채팅이 열립니다. 업데이트해도 멤버를 깨우지 않고 토큰도 쓰지 않습니다.",
+  "board.intro": "모든 채팅의 작업을 한곳에서 봅니다. 보기 전용이며 카드를 클릭하면 해당 채팅이 열립니다. 열려 있는 동안 15초마다 자동으로 업데이트되며, 멤버를 깨우지 않고 토큰도 쓰지 않습니다.",
   "board.updated": "{time} 업데이트",
   "board.loadFailed": "보드를 업데이트하지 못했습니다: {error}",
   "board.empty": "없음",

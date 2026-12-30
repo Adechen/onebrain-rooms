@@ -708,7 +708,7 @@
   "build.cancelled": "📦 El empaquetado desde `{commit}{dirty}` se detuvo tras {duration}.",
   "board.rail": "Tablero",
   "board.title": "Tablero de trabajo",
-  "board.intro": "El trabajo de todos los chats en un solo lugar. Solo lectura: haz clic en una tarjeta para abrir su chat. Actualizarlo no despierta a ningún miembro ni usa tokens.",
+  "board.intro": "El trabajo de todos los chats en un solo lugar. Solo lectura: haz clic en una tarjeta para abrir su chat. Mientras está abierto se actualiza cada 15 segundos, sin despertar a ningún miembro ni usar tokens.",
   "board.updated": "Actualizado {time}",
   "board.loadFailed": "No se pudo actualizar el tablero: {error}",
   "board.empty": "Nada",

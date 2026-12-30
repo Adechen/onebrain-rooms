@@ -708,7 +708,7 @@
   "build.cancelled": "📦 L'empaquetage depuis `{commit}{dirty}` a été arrêté après {duration}.",
   "board.rail": "Tableau",
   "board.title": "Tableau de travail",
-  "board.intro": "Le travail de toutes les discussions au même endroit. Lecture seule : cliquez sur une carte pour ouvrir sa discussion. La mise à jour ne réveille aucun membre et ne consomme aucun token.",
+  "board.intro": "Le travail de toutes les discussions au même endroit. Lecture seule : cliquez sur une carte pour ouvrir sa discussion. Ouvert, il se met à jour toutes les 15 secondes, sans réveiller de membre ni consommer de tokens.",
   "board.updated": "Mis à jour à {time}",
   "board.loadFailed": "Impossible de mettre à jour le tableau : {error}",
   "board.empty": "Rien",

@@ -309,8 +309,9 @@ body[data-mode="paper"] .paper-rail-person[data-status="i"] .agent-character-ima
 .ui-work-list-items li[data-status="doing"] :is(svg, small) { color: var(--primary); }
 .ui-work-list-items li[data-status="blocked"] :is(svg, small) { color: #c77700; }
 
-/* Work board: every chat's work by state. Columns wrap when there is no room. */
-.ui-board { max-width: none; }
+/* Work board: every chat's work by state. The results, by far the most, get
+   a row of their own below the four states. */
+.ui-board { max-width: none; container-type: inline-size; }
 .ui-board h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
 .ui-board ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .ui-board li { min-width: 0; }
@@ -318,8 +319,12 @@ body[data-mode="paper"] .paper-rail-person[data-status="i"] .agent-character-ima
 .ui-board-refresh small { color: var(--ink-tertiary); font-size: 12px; }
 .ui-board-error { margin: 0; color: var(--danger); font-size: 13px; }
 .ui-board .ui-board-lists { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
-.ui-board-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); align-items: start; gap: 12px; }
-.ui-board-columns > section { min-width: 0; padding: 12px; border-radius: 12px; background: var(--surface-2); }
+.ui-board-columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 12px; }
+@container (max-width: 860px) { .ui-board-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 460px) { .ui-board-columns { grid-template-columns: minmax(0, 1fr); } }
+.ui-board-columns > section { min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface-2); }
+.ui-board-columns > section[data-column="results"] { grid-column: 1 / -1; }
+.ui-board-columns > section[data-column="results"] > ul { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); align-items: start; }
 .ui-board-columns > section > p { margin: 0; color: var(--ink-tertiary); font-size: 12px; }
 .ui-board-columns > section[data-column="needsYou"][data-busy] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning, #c98a1b) 60%, transparent); }
 .ui-board-card { display: grid; gap: 8px; width: 100%; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-1); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }

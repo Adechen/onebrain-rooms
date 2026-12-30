@@ -708,7 +708,7 @@
   "build.cancelled": "📦 Package build from `{commit}{dirty}` was stopped after {duration}.",
   "board.rail": "Board",
   "board.title": "Work board",
-  "board.intro": "The work of every chat in one place. Look only: click a card to open its chat. Updating it wakes no member and uses no tokens.",
+  "board.intro": "The work of every chat in one place. Look only: click a card to open its chat. It updates every 15 seconds while open, without waking a member or using tokens.",
   "board.updated": "Updated {time}",
   "board.loadFailed": "Could not update the board: {error}",
   "board.empty": "Nothing",

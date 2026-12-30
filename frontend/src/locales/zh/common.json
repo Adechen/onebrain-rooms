@@ -708,7 +708,7 @@
   "build.cancelled": "📦 从 `{commit}{dirty}` 的打包已在 {duration} 后停止。",
   "board.rail": "看板",
   "board.title": "工作看板",
-  "board.intro": "集中查看所有群的工作状况。只供查看，点卡片会打开该群。更新时不会唤醒成员，也不消耗 token。",
+  "board.intro": "集中查看所有群的工作状况。只供查看，点卡片会打开该群。看板开着时每 15 秒自动更新，不会唤醒成员，也不消耗 token。",
   "board.updated": "更新于 {time}",
   "board.loadFailed": "看板更新失败：{error}",
   "board.empty": "没有项目",
