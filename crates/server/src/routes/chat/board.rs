@@ -358,7 +358,8 @@ fn add_work_list(lists: &mut Vec<BoardWorkList>, session_id: Uuid, list: WorkLis
 }
 
 /// `schedules` come next run first. A schedule keeps the file it was set up
-/// for, which need not be the list its chat shows now.
+/// for, which need not be the list its chat shows now. Another chat may still
+/// show that file, but the schedule stays with the chat it runs in.
 fn place_schedules(
     schedules: Vec<ChatSchedule>,
     groups: &mut [BoardGroup],
@@ -375,9 +376,11 @@ fn place_schedules(
         else {
             continue;
         };
-        let list = lists
-            .iter_mut()
-            .find(|list| schedule.work_list_file.is_some() && list.file == schedule.work_list_file);
+        let list = lists.iter_mut().find(|list| {
+            schedule.work_list_file.is_some()
+                && list.file == schedule.work_list_file
+                && list.session_ids.contains(&schedule.session_id)
+        });
         match list {
             Some(list) => {
                 list.next_run_at.get_or_insert(next_run_at);
@@ -836,6 +839,62 @@ mod tests {
         assert_eq!(
             group(&board, "paused")["todos"].as_array().unwrap().len(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_stays_with_its_chat_when_another_shows_the_file() {
+        let pool = pool().await;
+        let work = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = work.path().join(name);
+            std::fs::write(&path, "- [ ] a\n").unwrap();
+            path.display().to_string()
+        };
+        let (a, b) = (file("A.md"), file("B.md"));
+        let moved = chat(&pool, "moved", Some(work.path()), "active").await;
+        let stayed = chat(&pool, "stayed", Some(work.path()), "active").await;
+        let show = async |chat: Uuid, path: &str| {
+            db::models::chat_work_list::ChatWorkList::set_path(&pool, chat, Some(path))
+                .await
+                .unwrap();
+        };
+        sqlx::query(
+            "INSERT INTO chat_schedules (id, session_id, title, prompt, kind, misfire, \
+             work_list_file, enabled, next_run_at) \
+             VALUES (?1, ?2, 'for A', 'p', 'every', 'skip', ?3, 1, ?4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(moved)
+        .bind(&a)
+        .bind(Utc::now() + chrono::Duration::hours(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+        show(moved, &b).await;
+        show(stayed, &a).await;
+
+        let shown = board(&pool).await;
+        let lists = shown["work_lists"].as_array().unwrap();
+        assert_eq!(lists.len(), 2);
+        assert!(lists.iter().all(|list| list["next_run_at"].is_null()));
+        assert_eq!(
+            column(&group(&shown, "moved")["schedules"], "title"),
+            ["for A"]
+        );
+        assert_eq!(
+            column(&group(&shown, "stayed")["schedules"], "title"),
+            Vec::<&str>::new()
+        );
+
+        // Both show it: the shared card carries the time.
+        show(moved, &a).await;
+        let shown = board(&pool).await;
+        assert_eq!(shown["work_lists"].as_array().unwrap().len(), 1);
+        assert!(shown["work_lists"][0]["next_run_at"].is_string());
+        assert_eq!(
+            column(&group(&shown, "moved")["schedules"], "title"),
+            Vec::<&str>::new()
         );
     }
 
