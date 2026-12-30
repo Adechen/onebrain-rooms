@@ -77,14 +77,8 @@ export function WorkBoardPage({
   const nameOf = (id: string) => groups.get(id)?.title || t('board.untitled');
   const open = (id: string) => onOpen(id, groups.get(id)?.project_id ?? null);
   const columns = board && boardCards(board, readAt, t);
-  const listed = new Set(board?.work_lists.flatMap((list) => list.session_ids));
-  const scheduledOnly =
-    board?.groups.filter((group) => group.next_run_at && !listed.has(group.session_id)) ?? [];
-
-  const nextRun = (ids: string[]) => {
-    const runs = ids.flatMap((id) => groups.get(id)?.next_run_at ?? []).sort();
-    return runs[0] ? t('board.progress.next', { time: time(runs[0]) }) : null;
-  };
+  const scheduled = board?.groups.filter((group) => group.schedules.length > 0) ?? [];
+  const nextRun = (at: string) => t('board.progress.next', { time: time(at) });
 
   const card = ({ group, lines, hidden }: BoardCard) => (
     <li key={group.session_id}>
@@ -132,12 +126,11 @@ export function WorkBoardPage({
       )}
       {!board && !error && <p className="ui-page-empty">{t('overview.loading')}</p>}
 
-      {board && board.work_lists.length + scheduledOnly.length > 0 && (
+      {board && board.work_lists.length + scheduled.length > 0 && (
         <section aria-label={t('board.progress.title')}>
           <h2>{t('board.progress.title')}</h2>
           <ul className="ui-board-lists">
             {board.work_lists.map((list) => {
-              const next = nextRun(list.session_ids);
               const [first] = list.session_ids;
               return (
                 <li key={list.file ?? first}>
@@ -169,12 +162,12 @@ export function WorkBoardPage({
                         )}
                       </>
                     )}
-                    {next && <small>{next}</small>}
+                    {list.next_run_at && <small>{nextRun(list.next_run_at)}</small>}
                   </button>
                 </li>
               );
             })}
-            {scheduledOnly.map((group) => (
+            {scheduled.map((group) => (
               <li key={group.session_id}>
                 <button
                   type="button"
@@ -182,7 +175,11 @@ export function WorkBoardPage({
                   onClick={() => open(group.session_id)}
                 >
                   <strong>{nameOf(group.session_id)}</strong>
-                  <small>{nextRun([group.session_id])}</small>
+                  {group.schedules.map((schedule) => (
+                    <small key={schedule.id}>
+                      {schedule.title} · {nextRun(schedule.next_run_at)}
+                    </small>
+                  ))}
                 </button>
               </li>
             ))}

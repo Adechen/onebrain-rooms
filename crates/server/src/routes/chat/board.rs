@@ -16,6 +16,7 @@ use db::models::{
     chat_work_item::ChatWorkItem,
     commit_review::{CommitReview, CommitReviewVerdict},
     inbox_item::InboxItem,
+    workflow_transcript::{OpenWorkflowDecision, WorkflowTranscript},
 };
 use deployment::Deployment;
 use futures_util::{StreamExt, stream};
@@ -87,6 +88,14 @@ pub struct BoardResult {
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
+pub struct BoardSchedule {
+    pub id: Uuid,
+    pub title: String,
+    #[ts(type = "string")]
+    pub next_run_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct BoardWorkList {
     pub file: Option<String>,
     /// The chats working through this file, in the order of the chat list.
@@ -98,6 +107,9 @@ pub struct BoardWorkList {
     pub blocked: Vec<String>,
     /// The file is there but could not be read.
     pub problem: Option<WorkListProblem>,
+    /// When a schedule tied to this very file runs next.
+    #[ts(type = "string | null")]
+    pub next_run_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -117,8 +129,8 @@ pub struct BoardGroup {
     /// The commits could not be read, so the two lists above say nothing.
     pub commits_unknown: bool,
     pub results: Vec<BoardResult>,
-    #[ts(type = "string | null")]
-    pub next_run_at: Option<DateTime<Utc>>,
+    /// Schedules that work through none of the lists shown.
+    pub schedules: Vec<BoardSchedule>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -140,10 +152,6 @@ pub async fn get_board(
 async fn load(pool: &SqlitePool) -> Result<WorkBoard, sqlx::Error> {
     let sessions = ChatSession::find_all(pool, Some(ChatSessionStatus::Active), None).await?;
     let reviewed: HashSet<Uuid> = CommitReview::session_ids(pool).await?.into_iter().collect();
-    let next_runs: HashMap<Uuid, DateTime<Utc>> = ChatSchedule::next_by_session(pool)
-        .await?
-        .into_iter()
-        .collect();
 
     let mut working: HashMap<Uuid, Vec<BoardMember>> = HashMap::new();
     for agent in ChatSessionAgent::find_all_active(pool).await? {
@@ -157,10 +165,26 @@ async fn load(pool: &SqlitePool) -> Result<WorkBoard, sqlx::Error> {
                 since,
             });
     }
-    let mut todos: HashMap<Uuid, Vec<InboxItem>> = HashMap::new();
+    let mut todos: HashMap<Uuid, Vec<BoardTodo>> = HashMap::new();
+    for decision in WorkflowTranscript::open_decisions(pool).await? {
+        todos
+            .entry(decision.session_id)
+            .or_default()
+            .push(workflow_todo(decision));
+    }
     for item in InboxItem::pending_for_all_sessions(pool).await? {
+        // Of a workflow decision only the workflow knows whether it is open.
+        if item.awaits_user_decision() && item.kind.starts_with("workflow_") {
+            continue;
+        }
         if let Some(session_id) = item.session_id {
-            todos.entry(session_id).or_default().push(item);
+            todos.entry(session_id).or_default().push(BoardTodo {
+                id: item.id,
+                kind: item.kind,
+                title: item.title,
+                body: item.body,
+                created_at: item.created_at,
+            });
         }
     }
     let mut results: HashMap<Uuid, Vec<BoardResult>> = HashMap::new();
@@ -222,15 +246,20 @@ async fn load(pool: &SqlitePool) -> Result<WorkBoard, sqlx::Error> {
             title: session.title,
             working: working.remove(&id).unwrap_or_default(),
             workflow,
-            todos: open_todos(todos.remove(&id).unwrap_or_default(), workflow),
+            todos: todos.remove(&id).unwrap_or_default(),
             in_review,
             passed,
             ready_to_push: commits.ready_to_push,
             commits_unknown,
             results: results.remove(&id).unwrap_or_default(),
-            next_run_at: next_runs.get(&id).copied(),
+            schedules: Vec::new(),
         });
     }
+    place_schedules(
+        ChatSchedule::upcoming(pool).await?,
+        &mut groups,
+        &mut work_lists,
+    );
     Ok(WorkBoard { groups, work_lists })
 }
 
@@ -322,31 +351,69 @@ fn add_work_list(lists: &mut Vec<BoardWorkList>, session_id: Uuid, list: WorkLis
         doing: texts(WorkListItemStatus::Doing),
         blocked: texts(WorkListItemStatus::Blocked),
         problem: list.problem,
+        next_run_at: None,
         session_ids: vec![session_id],
         file: list.file,
     });
 }
 
-/// Drop notices of a workflow decision that `workflow` already tells, or that
-/// was made since: such a notice stays unread when it is answered in the chat.
-fn open_todos(items: Vec<InboxItem>, workflow: WorkflowSidebarState) -> Vec<BoardTodo> {
-    let told = matches!(
-        workflow,
-        WorkflowSidebarState::Idle
-            | WorkflowSidebarState::WaitingInput
-            | WorkflowSidebarState::WaitingUserReview
-    );
-    items
+/// `schedules` come next run first. A schedule keeps the file it was set up
+/// for, which need not be the list its chat shows now.
+fn place_schedules(
+    schedules: Vec<ChatSchedule>,
+    groups: &mut [BoardGroup],
+    lists: &mut [BoardWorkList],
+) {
+    for schedule in schedules {
+        let Some(next_run_at) = schedule.next_run_at else {
+            continue;
+        };
+        // An archived chat is not on the board, nor are its schedules.
+        let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.session_id == schedule.session_id)
+        else {
+            continue;
+        };
+        let list = lists
+            .iter_mut()
+            .find(|list| schedule.work_list_file.is_some() && list.file == schedule.work_list_file);
+        match list {
+            Some(list) => {
+                list.next_run_at.get_or_insert(next_run_at);
+            }
+            None => group.schedules.push(BoardSchedule {
+                id: schedule.id,
+                title: schedule.title,
+                next_run_at,
+            }),
+        }
+    }
+}
+
+fn workflow_todo(decision: OpenWorkflowDecision) -> BoardTodo {
+    let kind = match decision.entry_type.as_str() {
+        "input_request" => "workflow_input",
+        "continue_confirmation" => "workflow_confirmation",
+        "approval_request" => "workflow_approval",
+        "permission_request" => "workflow_permission",
+        _ => "workflow_review",
+    };
+    // Some reviews hold a text key for the chat page instead of a text.
+    let detail = [decision.description, Some(decision.content)]
         .into_iter()
-        .filter(|item| !(told && item.awaits_user_decision() && item.kind.starts_with("workflow_")))
-        .map(|item| BoardTodo {
-            id: item.id,
-            kind: item.kind,
-            title: item.title,
-            body: item.body,
-            created_at: item.created_at,
-        })
-        .collect()
+        .flatten()
+        .find(|text| !text.trim().is_empty() && !text.starts_with("workflow."));
+    BoardTodo {
+        id: decision.id,
+        kind: kind.to_string(),
+        body: Some(match detail {
+            Some(detail) => format!("{}: {}", decision.workflow_title, detail.trim()),
+            None => decision.workflow_title.clone(),
+        }),
+        title: decision.workflow_title,
+        created_at: decision.created_at,
+    }
 }
 
 /// The commits under review and those that passed. Without an upstream the
@@ -628,7 +695,7 @@ mod tests {
         notice(&pool, id, "worktree_conflict", true).await;
         // Looked at, but still waiting for an answer.
         notice(&pool, id, "executor_approval", true).await;
-        // No workflow runs, so this was answered in the chat.
+        // No workflow waits for it, so this was answered in the chat.
         notice(&pool, id, "workflow_review", false).await;
 
         let board = board(&pool).await;
@@ -642,5 +709,197 @@ mod tests {
         assert_eq!(busy["results"][0]["member"], "claude");
         assert_eq!(busy["workflow"], "idle");
         assert_eq!(board["work_lists"].as_array().unwrap().len(), 0);
+    }
+
+    /// A workflow with one step for each `(step status, questions)`; returns
+    /// the ids of the questions, given as `(entry type, resolved)`.
+    async fn workflow(
+        pool: &SqlitePool,
+        chat: Uuid,
+        status: &str,
+        steps: &[(&str, &[(&str, bool)])],
+    ) -> Vec<Uuid> {
+        let (plan, revision, execution) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        run(
+            pool,
+            "INSERT INTO chat_workflow_plans (id, session_id, title, plan_json, plan_hash, \
+             validation_status) VALUES (?1, ?2, '', '{}', '', 'valid')",
+            &[plan, chat],
+        )
+        .await;
+        run(
+            pool,
+            "INSERT INTO chat_workflow_plan_revisions (id, plan_id, revision_no, plan_json, \
+             plan_hash, validation_status) VALUES (?1, ?2, 1, '{}', '', 'valid')",
+            &[revision, plan],
+        )
+        .await;
+        run(
+            pool,
+            &format!(
+                "INSERT INTO chat_workflow_executions (id, session_id, plan_id, \
+                 active_revision_id, status, title) VALUES (?1, ?2, ?3, ?4, '{status}', 'Ship')"
+            ),
+            &[execution, chat, plan, revision],
+        )
+        .await;
+        let round = Uuid::new_v4();
+        run(
+            pool,
+            "INSERT INTO chat_workflow_rounds (id, execution_id, round_index, \
+             source_revision_id, status) VALUES (?1, ?2, 1, ?3, 'running')",
+            &[round, execution, revision],
+        )
+        .await;
+        let mut ids = Vec::new();
+        for (number, (step_status, questions)) in steps.iter().enumerate() {
+            let step = Uuid::new_v4();
+            run(
+                pool,
+                &format!(
+                    "INSERT INTO chat_workflow_steps (id, execution_id, round_id, \
+                     compiled_revision_id, step_key, step_type, title, instructions, status) \
+                     VALUES (?1, ?2, ?3, ?4, 's{number}', 'task', '', '', '{step_status}')"
+                ),
+                &[step, execution, round, revision],
+            )
+            .await;
+            for (entry_type, resolved) in *questions {
+                let id = Uuid::new_v4();
+                run(
+                    pool,
+                    &format!(
+                        "INSERT INTO chat_workflow_transcripts (id, execution_id, step_id, \
+                         entry_type, content, meta_json) VALUES (?1, ?2, ?3, '{entry_type}', \
+                         'ask', '{{\"resolved\":{resolved}}}')"
+                    ),
+                    &[id, execution, step],
+                )
+                .await;
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    #[tokio::test]
+    async fn a_workflow_decision_is_shown_until_it_is_made_whatever_was_read() {
+        let pool = pool().await;
+        let asked = chat(&pool, "asked", None, "active").await;
+        let ids = workflow(
+            &pool,
+            asked,
+            "waiting",
+            &[
+                ("waiting_review", &[("approval_request", false)]),
+                ("waiting_review", &[("permission_request", false)]),
+                // Left behind when the step ran again and asked once more.
+                (
+                    "waiting_input",
+                    &[("input_request", false), ("continue_confirmation", false)],
+                ),
+                ("waiting_input", &[("step_review", false)]),
+                // Answered, and a step that went on without the answer.
+                ("waiting_review", &[("approval_request", true)]),
+                ("running", &[("permission_request", false)]),
+            ],
+        )
+        .await;
+        // The notices were read, or are left over: neither decides anything.
+        notice(&pool, asked, "workflow_approval", true).await;
+        notice(&pool, asked, "workflow_permission", false).await;
+
+        let paused = chat(&pool, "paused", None, "active").await;
+        workflow(
+            &pool,
+            paused,
+            "paused",
+            &[("waiting_review", &[("approval_request", false)])],
+        )
+        .await;
+
+        let board = board(&pool).await;
+        let todos = &group(&board, "asked")["todos"];
+        assert_eq!(
+            column(todos, "kind"),
+            [
+                "workflow_approval",
+                "workflow_permission",
+                "workflow_confirmation",
+                "workflow_review"
+            ]
+        );
+        assert_eq!(todos[0]["id"], ids[0].to_string());
+        assert_eq!(todos[0]["body"], "Ship: ask");
+        // It cannot be answered before the workflow goes on.
+        assert_eq!(group(&board, "paused")["workflow"], "paused");
+        assert_eq!(
+            group(&board, "paused")["todos"].as_array().unwrap().len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_shows_only_the_schedules_set_up_for_it() {
+        let pool = pool().await;
+        let work = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = work.path().join(name);
+            std::fs::write(&path, "- [ ] a\n").unwrap();
+            path.display().to_string()
+        };
+        let (a, b) = (file("A.md"), file("B.md"));
+        let id = chat(&pool, "one", Some(work.path()), "active").await;
+        let schedule = async |title: &str, list: Option<&str>, hours: i64, enabled: bool| {
+            sqlx::query(
+                "INSERT INTO chat_schedules (id, session_id, title, prompt, kind, misfire, \
+                 work_list_file, enabled, next_run_at) \
+                 VALUES (?1, ?2, ?3, 'p', 'every', 'skip', ?4, ?5, ?6)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(id)
+            .bind(title)
+            .bind(list)
+            .bind(enabled)
+            .bind(Utc::now() + chrono::Duration::hours(hours))
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        schedule("off", Some(&b), 1, false).await;
+        schedule("message", None, 2, true).await;
+        schedule("for A", Some(&a), 3, true).await;
+
+        // The chat worked through A, and shows B now.
+        let show = async |path: &str| {
+            db::models::chat_work_list::ChatWorkList::set_path(&pool, id, Some(path))
+                .await
+                .unwrap();
+            board(&pool).await
+        };
+        let shown = show(&b).await;
+        assert_eq!(shown["work_lists"][0]["file"], b);
+        assert!(shown["work_lists"][0]["next_run_at"].is_null());
+        assert_eq!(
+            column(&group(&shown, "one")["schedules"], "title"),
+            ["message", "for A"]
+        );
+
+        let shown = show(&a).await;
+        assert!(shown["work_lists"][0]["next_run_at"].is_string());
+        assert_eq!(
+            column(&group(&shown, "one")["schedules"], "title"),
+            ["message"]
+        );
+
+        schedule("for B, later", Some(&b), 9, true).await;
+        schedule("for B", Some(&b), 5, true).await;
+        let shown = show(&b).await;
+        let next: DateTime<Utc> = shown["work_lists"][0]["next_run_at"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!((next - Utc::now()).num_hours(), 4);
     }
 }

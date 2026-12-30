@@ -387,6 +387,7 @@ fn generate_types_content() -> String {
         server::routes::chat::board::BoardCommit::decl(),
         server::routes::chat::board::BoardCommits::decl(),
         server::routes::chat::board::BoardResult::decl(),
+        server::routes::chat::board::BoardSchedule::decl(),
         server::routes::chat::board::BoardWorkList::decl(),
         server::routes::chat::board::BoardGroup::decl(),
         server::routes::chat::board::WorkBoard::decl(),

@@ -23,6 +23,11 @@ export interface BoardCard {
 }
 
 const TODO_TEXTS = new Set([
+  'workflow_input',
+  'workflow_confirmation',
+  'workflow_approval',
+  'workflow_permission',
+  'workflow_review',
   'executor_approval',
   'chat_agent_failed',
   'chat_mention_failed',
@@ -48,7 +53,8 @@ export function elapsed(since: string, now: number, t: Translate): string {
 
 function needsYou(group: BoardGroup, blocked: string[], now: number, t: Translate): BoardLine[] {
   const lines: BoardLine[] = [];
-  if (['waiting_input', 'waiting_user_review', 'paused', 'failed'].includes(group.workflow)) {
+  // What a workflow asks is among the to-dos, each question on its own.
+  if (['paused', 'failed'].includes(group.workflow)) {
     lines.push({
       key: 'workflow',
       text: t(`board.workflow.${group.workflow}`),
@@ -95,7 +101,14 @@ function running(group: BoardGroup, now: number, t: Translate): BoardLine[] {
             ? elapsed(member.since, now, t)
             : undefined,
     }));
-  if (['running', 'reviewing', 'waiting'].includes(group.workflow)) {
+  // A workflow held up only by the user is not running.
+  const asksUser = group.todos.some(
+    (todo) => todo.kind.startsWith('workflow_') && todo.kind !== 'workflow_execution_failed',
+  );
+  if (
+    group.workflow === 'running' ||
+    (['reviewing', 'waiting'].includes(group.workflow) && !asksUser)
+  ) {
     lines.push({ key: 'workflow', text: t('board.workflow.running') });
   }
   return lines;

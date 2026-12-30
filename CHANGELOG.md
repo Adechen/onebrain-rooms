@@ -34,7 +34,7 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 - **Drag chats into your own order** with the mouse, or with Alt+Up/Down. The order is saved, and new messages no longer move a chat you placed. Pinned chats stay on top, now with a pin, and are ordered among themselves; new chats start above the ones you placed. "Sort all by time" in a chat's menu goes back.
 
 ### Work board
-- **Every chat's work on one page** ("Board" in the left rail, also on a paired phone): what needs you, who is running, commits in review, commits passed but not pushed, and the results of the last 7 days, with the progress of each work list and the next scheduled run. Only work with a definite state is shown, never ordinary messages. It is look-only: a card opens its chat.
+- **Every chat's work on one page** ("Board" in the left rail, also on a paired phone): what needs you, who is running, commits in review, commits passed but not pushed, and the results of the last 7 days, with the progress of each work list and the next run of its schedule; other schedules are listed by name. What a workflow asks stays until it is answered, even after its notification was read. Only work with a definite state is shown, never ordinary messages. It is look-only: a card opens its chat.
 - **No tokens and little work**: the app reads its own database, Git and the checklists every 15 seconds, only while the board is on screen, and asks Git only about chats that use commit reviews. A repository that cannot be read is marked as such and does not hold up the rest.
 
 ### Work list and schedules

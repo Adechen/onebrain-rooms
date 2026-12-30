@@ -36,7 +36,7 @@ const group = (id: string, extra: Record<string, unknown> = {}) =>
     ready_to_push: false,
     commits_unknown: false,
     results: [],
-    next_run_at: null,
+    schedules: [],
     ...extra,
   }) as unknown as BoardGroup;
 const commit = (sha: string, status: string, reviewers: string[]) => ({
@@ -65,9 +65,16 @@ const board = {
       ],
       passed: { total: 1, commits: [commit('c', 'passed', ['codex'])] },
       ready_to_push: true,
-      next_run_at: ago(-60),
+      schedules: [{ id: 's1', title: '每日彙整', next_run_at: ago(-60) }],
     }),
-    group('壞掉的硬碟', { commits_unknown: true, workflow: 'waiting_input' }),
+    group('壞掉的硬碟', {
+      commits_unknown: true,
+      workflow: 'waiting',
+      todos: [
+        { id: 'w1', kind: 'workflow_input', title: 'Ship', body: 'Ship: 哪個版本？', created_at: ago(3) },
+        { id: 'w2', kind: 'workflow_approval', title: 'Ship', body: 'Ship: 部署', created_at: ago(3) },
+      ],
+    }),
     group('安靜的群組'),
   ],
   work_lists: [
@@ -79,6 +86,7 @@ const board = {
       doing: ['支援 `bode`'],
       blocked: ['圖要放哪裡？'],
       problem: null,
+      next_run_at: ago(-120),
     },
   ],
 } as unknown as WorkBoard;
@@ -117,7 +125,7 @@ const translator = (locale: string) => {
 // Every text the cards can show exists in every language.
 for (const locale of ['en', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
   const t = translator(locale);
-  const all = ['running', 'waiting_input', 'waiting_user_review', 'paused', 'failed'].map((workflow) =>
+  const all = ['running', 'paused', 'failed'].map((workflow) =>
     group(workflow, {
       workflow,
       working: [
@@ -125,6 +133,11 @@ for (const locale of ['en', 'es', 'fr', 'ja', 'ko', 'zh', 'zh-TW']) {
         { name: 'b', state: 'waitingapproval', since: null },
       ],
       todos: [
+        'workflow_input',
+        'workflow_confirmation',
+        'workflow_approval',
+        'workflow_permission',
+        'workflow_review',
         'chat_agent_failed',
         'chat_mention_failed',
         'workflow_execution_failed',
@@ -164,12 +177,12 @@ const needsYou = column('needsYou').textContent!;
 assert.match(needsYou, /圖要放哪裡？/);
 assert.match(needsYou, /工具等你核准/);
 assert.match(needsYou, /A later kind/, 'an unknown kind keeps its own title');
-assert.match(needsYou, /工作流程等你回答/);
+assert.match(needsYou, /工作流程等你回答.*哪個版本？.*工作流程等你核准.*部署/);
 assert.ok(!needsYou.includes('codex 等你核准'), 'one approval is not listed twice');
-assert.equal(count('needsYou'), '4');
+assert.equal(count('needsYou'), '5');
 
 assert.match(column('running').textContent!, /claude12分/);
-assert.equal(count('running'), '1', 'a member waiting for approval is not running');
+assert.equal(count('running'), '1', 'what only waits for the user is not running');
 
 const inReview = column('inReview').textContent!;
 assert.match(inReview, /codex 要求修改/);
@@ -183,8 +196,9 @@ assert.equal(count('passed'), '1');
 assert.match(column('results').textContent!, /看板完成claude · 3小時/);
 
 const lists = container.querySelector('.ui-board-lists')!;
-assert.equal(lists.children.length, 1, 'a shared list and its schedule are one card');
-assert.match(lists.textContent!, /OneBrain, 報告.*3 \/ 8 完成.*1 項等你決定.*支援 bode.*下次執行/);
+assert.equal(lists.children.length, 2, 'a shared list is one card, other schedules another');
+assert.match(lists.children[1].textContent!, /^報告每日彙整 · 下次執行/);
+assert.match(lists.children[0].textContent!, /OneBrain, 報告.*3 \/ 8 完成.*1 項等你決定.*支援 bode.*下次執行/);
 assert.ok(!container.textContent!.includes('安靜的群組'), 'a chat with nothing to show takes no room');
 
 await act(async () => column('running').querySelector('button')!.click());

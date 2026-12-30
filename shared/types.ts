@@ -1095,6 +1095,8 @@ commits: Array<BoardCommit>, };
 
 export type BoardResult = { id: string, member: string | null, text: string, created_at: string, };
 
+export type BoardSchedule = { id: string, title: string, next_run_at: string, };
+
 export type BoardWorkList = { file: string | null,
 /**
  * The chats working through this file, in the order of the chat list.
@@ -1107,7 +1109,11 @@ blocked: Array<string>,
 /**
  * The file is there but could not be read.
  */
-problem: WorkListProblem | null, };
+problem: WorkListProblem | null,
+/**
+ * When a schedule tied to this very file runs next.
+ */
+next_run_at: string | null, };
 
 export type BoardGroup = { session_id: string, project_id: string | null, title: string | null, working: Array<BoardMember>, workflow: WorkflowSidebarState, todos: Array<BoardTodo>,
 /**
@@ -1125,7 +1131,11 @@ ready_to_push: boolean,
 /**
  * The commits could not be read, so the two lists above say nothing.
  */
-commits_unknown: boolean, results: Array<BoardResult>, next_run_at: string | null, };
+commits_unknown: boolean, results: Array<BoardResult>,
+/**
+ * Schedules that work through none of the lists shown.
+ */
+schedules: Array<BoardSchedule>, };
 
 export type WorkBoard = {
 /**

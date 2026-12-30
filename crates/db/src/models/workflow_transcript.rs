@@ -1,8 +1,10 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use ts_rs::TS;
 use uuid::Uuid;
+
+use super::workflow_types::WorkflowStepStatus;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, TS)]
 pub struct WorkflowTranscript {
@@ -16,6 +18,18 @@ pub struct WorkflowTranscript {
     pub content: String,
     pub meta_json: Option<String>,
     pub created_at: String,
+}
+
+/// A question or review of a running workflow that the user has not settled.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct OpenWorkflowDecision {
+    pub id: Uuid,
+    pub session_id: Uuid,
+    pub entry_type: String,
+    pub workflow_title: String,
+    pub content: String,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +277,59 @@ impl WorkflowTranscript {
         .bind(&data.meta_json)
         .bind(Utc::now().to_rfc3339())
         .fetch_one(connection)
+        .await
+    }
+
+    /// The decisions every chat's workflows wait for, oldest first. This is
+    /// what the workflow itself goes by, so it does not matter whether the
+    /// user saw or cleared the notice. A question counts only while its step
+    /// is parked on it: one left behind by a step that ran again does not.
+    pub async fn open_decisions(
+        pool: &SqlitePool,
+    ) -> Result<Vec<OpenWorkflowDecision>, sqlx::Error> {
+        sqlx::query_as::<_, OpenWorkflowDecision>(
+            r#"
+            WITH unresolved AS (
+                SELECT t.rowid AS place, t.*
+                FROM chat_workflow_transcripts t
+                WHERE t.entry_type IN (
+                    'input_request', 'continue_confirmation', 'approval_request',
+                    'permission_request', 'step_review', 'loop_review', 'final_review'
+                  )
+                  AND COALESCE(
+                    CASE WHEN json_valid(t.meta_json) THEN json_extract(t.meta_json, '$.resolved') END,
+                    0
+                  ) = 0
+            )
+            SELECT t.id, e.session_id, t.entry_type, e.title AS workflow_title, t.content,
+                   CASE WHEN json_valid(t.meta_json)
+                        THEN json_extract(t.meta_json, '$.description') END AS description,
+                   t.created_at
+            FROM unresolved t
+            INNER JOIN chat_workflow_executions e ON e.id = t.execution_id
+            LEFT JOIN chat_workflow_steps s ON s.id = t.step_id
+            WHERE e.status IN ('pending', 'running', 'recompiling', 'waiting')
+              AND (
+                t.entry_type IN ('step_review', 'loop_review', 'final_review')
+                OR (
+                  s.status = CASE
+                    WHEN t.entry_type IN ('input_request', 'continue_confirmation') THEN ?1
+                    ELSE ?2
+                  END
+                  AND NOT EXISTS (
+                    SELECT 1 FROM unresolved later
+                    WHERE later.step_id = t.step_id
+                      AND later.entry_type NOT IN ('step_review', 'loop_review', 'final_review')
+                      AND later.place > t.place
+                  )
+                )
+              )
+            ORDER BY t.place
+            "#,
+        )
+        .bind(WorkflowStepStatus::WaitingInput)
+        .bind(WorkflowStepStatus::WaitingReview)
+        .fetch_all(pool)
         .await
     }
 
