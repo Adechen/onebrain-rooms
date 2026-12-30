@@ -9,11 +9,11 @@
 //! closed are either skipped or run once, never replayed one by one. On macOS
 //! the Mac is kept awake (idle sleep only) while any schedule is waiting and
 //! the Mac is plugged in. A schedule can also pause itself, without waking an
-//! agent, once the chat's work list has nothing left to do.
+//! agent, once the work list it was made for has nothing left to do.
 
 pub mod cron;
 
-use std::{sync::LazyLock, time::Duration as StdDuration};
+use std::{path::PathBuf, sync::LazyLock, time::Duration as StdDuration};
 
 use chrono::{DateTime, Duration, Local, Utc};
 use db::models::{
@@ -56,6 +56,9 @@ pub fn validate(
     }
     if input.prompt.trim().is_empty() {
         return Err("Write the message to send.".into());
+    }
+    if let Some(file) = &input.work_list_file {
+        work_list::validate_file(file)?;
     }
     match input.kind {
         ChatScheduleKind::Cron => {
@@ -229,17 +232,14 @@ impl Scheduler {
             .await
             .map_err(|err| err.to_string())?
             .ok_or("the group no longer exists")?;
-        if schedule.stop_when_done {
+        if let Some(file) = &schedule.work_list_file {
             // Checked before anything is sent, so a finished list costs no
             // tokens. An unreadable list fails here instead of waking an
             // agent every time for nothing.
-            let list = work_list::load(&self.pool, &session)
+            let finished = work_list::is_finished(PathBuf::from(file))
                 .await
-                .map_err(|err| err.to_string())?;
-            if let Some(problem) = list.problem {
-                return Err(format!("the work list cannot be used: {problem:?}"));
-            }
-            if list.is_finished() {
+                .map_err(|problem| format!("the work list cannot be used: {problem:?}"))?;
+            if finished {
                 return Ok((ChatScheduleRunStatus::ListDone, None));
             }
         }
@@ -327,6 +327,8 @@ fn reports_ac_power(pmset: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use db::models::chat_work_list::ChatWorkList;
+
     use super::*;
 
     fn input(kind: ChatScheduleKind) -> ChatScheduleInput {
@@ -338,7 +340,7 @@ mod tests {
             every_seconds: None,
             run_at: None,
             misfire: None,
-            stop_when_done: None,
+            work_list_file: None,
             enabled: None,
         }
     }
@@ -354,6 +356,9 @@ mod tests {
             validate(&every, now).unwrap(),
             Some(now + Duration::hours(1))
         );
+
+        every.work_list_file = Some("TODO.md".into());
+        assert!(validate(&every, now).unwrap_err().contains("full path"));
 
         let mut cron = input(ChatScheduleKind::Cron);
         cron.cron_expr = Some("61 * * * *".into());
@@ -398,7 +403,7 @@ mod tests {
         };
         let mut every = input(ChatScheduleKind::Every);
         every.every_seconds = Some(3600);
-        every.stop_when_done = Some(true);
+        every.work_list_file = Some(file.display().to_string());
         let now = Utc::now();
         let schedule = ChatSchedule::create(&pool, session_id, &every, Some(now))
             .await
@@ -421,12 +426,23 @@ mod tests {
             (after.last_status.unwrap(), after.enabled, messages)
         };
 
+        // The chat now shows another, finished list. This schedule still goes
+        // by the file its prompt names.
+        let other = folder.path().join("B.md");
+        std::fs::write(&other, "- [x] b\n").unwrap();
+        ChatWorkList::set_path(&pool, session_id, other.to_str())
+            .await
+            .unwrap();
+
         // No list yet: nothing is sent, and the schedule stays on.
         assert_eq!(run().await, (ChatScheduleRunStatus::Failed, true, 0));
         // Work left: the same due time would be sent only once, so this is
         // the one message that goes out.
         std::fs::write(&file, "- [x] a\n- [ ] b\n").unwrap();
         assert_eq!(run().await, (ChatScheduleRunStatus::Sent, true, 1));
+        // The other way round: work left in the shown list does not keep a
+        // schedule going whose own list is finished.
+        std::fs::write(&other, "- [ ] b\n").unwrap();
         std::fs::write(&file, "- [x] a\n- [!] b\n").unwrap();
         assert_eq!(run().await, (ChatScheduleRunStatus::ListDone, false, 1));
     }

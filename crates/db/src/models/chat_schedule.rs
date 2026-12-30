@@ -50,8 +50,10 @@ pub struct ChatSchedule {
     #[ts(type = "string | null")]
     pub run_at: Option<DateTime<Utc>>,
     pub misfire: ChatScheduleMisfire,
-    /// Pause once the chat's work list has nothing left to do.
-    pub stop_when_done: bool,
+    /// The checklist this schedule works through: pause once it has nothing
+    /// left to do. Fixed here, so choosing another list for the chat does not
+    /// change what this schedule is judged by.
+    pub work_list_file: Option<String>,
     pub enabled: bool,
     #[ts(type = "string | null")]
     pub next_run_at: Option<DateTime<Utc>>,
@@ -73,12 +75,12 @@ pub struct ChatScheduleInput {
     #[ts(type = "string | null")]
     pub run_at: Option<DateTime<Utc>>,
     pub misfire: Option<ChatScheduleMisfire>,
-    pub stop_when_done: Option<bool>,
+    pub work_list_file: Option<String>,
     pub enabled: Option<bool>,
 }
 
 const COLUMNS: &str = "id, session_id, title, prompt, kind, cron_expr, every_seconds, run_at, misfire, \
-     stop_when_done, enabled, next_run_at, last_run_at, last_status, last_message_id, created_at";
+     work_list_file, enabled, next_run_at, last_run_at, last_status, last_message_id, created_at";
 
 impl ChatSchedule {
     pub async fn create(
@@ -88,7 +90,7 @@ impl ChatSchedule {
         next_run_at: Option<DateTime<Utc>>,
     ) -> Result<Self, sqlx::Error> {
         sqlx::query_as::<_, Self>(&format!(
-            "INSERT INTO chat_schedules (id, session_id, title, prompt, kind, cron_expr, every_seconds, run_at, misfire, enabled, next_run_at, stop_when_done) \
+            "INSERT INTO chat_schedules (id, session_id, title, prompt, kind, cron_expr, every_seconds, run_at, misfire, enabled, next_run_at, work_list_file) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING {COLUMNS}"
         ))
         .bind(Uuid::new_v4())
@@ -102,7 +104,7 @@ impl ChatSchedule {
         .bind(input.misfire.unwrap_or(ChatScheduleMisfire::RunOnce))
         .bind(input.enabled.unwrap_or(true))
         .bind(next_run_at)
-        .bind(input.stop_when_done.unwrap_or(false))
+        .bind(&input.work_list_file)
         .fetch_one(pool)
         .await
     }
@@ -115,7 +117,7 @@ impl ChatSchedule {
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Self>(&format!(
             "UPDATE chat_schedules SET title = ?2, prompt = ?3, kind = ?4, cron_expr = ?5, every_seconds = ?6, \
-             run_at = ?7, misfire = ?8, enabled = ?9, next_run_at = ?10, stop_when_done = ?11, \
+             run_at = ?7, misfire = ?8, enabled = ?9, next_run_at = ?10, work_list_file = ?11, \
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1 RETURNING {COLUMNS}"
         ))
         .bind(id)
@@ -128,7 +130,7 @@ impl ChatSchedule {
         .bind(input.misfire.unwrap_or(ChatScheduleMisfire::RunOnce))
         .bind(input.enabled.unwrap_or(true))
         .bind(next_run_at)
-        .bind(input.stop_when_done.unwrap_or(false))
+        .bind(&input.work_list_file)
         .fetch_optional(pool)
         .await
     }
@@ -318,7 +320,7 @@ mod tests {
             every_seconds: Some(3600),
             run_at: None,
             misfire: None,
-            stop_when_done: Some(true),
+            work_list_file: Some("/work/TODO.md".into()),
             enabled: None,
         };
         let schedule = ChatSchedule::create(&pool, session, &input, Some(due_at))
@@ -369,7 +371,7 @@ mod tests {
         assert_eq!(ChatSchedule::count_enabled(&pool).await.unwrap(), 1);
 
         // Pausing after the claim gives way to an edit made in between.
-        assert!(schedule.stop_when_done);
+        assert_eq!(schedule.work_list_file.as_deref(), Some("/work/TODO.md"));
         assert!(
             !ChatSchedule::pause_claimed(&pool, schedule.id, Some(due_at))
                 .await

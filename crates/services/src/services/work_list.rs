@@ -67,17 +67,27 @@ pub struct WorkList {
     pub problem: Option<WorkListProblem>,
 }
 
-impl WorkList {
-    /// Every item is done or waits for the user.
-    pub fn is_finished(&self) -> bool {
-        self.problem.is_none()
-            && self.items.iter().all(|item| {
-                matches!(
-                    item.status,
-                    WorkListItemStatus::Done | WorkListItemStatus::Blocked
-                )
-            })
+/// Whether every item in this file is done or waits for the user.
+pub async fn is_finished(file: PathBuf) -> Result<bool, WorkListProblem> {
+    let (items, _) = read_items(file).await?;
+    Ok(all_settled(&items))
+}
+
+fn all_settled(items: &[WorkListItem]) -> bool {
+    items.iter().all(|item| {
+        matches!(
+            item.status,
+            WorkListItemStatus::Done | WorkListItemStatus::Blocked
+        )
+    })
+}
+
+/// A schedule keeps its own list, so that path must stand on its own.
+pub fn validate_file(file: &str) -> Result<(), String> {
+    if normalize_path(file)?.as_deref() != Some(file) || !Path::new(file).is_absolute() {
+        return Err("Give the full path of the work list.".to_string());
     }
+    Ok(())
 }
 
 /// Check a path typed by the user; `None` means the default. The file need
@@ -96,13 +106,17 @@ pub fn normalize_path(input: &str) -> Result<Option<String>, String> {
     Ok(Some(path.to_string()))
 }
 
-pub async fn load(pool: &SqlitePool, session: &ChatSession) -> Result<WorkList, sqlx::Error> {
-    let path = ChatWorkList::path(pool, session.id).await?;
+pub async fn load(pool: &SqlitePool, session: &ChatSession) -> Result<WorkList, String> {
+    let path = ChatWorkList::path(pool, session.id)
+        .await
+        .map_err(|err| err.to_string())?;
     let wanted = path.as_deref().unwrap_or(DEFAULT_FILE);
     let file = match wanted.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
         None if Path::new(wanted).is_absolute() => Some(PathBuf::from(wanted)),
-        None => workspace(pool, session).await.map(|root| root.join(wanted)),
+        None => workspace(pool, session)
+            .await?
+            .map(|root| root.join(wanted)),
     };
     let mut list = WorkList {
         path,
@@ -115,38 +129,50 @@ pub async fn load(pool: &SqlitePool, session: &ChatSession) -> Result<WorkList, 
         list.problem = Some(WorkListProblem::NoWorkspace);
         return Ok(list);
     };
-    let read = tokio::task::spawn_blocking(move || read(&file))
-        .await
-        .unwrap_or(Err(WorkListProblem::Unreadable));
-    match read {
-        Ok((text, modified_at)) => {
-            list.items = parse(&text);
+    match read_items(file).await {
+        Ok((items, modified_at)) => {
+            list.items = items;
             list.modified_at = modified_at;
-            if list.items.is_empty() {
-                list.problem = Some(WorkListProblem::NoItems);
-            }
         }
         Err(problem) => list.problem = Some(problem),
     }
     Ok(list)
 }
 
+async fn read_items(
+    file: PathBuf,
+) -> Result<(Vec<WorkListItem>, Option<DateTime<Utc>>), WorkListProblem> {
+    let (text, modified_at) = tokio::task::spawn_blocking(move || read(&file))
+        .await
+        .unwrap_or(Err(WorkListProblem::Unreadable))?;
+    let items = parse(&text);
+    if items.is_empty() {
+        return Err(WorkListProblem::NoItems);
+    }
+    Ok((items, modified_at))
+}
+
 /// The folder the members work in: the chat's own worktree while it has one.
-async fn workspace(pool: &SqlitePool, session: &ChatSession) -> Option<PathBuf> {
-    if session.worktree_mode == ChatSessionWorktreeMode::Isolated
-        && let Ok(Some(worktree)) = SessionWorktreeService::new(pool.clone())
+/// A failed lookup is an error, not "no worktree": the main workspace may hold
+/// a different list.
+async fn workspace(pool: &SqlitePool, session: &ChatSession) -> Result<Option<PathBuf>, String> {
+    if session.worktree_mode == ChatSessionWorktreeMode::Isolated {
+        let worktree = SessionWorktreeService::new(pool.clone())
             .get_latest_for_session(session.id)
             .await
-        && worktree.status.is_active_for_workspace()
-    {
-        return Some(PathBuf::from(worktree.worktree_path));
+            .map_err(|err| format!("Failed to inspect session worktree: {err}"))?;
+        if let Some(worktree) = worktree
+            && worktree.status.is_active_for_workspace()
+        {
+            return Ok(Some(PathBuf::from(worktree.worktree_path)));
+        }
     }
-    session
+    Ok(session
         .default_workspace_path
         .as_deref()
         .map(str::trim)
         .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
+        .map(PathBuf::from))
 }
 
 fn read(file: &Path) -> Result<(String, Option<DateTime<Utc>>), WorkListProblem> {
@@ -240,16 +266,6 @@ fn parse_item(content: &str) -> Option<(WorkListItemStatus, &str)> {
 mod tests {
     use super::{WorkListItemStatus::*, *};
 
-    fn list(items: Vec<WorkListItem>) -> WorkList {
-        WorkList {
-            path: None,
-            file: None,
-            items,
-            modified_at: None,
-            problem: None,
-        }
-    }
-
     #[test]
     fn reads_every_mark_and_skips_what_is_not_an_item() {
         let items = parse(
@@ -282,12 +298,51 @@ mod tests {
 
     #[test]
     fn finished_means_only_done_or_blocked_items_are_left() {
-        assert!(list(parse("- [x] a\n- [!] b")).is_finished());
-        assert!(!list(parse("- [x] a\n- [~] b")).is_finished());
-        assert!(!list(parse("- [x] a\n- [ ] b")).is_finished());
-        let mut broken = list(Vec::new());
-        broken.problem = Some(WorkListProblem::NoItems);
-        assert!(!broken.is_finished(), "an empty list is not finished");
+        assert!(all_settled(&parse("- [x] a\n- [!] b")));
+        assert!(!all_settled(&parse("- [x] a\n- [~] b")));
+        assert!(!all_settled(&parse("- [x] a\n- [ ] b")));
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_is_a_problem_not_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("TODO.md");
+        std::fs::write(&file, "# nothing yet\n").unwrap();
+        assert_eq!(is_finished(file).await, Err(WorkListProblem::NoItems));
+    }
+
+    #[tokio::test]
+    async fn a_failed_worktree_lookup_does_not_fall_back_to_the_main_workspace() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let main = tempfile::tempdir().unwrap();
+        std::fs::write(main.path().join("TODO.md"), "- [x] main\n").unwrap();
+        let session = ChatSession::create(
+            &pool,
+            &db::models::chat_session::CreateChatSession {
+                title: None,
+                workspace_path: Some(main.path().display().to_string()),
+                project_id: None,
+                worktree_mode: Some(ChatSessionWorktreeMode::Isolated),
+                skip_default_members: None,
+            },
+            uuid::Uuid::new_v4(),
+        )
+        .await
+        .unwrap();
+
+        // No worktree yet: members work in the main workspace.
+        assert_eq!(load(&pool, &session).await.unwrap().items[0].text, "main");
+
+        sqlx::query("ALTER TABLE chat_session_worktrees RENAME TO gone")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(load(&pool, &session).await.is_err());
     }
 
     #[test]

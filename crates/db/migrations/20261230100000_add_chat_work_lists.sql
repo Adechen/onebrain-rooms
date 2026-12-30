@@ -6,5 +6,6 @@ CREATE TABLE IF NOT EXISTS chat_work_lists (
     FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
 );
 
--- Pause the schedule by itself once that checklist has nothing left to do.
-ALTER TABLE chat_schedules ADD COLUMN stop_when_done INTEGER NOT NULL DEFAULT 0;
+-- Pause the schedule by itself once this checklist has nothing left to do. The
+-- file is fixed per schedule, because its prompt names that same file.
+ALTER TABLE chat_schedules ADD COLUMN work_list_file TEXT;

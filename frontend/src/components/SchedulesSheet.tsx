@@ -23,6 +23,8 @@ type Draft = {
   onceAt: string;
   cron: string;
   skipMissed: boolean;
+  /** The list named in the prompt; only auto-advance has one. */
+  workListFile: string | null;
   stopWhenDone: boolean;
 };
 
@@ -37,6 +39,7 @@ const EMPTY: Draft = {
   onceAt: '',
   cron: '0 9 * * 1-5',
   skipMissed: false,
+  workListFile: null,
   stopWhenDone: false,
 };
 
@@ -46,7 +49,7 @@ function toInput(draft: Draft, enabled = true): ChatScheduleInput {
     title: draft.title.trim(),
     prompt: draft.prompt.trim(),
     misfire: draft.skipMissed ? ChatScheduleMisfire.skip : ChatScheduleMisfire.run_once,
-    stop_when_done: draft.stopWhenDone,
+    work_list_file: draft.stopWhenDone ? draft.workListFile : null,
     enabled,
     cron_expr: null,
     every_seconds: null,
@@ -77,7 +80,7 @@ function fromSchedule(schedule: ChatSchedule): ChatScheduleInput {
     every_seconds: schedule.every_seconds,
     run_at: schedule.run_at,
     misfire: schedule.misfire,
-    stop_when_done: schedule.stop_when_done,
+    work_list_file: schedule.work_list_file,
     enabled: schedule.enabled,
   };
 }
@@ -197,6 +200,7 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
       mode: 'interval',
       every: 60,
       skipMissed: true,
+      workListFile: file,
       stopWhenDone: true,
     });
   };
@@ -265,10 +269,12 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
               <input type="checkbox" checked={draft.skipMissed} onChange={event => set({ skipMissed: event.target.checked })} />
               {zh ? (locale === 'zh-TW' ? '電腦沒開時錯過的就跳過（預設補跑一次）' : '电脑没开时错过的就跳过（默认补跑一次）') : 'Skip runs missed while the app was closed (default: run once)'}
             </label>
-            <label className="ui-check">
-              <input type="checkbox" checked={draft.stopWhenDone} onChange={event => set({ stopWhenDone: event.target.checked })} />
-              {t('workList.schedule.stopWhenDone')}
-            </label>
+            {draft.workListFile && (
+              <label className="ui-check">
+                <input type="checkbox" checked={draft.stopWhenDone} onChange={event => set({ stopWhenDone: event.target.checked })} />
+                {t('workList.schedule.stopWhenDone', { file: draft.workListFile })}
+              </label>
+            )}
             <p className="ui-sheet-hint">
               {preview.error
                 ? preview.error
@@ -297,6 +303,7 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
                   {schedule.enabled && schedule.next_run_at ? ` · ${zh ? '下次' : 'next'} ${fmt.format(new Date(schedule.next_run_at))}` : (locale === 'zh-TW' ? ` · ${zh ? '已暫停' : 'paused'}` : ` · ${zh ? '已暂停' : 'paused'}`)}
                   {` · ${status(schedule)}`}
                 </small>
+                {schedule.work_list_file && <small>{t('workList.schedule.file', { file: schedule.work_list_file })}</small>}
               </span>
               <button type="button" className="ui-sheet-done" onClick={() => void runNow(schedule)}>{zh ? (locale === 'zh-TW' ? '立即執行' : '立即运行') : 'Run now'}</button>
               <button type="button" className="ui-sheet-done" onClick={() => void toggle(schedule)}>{schedule.enabled ? (zh ? (locale === 'zh-TW' ? '暫停' : '暂停') : 'Pause') : (zh ? (locale === 'zh-TW' ? '啟用' : '启用') : 'Resume')}</button>

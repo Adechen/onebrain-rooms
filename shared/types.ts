@@ -1016,11 +1016,13 @@ export type BrainRecallPromoteResponse = { path: string, summary: string, };
 
 export type ChatSchedule = { id: string, session_id: string, title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire,
 /**
- * Pause once the chat's work list has nothing left to do.
+ * The checklist this schedule works through: pause once it has nothing
+ * left to do. Fixed here, so choosing another list for the chat does not
+ * change what this schedule is judged by.
  */
-stop_when_done: boolean, enabled: boolean, next_run_at: string | null, last_run_at: string | null, last_status: ChatScheduleRunStatus | null, last_message_id: string | null, created_at: string, };
+work_list_file: string | null, enabled: boolean, next_run_at: string | null, last_run_at: string | null, last_status: ChatScheduleRunStatus | null, last_message_id: string | null, created_at: string, };
 
-export type ChatScheduleInput = { title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire | null, stop_when_done: boolean | null, enabled: boolean | null, };
+export type ChatScheduleInput = { title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire | null, work_list_file: string | null, enabled: boolean | null, };
 
 export enum ChatScheduleKind { cron = "cron", every = "every", once = "once" }
 

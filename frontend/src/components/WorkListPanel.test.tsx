@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 
 const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost' });
 Object.assign(globalThis, {
@@ -13,6 +12,9 @@ Object.assign(globalThis, {
   localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+
+// Loaded after the DOM exists: React checks for one when it is imported.
+const { createRoot } = await import('react-dom/client');
 
 const item = (line: number, status: string, text: string) => ({ line, status, text, nested: false });
 let list: Record<string, unknown> = {
@@ -84,14 +86,26 @@ assert.match(panel().textContent!, /1 \/ 3 完成 · 1 項等你決定/);
 assert.match(panel().textContent!, /輸入 tf/);
 assert.equal(panel().querySelectorAll('li').length, 3);
 
+// A schedule written by hand names no list, so it cannot be tied to one.
+await click('新建定時任務');
+assert.ok(!container.textContent!.includes('自動暫停'));
+await click('取消');
+
+// The list is switched while the form is open: message and check stay on the
+// file the form was made for.
 // Auto-advance only fills in the form; the user still saves it.
 await click('設定自動推進');
 assert.equal(sent.filter((request) => !request.url.endsWith('/preview')).length, 0);
+list = { ...list, path: '/work/B.md', file: '/work/B.md' };
+await click('更換檔案');
+await act(async () => container.querySelector<HTMLFormElement>('form.ui-work-list-file')!.requestSubmit());
 await settle(300);
+assert.match(panel().textContent!, /B\.md/);
+sent.length = 0;
 await click('儲存');
 const created = sent.find((request) => request.url.endsWith('/sessions/s1/schedules'))!;
 assert.equal(created.method, 'POST');
-assert.equal(created.body.stop_when_done, true);
+assert.equal(created.body.work_list_file, '/work/TODO.md');
 assert.equal(created.body.every_seconds, 3600);
 assert.equal(created.body.misfire, 'skip');
 assert.match(String(created.body.prompt), /^@claude 讀 \/work\/TODO\.md，/);
@@ -103,7 +117,7 @@ await click('儲存');
 assert.deepEqual(sent.at(-1), {
   method: 'PUT',
   url: '/api/chat/sessions/s1/work-list',
-  body: { path: '' },
+  body: { path: '/work/B.md' },
 });
 assert.match(panel().textContent!, /還沒有這個檔案/);
 assert.ok(!panel().textContent!.includes('設定自動推進'));
