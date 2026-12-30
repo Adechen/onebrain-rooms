@@ -349,6 +349,7 @@ pub async fn auto_allow_builtin_skills(
         log_change(
             pool,
             session_agent.id,
+            Some(session_agent.session_id),
             &session_agent.member_name,
             "system: skills the run needs",
             &session_agent.allowed_skill_ids.0,

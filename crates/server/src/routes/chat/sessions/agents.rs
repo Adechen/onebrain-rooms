@@ -126,6 +126,7 @@ pub async fn create_session_agent(
             skill_selection_log::log_change(
                 &deployment.db().pool,
                 updated.id,
+                Some(session.id),
                 &updated.member_name,
                 &request_source(lan.is_some(), &headers),
                 &existing.allowed_skill_ids.0,
@@ -280,6 +281,7 @@ pub async fn update_session_agent(
         skill_selection_log::log_change(
             &deployment.db().pool,
             updated.id,
+            Some(session.id),
             &updated.member_name,
             &request_source(lan.is_some(), &headers),
             &existing.allowed_skill_ids.0,

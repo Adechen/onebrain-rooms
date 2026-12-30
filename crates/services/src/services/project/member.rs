@@ -13,6 +13,8 @@ use sqlx::{Row, SqlitePool};
 use utils::text::sanitize_member_handle;
 use uuid::Uuid;
 
+use crate::services::skill_selection_log::log_change;
+
 #[derive(Clone, Default)]
 pub struct ProjectMemberService;
 
@@ -24,6 +26,8 @@ pub struct ProjectMemberUpdateInput {
     pub is_default: Option<bool>,
     pub allowed_skill_ids: Option<Vec<String>>,
     pub execution_config: Option<MemberExecutionConfig>,
+    /// Who asked for the update, for the log of skill changes.
+    pub changed_by: String,
 }
 
 impl ProjectMemberService {
@@ -334,28 +338,41 @@ impl ProjectMemberService {
         }
 
         if should_sync_allowed_skill_ids {
-            let synced = ChatSessionAgent::sync_allowed_skill_ids_for_project_member(
+            log_change(
                 pool,
+                member.id,
+                None,
+                member.member_name.as_deref().unwrap_or_default(),
+                &input.changed_by,
+                &existing.allowed_skill_ids.0,
+                &member.allowed_skill_ids.0,
+            )
+            .await;
+            let replaced = ChatSessionAgent::sync_allowed_skill_ids_from_project_member(
+                pool,
+                member.project_id,
+                member.agent_id,
                 member.id,
                 member.allowed_skill_ids.0.clone(),
             )
             .await?;
-            let synced_unlinked = if let Some(agent_id) = member.agent_id {
-                ChatSessionAgent::sync_allowed_skill_ids_for_unlinked_project_agent(
+            // A chat can have other skills than its project member (a run adds
+            // the ones it needs), so each one's own change is logged.
+            for chat_member in &replaced {
+                log_change(
                     pool,
-                    member.project_id,
-                    agent_id,
-                    member.id,
-                    member.allowed_skill_ids.0.clone(),
+                    chat_member.id,
+                    Some(chat_member.session_id),
+                    &chat_member.member_name,
+                    &input.changed_by,
+                    &chat_member.allowed_skill_ids.0,
+                    &member.allowed_skill_ids.0,
                 )
-                .await?
-            } else {
-                0
-            };
+                .await;
+            }
             tracing::info!(
                 project_member_id = %member.id,
-                synced_session_agents = synced,
-                synced_unlinked_session_agents = synced_unlinked,
+                synced_session_agents = replaced.len(),
                 "Synced member allowed skills to session agents"
             );
         }
@@ -969,6 +986,7 @@ mod tests {
                     is_default: None,
                     allowed_skill_ids: None,
                     execution_config: None,
+                    changed_by: "test".to_string(),
                 },
             )
             .await
@@ -1031,6 +1049,7 @@ mod tests {
                     is_default: None,
                     allowed_skill_ids: None,
                     execution_config: None,
+                    changed_by: "test".to_string(),
                 },
             )
             .await
@@ -1246,6 +1265,7 @@ mod tests {
                         ),
                         failover: None,
                     }),
+                    changed_by: "test".to_string(),
                 },
             )
             .await
@@ -1440,6 +1460,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skills_a_project_save_takes_from_a_chat_are_logged() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("database");
+        sqlx::migrate!("../db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .expect("foreign keys off");
+        let service = ProjectMemberService::new();
+        let project_id = Uuid::new_v4();
+        let agent = create_agent(&pool).await;
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let member = service
+            .add_member(
+                &pool,
+                project_id,
+                ProjectMemberType::Agent,
+                None,
+                Some(agent.id),
+                None,
+                Some("agent".to_string()),
+                1,
+                None,
+                ids(&["skill-a"]),
+                true,
+                MemberExecutionConfig::default(),
+            )
+            .await
+            .expect("project member");
+        // One chat has the project's skills, one got another for a run, and an
+        // old one is not linked to the project member yet.
+        let mut chats = Vec::new();
+        for (linked, skills) in [
+            (true, ids(&["skill-a"])),
+            (true, ids(&["skill-a", "skill-b"])),
+            (false, ids(&["skill-old"])),
+        ] {
+            let session_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_sessions (id, title, project_id) VALUES (?1, 'c', ?2)")
+                .bind(session_id)
+                .bind(project_id)
+                .execute(&pool)
+                .await
+                .expect("chat");
+            let chat_member = ChatSessionAgent::create(
+                &pool,
+                &CreateChatSessionAgent {
+                    session_id,
+                    agent_id: agent.id,
+                    member_name: Some("coder".to_string()),
+                    workspace_path: None,
+                    allowed_skill_ids: skills,
+                    project_member_id: linked.then_some(member.id),
+                    execution_config: MemberExecutionConfig::default(),
+                },
+                Uuid::new_v4(),
+            )
+            .await
+            .expect("chat member");
+            chats.push(chat_member.id);
+        }
+        let save = |skills: Vec<String>| super::ProjectMemberUpdateInput {
+            member_name: None,
+            role: None,
+            display_order: None,
+            default_workspace_path: None,
+            is_default: None,
+            allowed_skill_ids: Some(skills),
+            execution_config: None,
+            changed_by: "computer: test".to_string(),
+        };
+        let changes = |log: String| {
+            log.lines()
+                .filter(|line| line.contains("Member skill selection changed"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+
+        // The same skills again: nothing changes for the project member, but
+        // two chats lose theirs.
+        let capture = crate::services::test_support::TracingCapture::start();
+        service
+            .update_member(&pool, member.id, save(ids(&["skill-a"])))
+            .await
+            .expect("save the same skills");
+        let log = changes(capture.finish());
+        assert_eq!(log.len(), 2, "{log:?}");
+        for (chat, before) in [
+            (chats[1], r#"before=["skill-a", "skill-b"]"#),
+            (chats[2], r#"before=["skill-old"]"#),
+        ] {
+            let line = log
+                .iter()
+                .find(|line| line.contains(&chat.to_string()))
+                .expect("the chat's own change");
+            assert!(line.contains(before), "{line}");
+            assert!(line.contains(r#"after=["skill-a"]"#), "{line}");
+            assert!(line.contains("computer: test"), "{line}");
+        }
+
+        // A real change: the project member and each of its chats.
+        let capture = crate::services::test_support::TracingCapture::start();
+        service
+            .update_member(&pool, member.id, save(Vec::new()))
+            .await
+            .expect("clear the skills");
+        let log = changes(capture.finish());
+        assert_eq!(log.len(), 4, "{log:?}");
+        assert!(log.iter().all(|line| line.contains("after=[]")));
+        for chat in chats {
+            let chat = ChatSessionAgent::find_by_id(&pool, chat)
+                .await
+                .expect("load chat member")
+                .expect("chat member");
+            assert!(chat.allowed_skill_ids.0.is_empty());
+            assert_eq!(chat.project_member_id, Some(member.id));
+        }
+    }
+
+    #[tokio::test]
     async fn member_name_sync_conflict_rolls_back_project_member_update() {
         let pool = setup_pool().await;
         let service = ProjectMemberService::new();
@@ -1511,6 +1657,7 @@ mod tests {
                     is_default: None,
                     allowed_skill_ids: None,
                     execution_config: None,
+                    changed_by: "test".to_string(),
                 },
             )
             .await;

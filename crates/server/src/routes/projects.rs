@@ -33,7 +33,6 @@ use services::services::{
         ProjectDetail,
         member::{ProjectMemberService, ProjectMemberUpdateInput},
     },
-    skill_selection_log,
 };
 use ts_rs::TS;
 use utils::response::ApiResponse;
@@ -635,7 +634,6 @@ pub async fn update_project_member(
 ) -> Result<ResponseJson<ApiResponse<ProjectMemberWithRuntime>>, ApiError> {
     ensure_project_exists(&deployment, project_id).await?;
     ensure_member_belongs_to_project(&deployment, project_id, member_id).await?;
-    let before = ProjectMember::find_by_id(&deployment.db().pool, member_id).await?;
 
     let member = ProjectMemberService::new()
         .update_member(
@@ -649,21 +647,11 @@ pub async fn update_project_member(
                 is_default: payload.is_default,
                 allowed_skill_ids: payload.allowed_skill_ids,
                 execution_config: payload.execution_config,
+                changed_by: request_source(lan.is_some(), &headers),
             },
         )
         .await
         .map_err(|err| ApiError::BadRequest(format!("Project member update failed: {err}")))?;
-    if let Some(before) = before {
-        skill_selection_log::log_change(
-            &deployment.db().pool,
-            member.id,
-            member.member_name.as_deref().unwrap_or_default(),
-            &request_source(lan.is_some(), &headers),
-            &before.allowed_skill_ids.0,
-            &member.allowed_skill_ids.0,
-        )
-        .await;
-    }
 
     Ok(ResponseJson(ApiResponse::success(
         project_member_view(&deployment, member).await?,

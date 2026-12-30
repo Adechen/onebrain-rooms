@@ -31,11 +31,13 @@ fn same_selection(before: &[String], after: &[String]) -> bool {
 }
 
 /// Logs a change from `before` to `after`; saving the same skills logs nothing.
-/// `member_id` is the project member or chat member, `source` who changed it.
+/// `member_id` is the project member, or the chat member of the chat
+/// `session_id`; `source` is who changed it.
 /// Returns whether there was a change. Never fails the save it describes.
 pub async fn log_change(
     pool: &SqlitePool,
     member_id: Uuid,
+    session_id: Option<Uuid>,
     member_name: &str,
     source: &str,
     before: &[String],
@@ -52,6 +54,7 @@ pub async fn log_change(
         .collect::<HashMap<_, _>>();
     tracing::info!(
         %member_id,
+        session_id = session_id.map(tracing::field::display),
         member_name,
         source,
         before = ?skill_names(before, &names),

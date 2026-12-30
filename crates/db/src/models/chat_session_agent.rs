@@ -615,24 +615,54 @@ impl ChatSessionAgent {
         Ok(result.rows_affected())
     }
 
-    pub async fn sync_allowed_skill_ids_for_project_member(
+    /// Gives every chat member of a project member its skills, and links the
+    /// project's chat members of the same agent that have no project member yet.
+    /// Returns them as they were before, read in the same write transaction, so
+    /// what each one had is exactly what this replaced.
+    pub async fn sync_allowed_skill_ids_from_project_member(
         pool: &SqlitePool,
+        project_id: Uuid,
+        agent_id: Option<Uuid>,
         project_member_id: Uuid,
         allowed_skill_ids: Vec<String>,
-    ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        const OF_PROJECT_MEMBER: &str = r#"
+            WHERE project_member_id = ?1
+               OR (project_member_id IS NULL
+                   AND agent_id = ?2
+                   AND EXISTS (
+                       SELECT 1
+                       FROM chat_sessions sessions
+                       WHERE sessions.id = chat_session_agents.session_id
+                         AND sessions.project_id = ?3
+                   ))
+        "#;
+        let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let before = sqlx::query_as::<_, ChatSessionAgent>(&format!(
+            "{CHAT_SESSION_AGENT_SELECT}{OF_PROJECT_MEMBER}"
+        ))
+        .bind(project_member_id)
+        .bind(agent_id)
+        .bind(project_id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        sqlx::query(&format!(
             r#"
             UPDATE chat_session_agents
-            SET allowed_skill_ids = ?2,
+            SET project_member_id = ?1,
+                allowed_skill_ids = ?4,
                 updated_at = datetime('now', 'subsec')
-            WHERE project_member_id = ?1
-            "#,
-        )
+            {OF_PROJECT_MEMBER}
+            "#
+        ))
         .bind(project_member_id)
+        .bind(agent_id)
+        .bind(project_id)
         .bind(Json(allowed_skill_ids))
-        .execute(pool)
+        .execute(&mut *transaction)
         .await?;
-        Ok(result.rows_affected())
+        transaction.commit().await?;
+        Ok(before)
     }
 
     pub async fn sync_execution_config_for_unlinked_project_agent(
@@ -672,38 +702,6 @@ impl ChatSessionAgent {
         .bind(agent_id)
         .bind(project_member_id)
         .bind(Json(execution_config.normalized()))
-        .execute(pool)
-        .await?;
-        Ok(result.rows_affected())
-    }
-
-    pub async fn sync_allowed_skill_ids_for_unlinked_project_agent(
-        pool: &SqlitePool,
-        project_id: Uuid,
-        agent_id: Uuid,
-        project_member_id: Uuid,
-        allowed_skill_ids: Vec<String>,
-    ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
-            r#"
-            UPDATE chat_session_agents
-            SET project_member_id = ?3,
-                allowed_skill_ids = ?4,
-                updated_at = datetime('now', 'subsec')
-            WHERE project_member_id IS NULL
-              AND agent_id = ?2
-              AND EXISTS (
-                  SELECT 1
-                  FROM chat_sessions sessions
-                  WHERE sessions.id = chat_session_agents.session_id
-                    AND sessions.project_id = ?1
-              )
-            "#,
-        )
-        .bind(project_id)
-        .bind(agent_id)
-        .bind(project_member_id)
-        .bind(Json(allowed_skill_ids))
         .execute(pool)
         .await?;
         Ok(result.rows_affected())
