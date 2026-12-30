@@ -158,11 +158,18 @@ async fn sync_discovered_global_skills_at_home_dir(
     let existing_skills = ChatSkill::find_all(pool).await?;
     let discovered = discover_global_skills(home_dir).await;
     let discovered_slugs = discovered.keys().cloned().collect::<HashSet<_>>();
-    let stale_skill_ids = existing_skills
+    let mut stale_skill_ids = existing_skills
         .iter()
         .filter(|skill| should_prune_missing_discovered_skill(skill, &discovered_slugs))
         .map(|skill| skill.id)
         .collect::<Vec<_>>();
+    // One failed look at a folder (a link whose target is away, a drive not
+    // mounted) must not lose a member's choice. Keep the row, and with it the
+    // id, while a member has the skill selected, so it works again once back.
+    if !stale_skill_ids.is_empty() {
+        let selected = selected_skill_ids(pool).await?;
+        stale_skill_ids.retain(|id| !selected.contains(&id.to_string()));
+    }
     let stale_skill_ids_set = stale_skill_ids.iter().copied().collect::<HashSet<_>>();
 
     let mut existing_by_slug = existing_skills
@@ -175,8 +182,6 @@ async fn sync_discovered_global_skills_at_home_dir(
     for skill_id in stale_skill_ids {
         synced_count += ChatSkill::delete(pool, skill_id).await? as usize;
     }
-
-    prune_stale_session_agent_skill_ids(pool, &stale_skill_ids_set).await?;
 
     for (_, skill) in discovered {
         let slug = slugify_skill_name(&skill.name);
@@ -216,60 +221,50 @@ fn should_prune_missing_discovered_skill(
     )
 }
 
-async fn prune_stale_session_agent_skill_ids(
-    pool: &SqlitePool,
-    stale_skill_ids: &HashSet<Uuid>,
-) -> Result<(), SkillRegistryError> {
-    if stale_skill_ids.is_empty() {
-        return Ok(());
-    }
-
-    let stale_skill_id_strings = stale_skill_ids
-        .iter()
-        .map(Uuid::to_string)
-        .collect::<HashSet<_>>();
-    let session_agents = sqlx::query_as::<_, ChatSessionAgent>(
-        r#"SELECT id,
-                  session_id,
-                  agent_id,
-                  member_name,
-                  state,
-                  workspace_path,
-                  pty_session_key,
-                  agent_session_id,
-                  agent_message_id,
-                  project_member_id,
-                  COALESCE(execution_config, '{}') AS execution_config,
-                  allowed_skill_ids,
-                  created_at,
-                  updated_at
-           FROM chat_session_agents
-           WHERE allowed_skill_ids IS NOT NULL
-             AND allowed_skill_ids != '[]'"#,
+/// Skill ids any member has selected, in its project or in a chat.
+async fn selected_skill_ids(pool: &SqlitePool) -> Result<HashSet<String>, SkillRegistryError> {
+    let selections = sqlx::query_scalar::<_, sqlx::types::Json<Vec<String>>>(
+        r#"SELECT allowed_skill_ids FROM chat_session_agents
+           WHERE allowed_skill_ids IS NOT NULL AND allowed_skill_ids != '[]'
+           UNION ALL
+           SELECT allowed_skill_ids FROM project_members
+           WHERE allowed_skill_ids IS NOT NULL AND allowed_skill_ids != '[]'"#,
     )
     .fetch_all(pool)
     .await?;
+    Ok(selections
+        .into_iter()
+        .flat_map(|ids| ids.0)
+        .map(|id| id.trim().to_string())
+        .collect())
+}
 
-    for session_agent in session_agents {
-        let next_allowed_skill_ids = session_agent
-            .allowed_skill_ids
-            .0
-            .iter()
-            .filter(|skill_id| !stale_skill_id_strings.contains(skill_id.trim()))
-            .cloned()
-            .collect::<Vec<_>>();
-
-        if next_allowed_skill_ids != session_agent.allowed_skill_ids.0 {
-            ChatSessionAgent::update_allowed_skill_ids(
-                pool,
-                session_agent.id,
-                next_allowed_skill_ids,
-            )
-            .await?;
-        }
+/// Known skills whose files are on disk for no runtime at the moment. They stay
+/// known while a member has them selected; see
+/// `sync_discovered_global_skills_at_home_dir`.
+pub async fn skill_ids_missing_from_disk(
+    pool: &SqlitePool,
+) -> Result<HashSet<Uuid>, SkillRegistryError> {
+    match resolve_home_dir() {
+        Ok(home_dir) => skill_ids_missing_at_home_dir(pool, &home_dir).await,
+        Err(_) => Ok(HashSet::new()),
     }
+}
 
-    Ok(())
+async fn skill_ids_missing_at_home_dir(
+    pool: &SqlitePool,
+    home_dir: &Path,
+) -> Result<HashSet<Uuid>, SkillRegistryError> {
+    let discovered_slugs = discover_global_skills(home_dir)
+        .await
+        .into_keys()
+        .collect::<HashSet<_>>();
+    Ok(ChatSkill::find_all(pool)
+        .await?
+        .iter()
+        .filter(|skill| should_prune_missing_discovered_skill(skill, &discovered_slugs))
+        .map(|skill| skill.id)
+        .collect())
 }
 
 async fn discover_global_skills(home_dir: &Path) -> HashMap<String, DiscoveredSkillDraft> {

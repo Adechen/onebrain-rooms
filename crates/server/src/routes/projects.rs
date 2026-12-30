@@ -1,6 +1,7 @@
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
+    http::HeaderMap,
     response::Json as ResponseJson,
     routing::{get, put},
 };
@@ -32,12 +33,17 @@ use services::services::{
         ProjectDetail,
         member::{ProjectMemberService, ProjectMemberUpdateInput},
     },
+    skill_selection_log,
 };
 use ts_rs::TS;
 use utils::response::ApiResponse;
 use uuid::Uuid;
 
-use crate::{DeploymentImpl, error::ApiError};
+use crate::{
+    DeploymentImpl,
+    error::ApiError,
+    middleware::{LanVerifiedRequest, request_source},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -623,10 +629,13 @@ pub async fn add_project_member(
 pub async fn update_project_member(
     State(deployment): State<DeploymentImpl>,
     Path((project_id, member_id)): Path<(Uuid, Uuid)>,
+    lan: Option<Extension<LanVerifiedRequest>>,
+    headers: HeaderMap,
     Json(payload): Json<UpdateProjectMemberRequest>,
 ) -> Result<ResponseJson<ApiResponse<ProjectMemberWithRuntime>>, ApiError> {
     ensure_project_exists(&deployment, project_id).await?;
     ensure_member_belongs_to_project(&deployment, project_id, member_id).await?;
+    let before = ProjectMember::find_by_id(&deployment.db().pool, member_id).await?;
 
     let member = ProjectMemberService::new()
         .update_member(
@@ -644,6 +653,17 @@ pub async fn update_project_member(
         )
         .await
         .map_err(|err| ApiError::BadRequest(format!("Project member update failed: {err}")))?;
+    if let Some(before) = before {
+        skill_selection_log::log_change(
+            &deployment.db().pool,
+            member.id,
+            member.member_name.as_deref().unwrap_or_default(),
+            &request_source(lan.is_some(), &headers),
+            &before.allowed_skill_ids.0,
+            &member.allowed_skill_ids.0,
+        )
+        .await;
+    }
 
     Ok(ResponseJson(ApiResponse::success(
         project_member_view(&deployment, member).await?,

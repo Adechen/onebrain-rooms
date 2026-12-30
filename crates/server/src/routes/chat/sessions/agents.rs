@@ -45,6 +45,8 @@ fn project_member_error(error: anyhow::Error) -> ApiError {
 pub async fn create_session_agent(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
+    lan: Option<Extension<LanVerifiedRequest>>,
+    headers: HeaderMap,
     Json(payload): Json<CreateChatSessionAgentRequest>,
 ) -> Result<ResponseJson<ApiResponse<ChatSessionAgent>>, ApiError> {
     if session.status != ChatSessionStatus::Active {
@@ -121,6 +123,15 @@ pub async fn create_session_agent(
                 allowed_skill_ids,
             )
             .await?;
+            skill_selection_log::log_change(
+                &deployment.db().pool,
+                updated.id,
+                &updated.member_name,
+                &request_source(lan.is_some(), &headers),
+                &existing.allowed_skill_ids.0,
+                &updated.allowed_skill_ids.0,
+            )
+            .await;
             changed = true;
         }
         return Ok(ResponseJson(ApiResponse::success(if changed {
@@ -188,6 +199,8 @@ pub async fn update_session_agent(
     Extension(session): Extension<ChatSession>,
     State(deployment): State<DeploymentImpl>,
     axum::extract::Path((_session_id, session_agent_id)): axum::extract::Path<(Uuid, Uuid)>,
+    lan: Option<Extension<LanVerifiedRequest>>,
+    headers: HeaderMap,
     Json(payload): Json<UpdateChatSessionAgentRequest>,
 ) -> Result<ResponseJson<ApiResponse<ChatSessionAgent>>, ApiError> {
     if session.status != ChatSessionStatus::Active {
@@ -258,12 +271,22 @@ pub async fn update_session_agent(
     };
 
     let updated = if allowed_skills_changed {
-        ChatSessionAgent::update_allowed_skill_ids(
+        let updated = ChatSessionAgent::update_allowed_skill_ids(
             &deployment.db().pool,
             updated.id,
             allowed_skill_ids,
         )
-        .await?
+        .await?;
+        skill_selection_log::log_change(
+            &deployment.db().pool,
+            updated.id,
+            &updated.member_name,
+            &request_source(lan.is_some(), &headers),
+            &existing.allowed_skill_ids.0,
+            &updated.allowed_skill_ids.0,
+        )
+        .await;
+        updated
     } else {
         updated
     };

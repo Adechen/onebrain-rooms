@@ -124,7 +124,7 @@
   "teamPage.skills.addTitle": "Selected skills",
   "teamPage.skills.desc": "Choose which installed skills this member can use.",
   "teamPage.skills.installedTitle": "Installed skills",
-  "teamPage.skills.missing": "Not installed or turned off for this runtime. Turn it off here, or this member's runs fail to start.",
+  "teamPage.skills.missing": "No files found, or turned off for this runtime. If the files come back it works again by itself. If this member's runs fail to start, turn it off here.",
   "teamPage.skills.loading": "Loading skills for this runtime...",
   "teamPage.skills.noneAdded": "No skills selected.",
   "teamPage.skills.noneInstalled": "No installed skills for this runtime.",

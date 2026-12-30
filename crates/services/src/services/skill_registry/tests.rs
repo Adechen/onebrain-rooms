@@ -16,7 +16,7 @@ mod tests {
         find_builtin_skill_by_name, install_skill_files_from_embedded_at_paths,
         is_openteams_managed_link, LinkConflict, RemoteSkillPackage,
         uninstall_skill_files_from_global_directory_at_paths, openteams_skill_data_dir,
-        parse_discovered_skill_markdown,
+        parse_discovered_skill_markdown, skill_ids_missing_at_home_dir,
         sync_discovered_global_skills_at_home_dir,
     };
 
@@ -133,7 +133,7 @@ Open the page and inspect it carefully.
     }
 
     #[tokio::test]
-    async fn sync_discovered_global_skills_prunes_removed_installed_skill_rows() {
+    async fn sync_keeps_a_selected_skill_while_its_folder_is_away_and_prunes_it_unselected() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let skill_dir = temp_dir
             .path()
@@ -196,7 +196,7 @@ Open the page and inspect it carefully.
         .await
         .expect("create chat_session_agents table");
         for statement in [
-            "CREATE TABLE project_members (id TEXT PRIMARY KEY, member_name TEXT)",
+            "CREATE TABLE project_members (id TEXT PRIMARY KEY, member_name TEXT, allowed_skill_ids TEXT)",
             "CREATE TABLE chat_agents (id TEXT PRIMARY KEY, name TEXT)",
         ] {
             sqlx::query(statement)
@@ -274,8 +274,62 @@ Open the page and inspect it carefully.
             .expect("initial sync succeeds");
         assert_eq!(initial_sync, 0);
 
-        std::fs::remove_dir_all(&skill_dir).expect("remove skill dir");
+        // The folder is away for a while: the choice and the id stay.
+        let away = temp_dir.path().join("away");
+        std::fs::rename(&skill_dir, &away).expect("move skill dir away");
+        let selection = session_agent.allowed_skill_ids.0.clone();
+        for _ in 0..2 {
+            sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
+                .await
+                .expect("sync without the folder succeeds");
+            let now = ChatSessionAgent::find_by_id(&pool, session_agent.id)
+                .await
+                .expect("load session agent")
+                .expect("session agent exists");
+            assert_eq!(now.allowed_skill_ids.0, selection);
+        }
+        let missing = skill_ids_missing_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("check disk");
+        assert_eq!(missing, [installed_skill.id].into());
 
+        // Back again: the same skill row, no longer missing.
+        std::fs::rename(&away, &skill_dir).expect("move skill dir back");
+        sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("sync with the folder succeeds");
+        let missing = skill_ids_missing_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("check disk");
+        assert!(missing.is_empty());
+        let skills = ChatSkill::find_all(&pool).await.expect("list skills");
+        assert_eq!(skills.len(), 2);
+        assert!(skills.iter().any(|skill| skill.id == installed_skill.id));
+
+        // Selected only in the project's member settings: kept as well.
+        std::fs::remove_dir_all(&skill_dir).expect("remove skill dir");
+        ChatSessionAgent::update_allowed_skill_ids(
+            &pool,
+            session_agent.id,
+            vec![custom_skill.id.to_string()],
+        )
+        .await
+        .expect("unselect in the chat");
+        sqlx::query("INSERT INTO project_members (id, allowed_skill_ids) VALUES ('m', ?1)")
+            .bind(Json(vec![installed_skill.id.to_string()]))
+            .execute(&pool)
+            .await
+            .expect("select in the project");
+        let kept = sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
+            .await
+            .expect("sync succeeds");
+        assert_eq!(kept, 0);
+
+        // Nobody has it selected any more: the row goes.
+        sqlx::query("UPDATE project_members SET allowed_skill_ids = '[]'")
+            .execute(&pool)
+            .await
+            .expect("unselect in the project");
         let pruned = sync_discovered_global_skills_at_home_dir(&pool, temp_dir.path())
             .await
             .expect("prune sync succeeds");

@@ -124,7 +124,7 @@
   "teamPage.skills.addTitle": "선택된 Skills",
   "teamPage.skills.desc": "이 멤버가 사용할 수 있는 설치된 Skills를 선택합니다",
   "teamPage.skills.installedTitle": "설치된 Skills",
-  "teamPage.skills.missing": "이 런타임에 설치되어 있지 않거나 꺼져 있습니다. 여기서 끄지 않으면 이 멤버의 실행이 시작되지 않습니다.",
+  "teamPage.skills.missing": "파일을 찾을 수 없거나 이 런타임에서 꺼져 있습니다. 파일이 돌아오면 자동으로 다시 적용됩니다. 이 멤버의 실행이 시작되지 않으면 여기서 끄세요.",
   "teamPage.skills.loading": "이 런타임의 Skills를 불러오는 중…",
   "teamPage.skills.noneAdded": "선택된 Skill이 없습니다",
   "teamPage.skills.noneInstalled": "이 런타임에는 설치된 Skill이 없습니다",

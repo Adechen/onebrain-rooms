@@ -10,7 +10,7 @@ use axum::{
         Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json as ResponseJson},
 };
 use chrono::{DateTime, Utc};
@@ -33,7 +33,7 @@ use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use services::services::{
     chat::create_session_with_project_members, project::member::ProjectMemberService,
-    session_worktree::SessionWorktreeService,
+    session_worktree::SessionWorktreeService, skill_selection_log,
 };
 use sqlx::FromRow;
 use ts_rs::TS;
@@ -44,7 +44,11 @@ use utils::{
 };
 use uuid::Uuid;
 
-use crate::{DeploymentImpl, error::ApiError};
+use crate::{
+    DeploymentImpl,
+    error::ApiError,
+    middleware::{LanVerifiedRequest, request_source},
+};
 
 include!("sessions/lifecycle.rs");
 include!("sessions/agents.rs");

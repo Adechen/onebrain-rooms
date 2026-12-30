@@ -11,10 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use db::models::{
-    chat_session_agent::ChatSessionAgent,
-    chat_skill::{ChatSkill, CreateChatSkill, UpdateChatSkill},
-};
+use db::models::chat_skill::{ChatSkill, CreateChatSkill, UpdateChatSkill};
 use once_cell::sync::Lazy;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};

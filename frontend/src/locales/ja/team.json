@@ -124,7 +124,7 @@
   "teamPage.skills.addTitle": "選択済み Skills",
   "teamPage.skills.desc": "このメンバーが使用できるインストール済み Skills を選択します",
   "teamPage.skills.installedTitle": "インストール済み Skills",
-  "teamPage.skills.missing": "このランタイムにインストールされていないか、無効になっています。ここでオフにしないと、このメンバーの実行が開始できません。",
+  "teamPage.skills.missing": "ファイルが見つからないか、このランタイムで無効になっています。ファイルが戻れば自動的に使えます。このメンバーの実行が開始できない場合は、ここでオフにしてください。",
   "teamPage.skills.loading": "この実行環境の Skills を読み込んでいます…",
   "teamPage.skills.noneAdded": "Skill は選択されていません",
   "teamPage.skills.noneInstalled": "この実行環境にはインストール済み Skill がありません",

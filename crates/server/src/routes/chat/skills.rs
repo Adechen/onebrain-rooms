@@ -18,7 +18,7 @@ use services::services::{
         filter_builtin_skills_by_agent, filter_builtin_skills_by_category, get_builtin_categories,
         get_skill_with_fallback, install_builtin_skill, install_skill_with_fallback,
         list_categories_with_fallback, list_skills_with_fallback, list_supported_agents,
-        search_skills_with_fallback, sync_discovered_global_skills,
+        search_skills_with_fallback, skill_ids_missing_from_disk, sync_discovered_global_skills,
         uninstall_skill_files_from_global_directory,
     },
 };
@@ -55,7 +55,12 @@ pub async fn get_skills(
         tracing::warn!(error = %err, "Failed to sync discovered global skills");
     }
 
-    let skills = ChatSkill::find_all(&deployment.db().pool).await?;
+    let mut skills = ChatSkill::find_all(&deployment.db().pool).await?;
+    // Known only because a member still has it selected; not installed now.
+    match skill_ids_missing_from_disk(&deployment.db().pool).await {
+        Ok(missing) => skills.retain(|skill| !missing.contains(&skill.id)),
+        Err(err) => tracing::warn!(error = %err, "Failed to check skills on disk"),
+    }
     Ok(ResponseJson(ApiResponse::success(skills)))
 }
 

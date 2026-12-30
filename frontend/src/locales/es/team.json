@@ -124,7 +124,7 @@
   "teamPage.skills.addTitle": "Habilidades seleccionadas",
   "teamPage.skills.desc": "Elige qué habilidades instaladas puede usar este miembro",
   "teamPage.skills.installedTitle": "Habilidades instaladas",
-  "teamPage.skills.missing": "No está instalada o está desactivada para este entorno. Desactívala aquí o las ejecuciones de este miembro no podrán iniciarse.",
+  "teamPage.skills.missing": "No se encuentran los archivos o está desactivada para este entorno. Si los archivos vuelven, funcionará de nuevo sola. Si las ejecuciones de este miembro no se inician, desactívala aquí.",
   "teamPage.skills.loading": "Cargando habilidades para este entorno de ejecución…",
   "teamPage.skills.noneAdded": "No hay habilidades seleccionadas",
   "teamPage.skills.noneInstalled": "No hay habilidades instaladas para este entorno de ejecución",

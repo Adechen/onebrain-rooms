@@ -12,9 +12,12 @@ use thiserror::Error;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::services::skill_registry::{
-    RemoteSkillPackage, SkillRegistryError, find_builtin_skill_by_name,
-    install_skill_files_from_embedded, sync_discovered_global_skills,
+use crate::services::{
+    skill_registry::{
+        RemoteSkillPackage, SkillRegistryError, find_builtin_skill_by_name,
+        install_skill_files_from_embedded, sync_discovered_global_skills,
+    },
+    skill_selection_log::log_change,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -343,6 +346,15 @@ pub async fn auto_allow_builtin_skills(
     if changed {
         let updated =
             ChatSessionAgent::update_allowed_skill_ids(pool, session_agent.id, merged).await?;
+        log_change(
+            pool,
+            session_agent.id,
+            &session_agent.member_name,
+            "system: skills the run needs",
+            &session_agent.allowed_skill_ids.0,
+            &updated.allowed_skill_ids.0,
+        )
+        .await;
         *session_agent = updated;
     }
 

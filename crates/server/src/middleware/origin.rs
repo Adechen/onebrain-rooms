@@ -41,6 +41,20 @@ impl OriginKey {
 #[derive(Clone, Copy, Debug)]
 pub struct LanVerifiedRequest;
 
+/// Who sent a request, for the log: a paired phone or this computer, with the
+/// client's own name so a script can be told from the app's window.
+pub fn request_source(from_phone: bool, headers: &header::HeaderMap) -> String {
+    let device = if from_phone { "phone" } else { "computer" };
+    let client = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map_or_else(
+            || "unknown client".to_string(),
+            |value| value.chars().take(160).collect(),
+        );
+    format!("{device}: {client}")
+}
+
 #[allow(clippy::result_large_err)]
 pub fn validate_origin<B>(req: &mut Request<B>) -> Result<(), Response> {
     // DNS rebinding guard: a browser on an attacker's site sends the attacker's
@@ -172,6 +186,17 @@ mod tests {
     use axum::http::{Request, header};
 
     use super::*;
+
+    #[test]
+    fn request_source_names_the_device_and_client() {
+        let mut headers = header::HeaderMap::new();
+        assert_eq!(request_source(false, &headers), "computer: unknown client");
+        headers.insert(
+            header::USER_AGENT,
+            header::HeaderValue::from_static("curl/8.7.1"),
+        );
+        assert_eq!(request_source(true, &headers), "phone: curl/8.7.1");
+    }
 
     fn make_request(origin: Option<&str>, host: Option<&str>) -> Request<Body> {
         let mut builder = Request::builder().uri("/test").method("GET");

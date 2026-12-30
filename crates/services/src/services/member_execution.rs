@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::services::{
     agent_runtime::apply_agent_runtime_config,
     member_scoped_mcp_migration::ensure_member_scoped_mcp_initialized,
-    native_skills::list_native_skills_for_runner,
+    native_skills::list_native_skills_for_runner, skill_registry::skill_ids_missing_from_disk,
 };
 
 pub const EXECUTOR_PROFILE_VARIANT_KEY: &str = "executor_profile_variant";
@@ -337,6 +337,29 @@ async fn resolve_member_native_skill_paths(
         .map_err(|error| {
             anyhow!("invalid member configuration: failed to resolve Skill Registry: {error}")
         })?;
+    // A skill whose files are gone everywhere is left out of the run but stays
+    // selected. One that is only off, or not there for this runtime, still
+    // stops the run below.
+    if requested.iter().any(|id| {
+        !installed
+            .iter()
+            .any(|item| item.skill.id.to_string() == *id)
+    }) {
+        let missing = skill_ids_missing_from_disk(pool).await.map_err(|error| {
+            anyhow!("invalid member configuration: failed to resolve Skill Registry: {error}")
+        })?;
+        requested.retain(|id| {
+            let gone = Uuid::parse_str(id).is_ok_and(|id| missing.contains(&id));
+            if gone {
+                tracing::warn!(
+                    session_agent_id = %session_agent.id,
+                    skill_id = %id,
+                    "Selected skill has no files on disk; running without it"
+                );
+            }
+            !gone
+        });
+    }
     let roots = canonical_existing_roots(trusted_skill_roots(executor)).await?;
     let installed = installed
         .into_iter()
@@ -850,6 +873,74 @@ mod tests {
                 .as_ref()
                 .is_none_or(|values| !values.contains_key("KIRO_HOME"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_selected_skill_whose_folder_is_away_does_not_stop_the_run() {
+        use db::models::{
+            chat_session_agent::CreateChatSessionAgent,
+            chat_skill::{ChatSkill, CreateChatSkill},
+        };
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("database");
+        sqlx::migrate!("../db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        // The member needs no chat or agent of its own here.
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .expect("foreign keys off");
+        // A name no skill folder on this machine has.
+        let away: CreateChatSkill = serde_json::from_value(serde_json::json!({
+            "name": format!("away-{}", Uuid::new_v4()),
+            "content": "",
+            "source": "local",
+        }))
+        .expect("skill");
+        let away = ChatSkill::create(&pool, &away, Uuid::new_v4())
+            .await
+            .expect("skill row");
+        let mut member = ChatSessionAgent::create(
+            &pool,
+            &CreateChatSessionAgent {
+                session_id: Uuid::new_v4(),
+                agent_id: Uuid::new_v4(),
+                member_name: Some("coder".to_string()),
+                workspace_path: None,
+                allowed_skill_ids: vec![away.id.to_string()],
+                project_member_id: None,
+                execution_config: MemberExecutionConfig::default(),
+            },
+            Uuid::new_v4(),
+        )
+        .await
+        .expect("member");
+        let executor = ExecutorConfigs::get_cached()
+            .get_coding_agent_or_default(&ExecutorProfileId::new(RunnerKind::ClaudeCode));
+
+        let paths =
+            resolve_member_native_skill_paths(&pool, &member, RunnerKind::ClaudeCode, &executor)
+                .await
+                .expect("the run goes on without it");
+        assert!(paths.is_empty());
+        assert!(
+            ChatSkill::find_by_id(&pool, away.id)
+                .await
+                .expect("skill lookup")
+                .is_some(),
+            "still known, so it works again once the folder is back"
+        );
+
+        // An id no skill has is still a broken setting.
+        member.allowed_skill_ids = Json(vec![Uuid::new_v4().to_string()]);
+        resolve_member_native_skill_paths(&pool, &member, RunnerKind::ClaudeCode, &executor)
+            .await
+            .expect_err("unknown skill");
     }
 
     #[tokio::test]
