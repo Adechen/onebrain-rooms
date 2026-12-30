@@ -155,6 +155,7 @@ mod tests {
                 worktree_mode TEXT NOT NULL DEFAULT 'inherit'
                     CHECK (worktree_mode IN ('inherit', 'disabled', 'isolated')),
                 pinned_at TEXT,
+                sort_order INTEGER,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
                 archived_at TEXT

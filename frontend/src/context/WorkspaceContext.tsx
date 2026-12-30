@@ -4,6 +4,7 @@ import { setChatClearedAt } from './workspace/chatScreenClear';
 import { NeedsAckError } from '@/lib/chatQueueApi';
 import { createSameTickRequests } from '@/lib/sameTickRequests';
 import { sessionsToList } from '@/lib/projectSessions';
+import { applyOrder } from '@/lib/useListReorder';
 import { mostRecentlyActiveProjectId } from '@/lib/recentProject';
 import { useDispatchAcknowledgements } from './workspace/useWorkspaceChatRuntime';
 import React, {
@@ -841,6 +842,26 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     },
     [refreshSessionLists],
+  );
+
+  const reorderQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const reorderSessions = useCallback(
+    (sessionIds: string[], manual: boolean): Promise<void> => {
+      if (manual) {
+        setSessionsAsync((prev) => ({ ...prev, data: applyOrder(prev.data, sessionIds) }));
+      }
+      // One at a time, so the last order made is the one that is kept.
+      const save = reorderQueueRef.current.then(() =>
+        chatSessionsApi.reorder(sessionIds, manual),
+      );
+      const settled = save.catch(() => undefined).then(async () => {
+        // Not between two saves: the list would jump back for a moment.
+        if (reorderQueueRef.current === settled) await refreshSessions();
+      });
+      reorderQueueRef.current = settled;
+      return save;
+    },
+    [refreshSessions, setSessionsAsync],
   );
 
   const pinSession = useCallback(
@@ -2306,6 +2327,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         renameSession,
         archiveSession,
         pinSession,
+        reorderSessions,
         deleteSession,
         clearSessionHistory,
         restoreSession,

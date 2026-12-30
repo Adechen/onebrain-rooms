@@ -296,7 +296,11 @@ export type CreateScratch = { payload: ScratchPayload, };
 
 export type UpdateScratch = { payload: ScratchPayload, };
 
-export type ChatSession = { id: string, title: string | null, status: ChatSessionStatus, lead_agent_id: string | null, lead_session_agent_id: string | null, summary_text: string | null, archive_ref: string | null, last_seen_diff_key: string | null, default_workspace_path: string | null, chat_input_mode: string | null, project_id: string | null, worktree_mode: ChatSessionWorktreeMode, pinned_at: string | null, created_at: string, updated_at: string, archived_at: string | null, };
+export type ChatSession = { id: string, title: string | null, status: ChatSessionStatus, lead_agent_id: string | null, lead_session_agent_id: string | null, summary_text: string | null, archive_ref: string | null, last_seen_diff_key: string | null, default_workspace_path: string | null, chat_input_mode: string | null, project_id: string | null, worktree_mode: ChatSessionWorktreeMode, pinned_at: string | null,
+/**
+ * Place in the list when the user put it there by hand.
+ */
+sort_order: number | null, created_at: string, updated_at: string, archived_at: string | null, };
 
 export enum ChatSessionStatus { active = "active", archived = "archived" }
 
@@ -819,6 +823,16 @@ export type ValidateProviderRequest = { api_key: string | null, endpoint: string
 export type ValidateProviderResponse = { valid: boolean, message: string, };
 
 export type ChatSessionListQuery = { status: ChatSessionStatus | null, project_id: string | null, };
+
+export type ReorderChatSessionsRequest = {
+/**
+ * The chats in their new order: all pinned ones or all others of a list.
+ */
+session_ids: Array<string>,
+/**
+ * False goes back to sorting these chats by time.
+ */
+manual: boolean, };
 
 export enum ChatSearchMode { all = "all", worktree = "worktree" }
 

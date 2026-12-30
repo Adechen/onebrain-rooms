@@ -1,7 +1,7 @@
 import { keyboardViewportTop } from '@/lib/keyboardViewport';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, Eraser, LayoutTemplate, LoaderCircle, Pencil, Pin, Trash2, X } from 'lucide-react';
+import { Archive, ArrowDownWideNarrow, Eraser, LayoutTemplate, LoaderCircle, Pencil, Pin, Trash2, X } from 'lucide-react';
 import { chatSessionsApi } from '@/lib/api';
 import { openTemplateDraft } from '@/lib/templateNavigation';
 import { useWorkspace } from '@/context/WorkspaceContext';
@@ -12,7 +12,7 @@ import type { Session } from '@/types';
 export type SessionMenuAnchor = { session: Session; x: number; y: number };
 
 const MENU_WIDTH = 180;
-const MENU_HEIGHT = 236;
+const MENU_HEIGHT = 268;
 
 const itemClass =
   'flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] text-[var(--ink-muted)] transition hover:bg-[var(--surface-1)] hover:text-[var(--ink)] focus-visible:bg-[var(--surface-1)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50';
@@ -24,7 +24,7 @@ const dialogClass =
  * The dialogs outlive the menu, so this stays mounted while `anchor` is null.
  */
 export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnchor | null; onClose: () => void }) {
-  const { t, renameSession, pinSession, archiveSession, deleteSession, clearSessionHistory } = useWorkspace();
+  const { t, sessions, showToast, renameSession, pinSession, reorderSessions, archiveSession, deleteSession, clearSessionHistory } = useWorkspace();
   const appScale = useAppScale();
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState<'pin' | 'archive' | 'template' | null>(null);
@@ -217,6 +217,12 @@ export function SessionActionsMenu({ anchor, onClose }: { anchor: SessionMenuAnc
               ? tr('sidebar.unpinSession', 'Unpin')
               : tr('sidebar.pinSession', 'Pin to top')}
         </button>
+        {sessions.some(other => other.sortOrder != null) && (
+          <button type="button" role="menuitem" className={itemClass} disabled={Boolean(busy)} onClick={() => { onClose(); reorderSessions(sessions.map(other => other.id), false).catch(() => showToast(tr('sidebar.reorderFailed', 'Could not save the order.'), 'error')); }}>
+            <ArrowDownWideNarrow className="h-3.5 w-3.5 shrink-0 text-[var(--ink-tertiary)]" />
+            {tr('sidebar.sortSessionsByTime', 'Sort all by time')}
+          </button>
+        )}
         <button type="button" role="menuitem" className={itemClass} disabled={Boolean(busy)} onClick={() => void runMenuAction('archive', session)}>
           {busy === 'archive' ? <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--primary)]" /> : <Archive className="h-3.5 w-3.5 shrink-0 text-[var(--ink-tertiary)]" />}
           {busy === 'archive' ? tr('sidebar.archivingSession', 'Archiving...') : tr('sidebar.archiveSession', 'Archive')}

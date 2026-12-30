@@ -1028,6 +1028,7 @@ mod tests {
             chat_input_mode: None,
             project_id: None,
             pinned_at: None,
+            sort_order: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
             archived_at: None,

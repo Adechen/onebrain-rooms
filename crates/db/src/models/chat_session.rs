@@ -47,6 +47,9 @@ pub struct ChatSession {
     pub project_id: Option<Uuid>,
     pub worktree_mode: ChatSessionWorktreeMode,
     pub pinned_at: Option<DateTime<Utc>>,
+    /// Place in the list when the user put it there by hand.
+    #[ts(type = "number | null")]
+    pub sort_order: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub archived_at: Option<DateTime<Utc>>,
@@ -129,6 +132,7 @@ impl ChatSession {
                           project_id,
                           worktree_mode,
                           pinned_at,
+                          sort_order,
                           created_at,
                           updated_at,
                           archived_at
@@ -136,6 +140,8 @@ impl ChatSession {
                    WHERE status = $1
                    ORDER BY
                      CASE WHEN pinned_at IS NULL THEN 1 ELSE 0 END,
+                     (pinned_at IS NULL) = (sort_order IS NOT NULL),
+                     sort_order ASC,
                      pinned_at ASC,
                      updated_at DESC"#,
             )
@@ -157,12 +163,15 @@ impl ChatSession {
                           project_id,
                           worktree_mode,
                           pinned_at,
+                          sort_order,
                           created_at,
                           updated_at,
                           archived_at
                    FROM chat_sessions
                    ORDER BY
                      CASE WHEN pinned_at IS NULL THEN 1 ELSE 0 END,
+                     (pinned_at IS NULL) = (sort_order IS NOT NULL),
+                     sort_order ASC,
                      pinned_at ASC,
                      updated_at DESC"#,
             )
@@ -188,6 +197,7 @@ impl ChatSession {
                       project_id,
                       worktree_mode,
                       pinned_at,
+                      sort_order,
                       created_at,
                       updated_at,
                       archived_at
@@ -217,6 +227,7 @@ impl ChatSession {
                       project_id,
                       worktree_mode,
                       pinned_at,
+                      sort_order,
                       created_at,
                       updated_at,
                       archived_at
@@ -224,6 +235,8 @@ impl ChatSession {
                WHERE project_id = $1
                ORDER BY
                  CASE WHEN pinned_at IS NULL THEN 1 ELSE 0 END,
+                 (pinned_at IS NULL) = (sort_order IS NOT NULL),
+                 sort_order ASC,
                  pinned_at ASC,
                  updated_at DESC"#,
         )
@@ -254,6 +267,7 @@ impl ChatSession {
                          project_id,
                          worktree_mode,
                          pinned_at,
+                         sort_order,
                          created_at,
                          updated_at,
                          archived_at"#,
@@ -360,6 +374,7 @@ impl ChatSession {
                          project_id,
                          worktree_mode,
                          pinned_at,
+                         sort_order,
                          created_at,
                          updated_at,
                          archived_at"#,
@@ -389,6 +404,7 @@ impl ChatSession {
         sqlx::query_as::<_, ChatSession>(
             r#"UPDATE chat_sessions
                SET pinned_at = $2,
+                   sort_order = NULL,
                    updated_at = datetime('now', 'subsec')
                WHERE id = $1
                RETURNING id,
@@ -404,6 +420,7 @@ impl ChatSession {
                          project_id,
                          worktree_mode,
                          pinned_at,
+                         sort_order,
                          created_at,
                          updated_at,
                          archived_at"#,
@@ -412,6 +429,26 @@ impl ChatSession {
         .bind(pinned_at)
         .fetch_one(pool)
         .await
+    }
+
+    /// Remember these chats in this order, or go back to sorting them by time
+    /// when not `manual`. Chats never placed come after placed ones among the
+    /// pinned, and before them among the rest, where new chats belong on top.
+    /// Not an activity, so `updated_at` stays.
+    pub async fn set_order(
+        pool: &SqlitePool,
+        ids: &[Uuid],
+        manual: bool,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        for (index, id) in ids.iter().enumerate() {
+            sqlx::query("UPDATE chat_sessions SET sort_order = ?2 WHERE id = ?1")
+                .bind(id)
+                .bind(manual.then_some(index as i64 + 1))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
     }
 
     pub async fn touch(pool: &SqlitePool, id: Uuid) -> Result<(), sqlx::Error> {
@@ -753,6 +790,7 @@ mod tests {
                 worktree_mode TEXT NOT NULL DEFAULT 'inherit'
                     CHECK (worktree_mode IN ('inherit', 'disabled', 'isolated')),
                 pinned_at TEXT,
+                sort_order INTEGER,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
                 archived_at TEXT
@@ -908,6 +946,88 @@ mod tests {
         assert_eq!(
             ordered_ids,
             vec![first_pinned_id, second_pinned_id, unpinned_id]
+        );
+
+        let list = async || {
+            ChatSession::find_all(&pool, Some(ChatSessionStatus::Active), Some(project_id))
+                .await
+                .expect("list sessions")
+                .into_iter()
+                .map(|session| session.id)
+                .collect::<Vec<_>>()
+        };
+        let create = async |updated_at: &str| {
+            let id = Uuid::new_v4();
+            ChatSession::create(
+                &pool,
+                &CreateChatSession {
+                    title: None,
+                    workspace_path: None,
+                    project_id: Some(project_id),
+                    worktree_mode: None,
+                    skip_default_members: None,
+                },
+                id,
+            )
+            .await
+            .expect("create session");
+            sqlx::query("UPDATE chat_sessions SET updated_at = ?1 WHERE id = ?2")
+                .bind(updated_at)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .expect("set time");
+            id
+        };
+
+        // Dragged: the order holds although `newer` has the latest message.
+        let newer = create("2099-01-01 00:00:00").await;
+        assert_eq!(
+            list().await,
+            vec![first_pinned_id, second_pinned_id, newer, unpinned_id]
+        );
+        ChatSession::set_order(&pool, &[unpinned_id, newer], true)
+            .await
+            .unwrap();
+        ChatSession::set_order(&pool, &[second_pinned_id, first_pinned_id], true)
+            .await
+            .unwrap();
+        assert_eq!(
+            list().await,
+            vec![second_pinned_id, first_pinned_id, unpinned_id, newer]
+        );
+
+        // A new chat goes on top of the others, a newly pinned one below the
+        // pinned; pinning forgets the old place.
+        let latest = create("2020-01-01 00:00:00").await;
+        assert_eq!(list().await[2..], [latest, unpinned_id, newer]);
+        ChatSession::set_pinned(&pool, unpinned_id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            list().await,
+            vec![
+                second_pinned_id,
+                first_pinned_id,
+                unpinned_id,
+                latest,
+                newer
+            ]
+        );
+
+        // Back to sorting by time.
+        ChatSession::set_order(&pool, &list().await, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            list().await,
+            vec![
+                first_pinned_id,
+                second_pinned_id,
+                unpinned_id,
+                newer,
+                latest
+            ]
         );
     }
 }

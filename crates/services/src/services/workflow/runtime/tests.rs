@@ -131,6 +131,7 @@ mod tests {
             project_id: None,
             worktree_mode,
             pinned_at: None,
+            sort_order: None,
             created_at: now,
             updated_at: now,
             archived_at: None,

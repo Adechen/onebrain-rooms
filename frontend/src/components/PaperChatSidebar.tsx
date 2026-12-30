@@ -1,6 +1,6 @@
 import { AgentProfileSheet } from './AgentProfileSheet';
 import { useCallback, useId, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowLeft, Brain, ChevronsLeft, FolderKanban, MessageCircle, MoreHorizontal, Plus, Search, Settings, Users, X } from 'lucide-react';
+import { ArrowLeft, Brain, ChevronsLeft, FolderKanban, MessageCircle, MoreHorizontal, Pin, Plus, Search, Settings, Users, X } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { AgentCharacterAvatar } from './AgentCharacterAvatar';
@@ -20,6 +20,7 @@ import { ResetContextButton } from './ResetContextButton';
 import { sessionAgentsApi, type MemberCliSessions } from '@/lib/api';
 import { isLocalDesktopOrigin } from '@/lib/lanApi';
 import { projectDisplayName } from '@/lib/projectDisplay';
+import { applyOrder, useListReorder } from '@/lib/useListReorder';
 import type { Member, Message, Session, SidebarNavigationTarget } from '@/types';
 
 const LIST_COLLAPSED_KEY = 'onebrain-paper-list-collapsed';
@@ -38,7 +39,7 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
   onCreateSession: () => void;
   onNavigate: (page: SidebarNavigationTarget) => void;
 }) {
-  const { locale, members, membersAsync, sessions, sessionsAsync, activeSessionId, messages, messagesAsync, projects, selectedProjectId, setSelectedProjectId, refreshMembers, refreshSessions, showToast, t } = useWorkspace();
+  const { locale, members, membersAsync, sessions, sessionsAsync, activeSessionId, messages, messagesAsync, projects, selectedProjectId, setSelectedProjectId, refreshMembers, refreshSessions, reorderSessions, showToast, t } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const panelId = useId();
   const [tab, setTab] = useState<'chats' | 'contacts'>('chats');
@@ -59,6 +60,14 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
   };
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  // Pinned chats stay on top, so each part is ordered on its own. A search
+  // hides rows, and their places with them.
+  const reorder = useListReorder({
+    groups: [sessions.filter(session => session.pinnedAt), sessions.filter(session => !session.pinnedAt)].map(group => group.map(session => session.id)),
+    disabled: query !== '',
+    onReorder: ids => { reorderSessions(ids, true).catch(() => showToast(t('sidebar.reorderFailed'), 'error')); },
+  });
+  const orderedSessions = reorder.order ? applyOrder(sessions, reorder.order) : sessions;
   const [sessionMenu, setSessionMenu] = useState<SessionMenuAnchor | null>(null);
   const closeSessionMenu = useCallback(() => setSessionMenu(null), []);
   // Right-click, the menu key or Shift+F10 open the row's own menu instead of the webview's "Reload".
@@ -149,22 +158,22 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
           </div>
           <button type="button" className="paper-create-group" onClick={tab === 'chats' ? onCreateSession : openGroupMemberPicker}><Plus size={20} />{tab === 'chats' ? (zh ? '建群' : 'New group') : (zh ? (locale === 'zh-TW' ? '新增成員' : '添加成员') : 'Add member')}</button>
           <label className="paper-conversation-search"><Search size={16} /><input aria-label={zh ? (locale === 'zh-TW' ? '搜尋對話或成員' : '搜索会话或成员') : 'Search conversations or members'} placeholder={zh ? (locale === 'zh-TW' ? '搜尋' : '搜索') : 'Search'} value={query} onChange={event => setQuery(event.target.value)} />{query && <button type="button" aria-label={zh ? (locale === 'zh-TW' ? '清除搜尋' : '清除搜索') : 'Clear search'} onClick={() => setQuery('')}><X size={14} /></button>}</label>
-          <div className="paper-conversation-scroll" role="tabpanel" id={`${panelId}-${tab === 'chats' ? 'paper-chats-panel' : 'paper-contacts-panel'}`} aria-labelledby={`${panelId}-${tab === 'chats' ? 'paper-chats-tab' : 'paper-contacts-tab'}`}>
+          <div className="paper-conversation-scroll" data-reorder-list data-reordering={reorder.draggingId ? true : undefined} role="tabpanel" id={`${panelId}-${tab === 'chats' ? 'paper-chats-panel' : 'paper-contacts-panel'}`} aria-labelledby={`${panelId}-${tab === 'chats' ? 'paper-chats-tab' : 'paper-contacts-tab'}`}>
             {tab === 'chats' ? <>
               {sessionsAsync.error && <div className="paper-list-notice" role="alert">{zh ? (locale === 'zh-TW' ? '對話載入失敗' : '会话加载失败') : 'Could not load conversations'}<button type="button" onClick={() => void refreshSessions()}>{zh ? (locale === 'zh-TW' ? '重試' : '重试') : 'Retry'}</button></div>}
               {sessionsAsync.loading && <p className="paper-list-notice" role="status">{zh ? (locale === 'zh-TW' ? '正在載入對話…' : '正在加载会话…') : 'Loading conversations…'}</p>}
-              {sessions.filter(session => session.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(session => {
+              {orderedSessions.filter(session => session.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(session => {
                 const active = session.id === activeSessionId;
                 const pending = session.hasPendingApproval || session.hasPendingWorkflowInput || session.hasPendingWorkflowReview;
                 const preview = active && latestMessage ? `${latestMessage.isUser ? (zh ? '你' : 'You') : latestMessage.sender.replace(/^@/, '')}: ${plainPreview(latestMessage.text)}` : session.hasRunningAgent || session.hasRunningWorkflow ? (zh ? (locale === 'zh-TW' ? '成員正在工作' : '成员正在工作') : 'Agents are working') : pending ? (zh ? (locale === 'zh-TW' ? '需要你處理' : '需要你处理') : 'Needs your attention') : (zh ? (locale === 'zh-TW' ? '開啟對話，繼續協作' : '打开会话，继续协作') : 'Open conversation');
                 const menuOpen = sessionMenu?.session.id === session.id;
-                return <div key={session.id} className="paper-conversation-item" data-menu-open={menuOpen || undefined}>
-                <button type="button" className="paper-conversation-row" aria-current={active ? 'page' : undefined} onClick={() => onSessionSelect(session.id)} onContextMenu={event => openSessionMenu(session, event)}>
+                return <div key={session.id} className="paper-conversation-item" data-reorder-id={session.id} data-dragging={reorder.draggingId === session.id || undefined} data-menu-open={menuOpen || undefined}>
+                <button type="button" className="paper-conversation-row" aria-current={active ? 'page' : undefined} onClick={() => onSessionSelect(session.id)} onContextMenu={event => openSessionMenu(session, event)} onPointerDown={event => reorder.onPointerDown(session.id, event)} onKeyDown={event => reorder.onKeyDown(session.id, event)}>
                   <span className={`paper-group-avatar ${active && visibleMembers.length ? 'paper-group-avatar-grid' : ''}`}>
                     {active && visibleMembers.length ? visibleMembers.slice(0, 3).map(member => <PaperMemberAvatar key={member.id} member={member} />) : <Users size={25} />}
                     {active && visibleMembers.length > 0 && <span className="paper-mini-self">{zh ? '我' : 'Me'}</span>}
                   </span>
-                  <span className="paper-conversation-copy"><span className="paper-conversation-title">{session.title}</span><span className="paper-conversation-preview">{preview}</span></span>
+                  <span className="paper-conversation-copy"><span className="paper-conversation-title">{session.pinnedAt && <Pin size={12} aria-label={t('sidebar.pinnedSession')} />}{session.title}</span><span className="paper-conversation-preview">{preview}</span></span>
                   {(session.hasUnreadAgentCompletion || pending) && <span className="paper-unread-dot" aria-label={zh ? (locale === 'zh-TW' ? '有待處理訊息' : '有待处理消息') : 'Unread activity'} />}
                 </button>
                 <button type="button" className="paper-conversation-more" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={zh ? (locale === 'zh-TW' ? `「${session.title}」的更多操作` : `「${session.title}」的更多操作`) : `More actions for ${session.title}`} onClick={event => openSessionMenu(session, event, true)}><MoreHorizontal size={18} /></button>

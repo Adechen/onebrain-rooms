@@ -110,6 +110,8 @@ export interface WorkspaceContextProps {
   renameSession: (sessionId: string, title: string) => Promise<void>;
   archiveSession: (sessionId: string) => Promise<void>;
   pinSession: (sessionId: string, pinned: boolean) => Promise<void>;
+  /** Place chats by hand, or (not `manual`) sort them by time again. */
+  reorderSessions: (sessionIds: string[], manual: boolean) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   clearSessionHistory: (sessionId: string) => Promise<void>;
   restoreSession: (sessionId: string) => Promise<void>;

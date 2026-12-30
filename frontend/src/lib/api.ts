@@ -1282,6 +1282,14 @@ export const chatSessionsApi = {
     );
     return handleApiResponse<BackendChatSession>(r);
   },
+  /** Place these chats by hand, or (not `manual`) sort them by time again. */
+  reorder: async (sessionIds: string[], manual: boolean): Promise<void> => {
+    const r = await makeRequest("/api/chat/sessions/order", {
+      method: "PUT",
+      body: jsonBody({ session_ids: sessionIds, manual }),
+    });
+    await handleApiResponse<null>(r);
+  },
   pin: async (sessionId: string): Promise<BackendChatSession> => {
     const r = await makeRequest(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/pin`,

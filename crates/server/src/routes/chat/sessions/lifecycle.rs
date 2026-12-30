@@ -199,6 +199,22 @@ pub async fn unpin_session(
     Ok(ResponseJson(ApiResponse::success(updated)))
 }
 
+#[derive(Debug, Deserialize, TS)]
+pub struct ReorderChatSessionsRequest {
+    /// The chats in their new order: all pinned ones or all others of a list.
+    pub session_ids: Vec<Uuid>,
+    /// False goes back to sorting these chats by time.
+    pub manual: bool,
+}
+
+pub async fn reorder_sessions(
+    State(deployment): State<DeploymentImpl>,
+    Json(payload): Json<ReorderChatSessionsRequest>,
+) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    ChatSession::set_order(&deployment.db().pool, &payload.session_ids, payload.manual).await?;
+    Ok(ResponseJson(ApiResponse::success(())))
+}
+
 pub async fn stream_session_ws(
     ws: WebSocketUpgrade,
     Extension(session): Extension<ChatSession>,

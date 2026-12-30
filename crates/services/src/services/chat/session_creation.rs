@@ -28,6 +28,7 @@ pub async fn create_session_with_project_members(
                   project_id,
                   worktree_mode,
                   pinned_at,
+                  sort_order,
                   created_at,
                   updated_at,
                   archived_at
@@ -160,6 +161,7 @@ mod session_creation_tests {
                 worktree_mode TEXT NOT NULL DEFAULT 'inherit'
                     CHECK (worktree_mode IN ('inherit', 'disabled', 'isolated')),
                 pinned_at TEXT,
+                sort_order INTEGER,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'subsec')),
                 archived_at TEXT

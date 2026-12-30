@@ -93,6 +93,7 @@ export const mapSession = (
   hasWorkflowError: opts?.hasWorkflowError,
   hasPendingApproval: opts?.hasPendingApproval,
   pinnedAt: backend.pinned_at,
+  sortOrder: backend.sort_order,
   worktreeMode: backend.worktree_mode,
 });
 

@@ -80,6 +80,8 @@ export interface Session {
   hasWorkflowError?: boolean;
   hasPendingApproval?: boolean;
   pinnedAt?: string | null;
+  /** Set once the user placed the chat by hand. */
+  sortOrder?: number | null;
   // Mirrors `BackendChatSession.worktree_mode`. Undefined keeps legacy
   // sessions on the main workspace without touching their behavior.
   worktreeMode?: ChatSessionWorktreeMode;
@@ -883,6 +885,7 @@ export interface BackendChatSession {
   project_id: string | null;
   worktree_mode: ChatSessionWorktreeMode;
   pinned_at: string | null;
+  sort_order: number | null;
   created_at: string;
   updated_at: string;
   archived_at: string | null;

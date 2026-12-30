@@ -30,6 +30,9 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 - **Keep what matters**: forward a reply, save it to the Team brain, collect replies into a Markdown draft, or open an overview of a chat's conclusions and changed files.
 - **Continue a terminal conversation**: a member can pick up a Claude Code or Codex conversation started in the terminal, in the same folder.
 
+### Chat list
+- **Drag chats into your own order** with the mouse, or with Alt+Up/Down. The order is saved, and new messages no longer move a chat you placed. Pinned chats stay on top, now with a pin, and are ordered among themselves; new chats start above the ones you placed. "Sort all by time" in a chat's menu goes back.
+
 ### Work list and schedules
 - **Work list panel**: shows the progress of a chat's Markdown checklist (`TODO.md` in the workspace, or any `.md` file you pick) next to its schedules: to do, in progress, waiting for you, done. The app reads the file itself, so the panel uses no tokens.
 - **Auto-advance that stops by itself**: one button fills in a schedule that works through the list. When every item is done or waits for you, the schedule pauses without waking a member.

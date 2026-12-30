@@ -309,6 +309,7 @@ fn generate_types_content() -> String {
         server::routes::config::ValidateProviderRequest::decl(),
         server::routes::config::ValidateProviderResponse::decl(),
         server::routes::chat::sessions::ChatSessionListQuery::decl(),
+        server::routes::chat::sessions::ReorderChatSessionsRequest::decl(),
         server::routes::chat::search::ChatSearchMode::decl(),
         server::routes::chat::search::ChatSearchQuery::decl(),
         server::routes::chat::search::ChatSearchResult::decl(),

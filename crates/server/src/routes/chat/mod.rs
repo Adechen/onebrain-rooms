@@ -228,6 +228,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/from-template",
             axum::routing::post(presets::create_session_from_template),
         )
+        .route("/order", axum::routing::put(sessions::reorder_sessions))
         .nest("/{session_id}", session_router);
 
     let agent_router = Router::new()
