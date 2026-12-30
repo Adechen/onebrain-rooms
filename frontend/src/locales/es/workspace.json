@@ -452,5 +452,6 @@
   "sidebar.inbox.filter.actionable": "Pendiente de mí ({count})",
   "sidebar.inbox.emptyActionable": "Nada espera tu respuesta",
   "sidebar.saveAsTemplate": "Guardar como plantilla",
-  "sidebar.saveAsTemplateFailed": "No se pudo guardar como plantilla"
+  "sidebar.saveAsTemplateFailed": "No se pudo guardar como plantilla",
+  "page.board": "Tablero de trabajo"
 }

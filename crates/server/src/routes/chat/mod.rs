@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod board;
 pub mod brain;
 pub mod commit_reviews;
 pub mod executor_approvals;
@@ -342,6 +343,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
                     "/runs/files-batch",
                     axum::routing::post(runs::get_run_files_batch),
                 )
+                .route("/board", get(board::get_board))
                 .route("/brain", get(brain::get_brain))
                 .route("/brain/file", get(brain::get_brain_file))
                 .route("/brain/search", get(brain::search_brain))

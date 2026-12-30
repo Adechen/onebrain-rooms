@@ -452,5 +452,6 @@
   "sidebar.inbox.filter.actionable": "等我處理（{count}）",
   "sidebar.inbox.emptyActionable": "目前沒有等你處理的項目",
   "sidebar.saveAsTemplate": "另存為範本",
-  "sidebar.saveAsTemplateFailed": "無法另存為範本"
+  "sidebar.saveAsTemplateFailed": "無法另存為範本",
+  "page.board": "工作看板"
 }

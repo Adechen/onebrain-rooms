@@ -278,7 +278,8 @@ export type SidebarNavigationTarget =
   | 'providers'
   | 'agents'
   | 'build-stats'
-  | 'brain';
+  | 'brain'
+  | 'board';
 
 export interface SidebarProjectDisplay {
   id: string;

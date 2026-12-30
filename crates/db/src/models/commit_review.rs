@@ -57,6 +57,13 @@ impl CommitReview {
         Ok(())
     }
 
+    /// The chats in which a commit was ever sent for review or judged.
+    pub async fn session_ids(pool: &SqlitePool) -> Result<Vec<Uuid>, sqlx::Error> {
+        sqlx::query_scalar("SELECT DISTINCT session_id FROM commit_reviews")
+            .fetch_all(pool)
+            .await
+    }
+
     /// Every row of a chat, oldest first.
     pub async fn list_for_session(
         pool: &SqlitePool,

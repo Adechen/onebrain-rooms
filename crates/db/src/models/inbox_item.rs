@@ -138,6 +138,21 @@ impl InboxItem {
         .await
     }
 
+    /// What still asks something of the user, in every chat. An approval is
+    /// archived once it is settled, so it counts even after it was looked at;
+    /// anything else counts until it is read.
+    pub async fn pending_for_all_sessions(pool: &SqlitePool) -> Result<Vec<Self>, sqlx::Error> {
+        sqlx::query_as::<_, Self>(&format!(
+            "SELECT {INBOX_ITEM_COLUMNS} FROM inbox_items \
+             WHERE session_id IS NOT NULL AND archived_at IS NULL \
+             AND (read_at IS NULL OR kind = 'executor_approval') \
+             AND kind NOT IN ('chat_message', 'workflow_execution_completed', 'chat_agent_stalled') \
+             ORDER BY created_at DESC, id DESC"
+        ))
+        .fetch_all(pool)
+        .await
+    }
+
     pub async fn find_by_id(pool: &SqlitePool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Self>(&format!(
             "SELECT {INBOX_ITEM_COLUMNS} FROM inbox_items WHERE id = ?1"

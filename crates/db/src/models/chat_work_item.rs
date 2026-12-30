@@ -87,6 +87,34 @@ impl ChatWorkItem {
         }
     }
 
+    /// The latest conclusions of every chat from the last `days` days, at most
+    /// `per_session` of each, newest first.
+    pub async fn recent_conclusions(
+        pool: &SqlitePool,
+        days: u32,
+        per_session: u32,
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        sqlx::query_as::<_, ChatWorkItem>(
+            r#"
+            SELECT id, session_id, run_id, session_agent_id, agent_id, item_type, content,
+                   created_at
+            FROM (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY session_id ORDER BY created_at DESC, id
+                ) AS place
+                FROM chat_work_items
+                WHERE item_type = 'conclusion' AND created_at >= datetime('now', ?1)
+            )
+            WHERE place <= ?2
+            ORDER BY created_at DESC, id
+            "#,
+        )
+        .bind(format!("-{days} days"))
+        .bind(per_session)
+        .fetch_all(pool)
+        .await
+    }
+
     pub async fn create(
         pool: &SqlitePool,
         data: &CreateChatWorkItem,

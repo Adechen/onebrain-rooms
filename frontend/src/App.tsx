@@ -60,6 +60,7 @@ import {
   X,
   type LucideIcon,
   Brain,
+  SquareKanban,
 } from "lucide-react";
 import {
   agentRuntimeApi,
@@ -128,6 +129,9 @@ import { lazyPage } from "@/components/lazy/lazyPage";
 // smaller.
 const BrainPage = lazyPage(() =>
   import("@/components/BrainPage").then((m) => m.BrainPage),
+);
+const WorkBoardPage = lazyPage(() =>
+  import("@/components/WorkBoardPage").then((m) => m.WorkBoardPage),
 );
 const DiffViewTab = lazyPage(() =>
   import("@/components/DiffViewTab").then((m) => m.DiffViewTab),
@@ -209,6 +213,7 @@ const pageTabConfig: Record<
   agents: { label: "Agent runtime", icon: Bot },
   "build-stats": { label: "Build Statistics", icon: Activity },
   brain: { label: "Shared brain", icon: Brain },
+  board: { label: "Work board", icon: SquareKanban },
 };
 
 const createSessionTabId = (sessionId: string) => `session:${sessionId}`;
@@ -1110,6 +1115,18 @@ function WorkspaceLayout() {
         return <AgentsPage />;
       case "brain":
         return <BrainPage />;
+      case "board":
+        return (
+          <WorkBoardPage
+            onOpen={(sessionId, projectId) => {
+              // The chat list shows one project at a time.
+              if (projectId && projectId !== selectedProjectId) {
+                setSelectedProjectId(projectId);
+              }
+              openInboxSessionTab(sessionId);
+            }}
+          />
+        );
       case "team-templates":
         return (
           <React.Suspense fallback={null}>

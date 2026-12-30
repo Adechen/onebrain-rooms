@@ -49,7 +49,7 @@ pub struct RetryPlanGenerationResponse {
     pub message_id: Uuid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowSidebarState {
     Idle,
@@ -272,38 +272,41 @@ async fn find_pending_workflow_review_id(
     Ok(None)
 }
 
-pub async fn get_workflow_status(
-    Extension(session): Extension<ChatSession>,
-    State(deployment): State<DeploymentImpl>,
-) -> Result<ResponseJson<ApiResponse<WorkflowSessionStatusResponse>>, ApiError> {
+/// Where a chat's workflow is, as its row in the chat list shows it.
+pub(super) async fn session_workflow_status(
+    pool: &SqlitePool,
+    session_id: Uuid,
+) -> Result<WorkflowSessionStatusResponse, sqlx::Error> {
     let executions =
-        WorkflowExecution::find_generation_blocking_by_session(&deployment.db().pool, session.id)
-            .await?;
-    let pending_workflow_input_id =
-        find_pending_workflow_input_id(&deployment.db().pool, &executions)
-            .await?
-            .map(|id| id.to_string());
-    let pending_workflow_review_id =
-        find_pending_workflow_review_id(&deployment.db().pool, &executions)
-            .await?
-            .map(|id| id.to_string());
+        WorkflowExecution::find_generation_blocking_by_session(pool, session_id).await?;
+    let pending_workflow_input_id = find_pending_workflow_input_id(pool, &executions)
+        .await?
+        .map(|id| id.to_string());
+    let pending_workflow_review_id = find_pending_workflow_review_id(pool, &executions)
+        .await?
+        .map(|id| id.to_string());
     let sidebar_workflow_state = derive_sidebar_workflow_state(
-        &deployment.db().pool,
+        pool,
         &executions,
         pending_workflow_input_id.as_deref(),
         pending_workflow_review_id.as_deref(),
     )
     .await?;
-    let has_running_workflow = is_sidebar_running_workflow_state(sidebar_workflow_state);
 
-    Ok(ResponseJson(ApiResponse::success(
-        WorkflowSessionStatusResponse {
-            sidebar_workflow_state,
-            has_running_workflow,
-            pending_workflow_input_id,
-            pending_workflow_review_id,
-        },
-    )))
+    Ok(WorkflowSessionStatusResponse {
+        sidebar_workflow_state,
+        has_running_workflow: is_sidebar_running_workflow_state(sidebar_workflow_state),
+        pending_workflow_input_id,
+        pending_workflow_review_id,
+    })
+}
+
+pub async fn get_workflow_status(
+    Extension(session): Extension<ChatSession>,
+    State(deployment): State<DeploymentImpl>,
+) -> Result<ResponseJson<ApiResponse<WorkflowSessionStatusResponse>>, ApiError> {
+    let status = session_workflow_status(&deployment.db().pool, session.id).await?;
+    Ok(ResponseJson(ApiResponse::success(status)))
 }
 
 pub async fn retry_plan_generation(

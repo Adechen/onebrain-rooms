@@ -185,6 +185,18 @@ impl ChatSchedule {
         .await
     }
 
+    /// The next scheduled run of each chat that has one.
+    pub async fn next_by_session(
+        pool: &SqlitePool,
+    ) -> Result<Vec<(Uuid, DateTime<Utc>)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT session_id, MIN(next_run_at) FROM chat_schedules \
+             WHERE enabled = 1 AND next_run_at IS NOT NULL GROUP BY session_id",
+        )
+        .fetch_all(pool)
+        .await
+    }
+
     pub async fn count_enabled(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM chat_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL",

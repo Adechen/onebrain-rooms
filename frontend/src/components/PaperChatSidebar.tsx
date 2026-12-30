@@ -1,6 +1,6 @@
 import { AgentProfileSheet } from './AgentProfileSheet';
 import { useCallback, useId, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowLeft, Brain, ChevronsLeft, FolderKanban, MessageCircle, MoreHorizontal, Pin, Plus, Search, Settings, Users, X } from 'lucide-react';
+import { ArrowLeft, Brain, ChevronsLeft, FolderKanban, MessageCircle, MoreHorizontal, Pin, Plus, Search, Settings, Users, X, SquareKanban } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import { isLoadingWithoutData } from '@/lib/asyncResource';
 import { AgentCharacterAvatar } from './AgentCharacterAvatar';
@@ -126,6 +126,9 @@ export function PaperChatSidebar({ activePage, workspaceNavigation, onSessionSel
           <span className="paper-connect-avatar"><Plus size={24} /></span><span>{zh ? (locale === 'zh-TW' ? '接入成員' : '接入成员') : 'Add agent'}</span>
         </button>
         <div className="paper-rail-footer">
+          <button type="button" className="paper-rail-person" title={t('board.title')} aria-pressed={activePage === 'board'} onClick={() => onNavigate('board')}>
+            <span className="paper-rail-tool"><SquareKanban size={21} /></span><span>{t('board.rail')}</span>
+          </button>
           <button type="button" className="paper-rail-person" aria-pressed={activePage === 'brain'} onClick={() => onNavigate('brain')}>
             <span className="paper-rail-tool"><Brain size={21} /></span><span>{zh ? (locale === 'zh-TW' ? '大腦' : '大脑') : 'Brain'}</span>
           </button>

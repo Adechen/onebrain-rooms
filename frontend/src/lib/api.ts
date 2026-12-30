@@ -168,6 +168,7 @@ import type {
   BrainSearchHit,
   ChatSchedule,
   ChatScheduleInput,
+  WorkBoard,
   WorkList,
   ChatSchedulePreview,
   ChatExecutorApprovalRequest,
@@ -1723,6 +1724,13 @@ export const chatSchedulesApi = {
   preview: async (input: ChatScheduleInput): Promise<ChatSchedulePreview> =>
     handleApiResponse<ChatSchedulePreview>(
       await makeRequest(`/api/chat/schedules/preview`, { method: "POST", body: JSON.stringify(input) }),
+    ),
+};
+
+export const workBoardApi = {
+  get: async (): Promise<WorkBoard> =>
+    handleApiResponse<WorkBoard>(
+      await makeRequest("/api/chat/board", { cache: "no-store" }),
     ),
 };
 

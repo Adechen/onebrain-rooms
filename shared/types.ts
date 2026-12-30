@@ -1071,6 +1071,72 @@ export type SetWorkListRequest = {
  */
 path: string, };
 
+export type WorkflowSidebarState = "idle" | "running" | "reviewing" | "waiting" | "waiting_input" | "waiting_user_review" | "paused" | "failed";
+
+export type BoardMember = { name: string, state: ChatSessionAgentState,
+/**
+ * When its current run began.
+ */
+since: string | null, };
+
+export type BoardTodo = { id: string, kind: string, title: string, body: string | null, created_at: string, };
+
+export type BoardCommit = { sha: string, subject: string, status: CommitReviewStatus,
+/**
+ * Who still has to answer, or who asked for changes.
+ */
+reviewers: Array<string>, };
+
+export type BoardCommits = { total: number,
+/**
+ * The first few, those with requested changes before the others.
+ */
+commits: Array<BoardCommit>, };
+
+export type BoardResult = { id: string, member: string | null, text: string, created_at: string, };
+
+export type BoardWorkList = { file: string | null,
+/**
+ * The chats working through this file, in the order of the chat list.
+ */
+session_ids: Array<string>, done: number, total: number, doing: Array<string>,
+/**
+ * Items that wait for the user.
+ */
+blocked: Array<string>,
+/**
+ * The file is there but could not be read.
+ */
+problem: WorkListProblem | null, };
+
+export type BoardGroup = { session_id: string, project_id: string | null, title: string | null, working: Array<BoardMember>, workflow: WorkflowSidebarState, todos: Array<BoardTodo>,
+/**
+ * Waiting for a review, or sent back by one.
+ */
+in_review: BoardCommits,
+/**
+ * Passed but not pushed yet.
+ */
+passed: BoardCommits,
+/**
+ * Every unpushed commit passed, and the branch can be pushed.
+ */
+ready_to_push: boolean,
+/**
+ * The commits could not be read, so the two lists above say nothing.
+ */
+commits_unknown: boolean, results: Array<BoardResult>, next_run_at: string | null, };
+
+export type WorkBoard = {
+/**
+ * Every active chat, in the order of the chat list.
+ */
+groups: Array<BoardGroup>,
+/**
+ * One entry per file: chats of one workspace share its `TODO.md`.
+ */
+work_lists: Array<BoardWorkList>, };
+
 export type ChatAuditEvent = { id: string, session_id: string, session_agent_id: string | null, run_id: string | null, kind: ChatAuditKind, dangerous: boolean, summary: string, detail: JsonValue, created_at: string, };
 
 export enum ChatAuditKind { approval_requested = "approval_requested", approval_resolved = "approval_resolved", run_undone = "run_undone" }

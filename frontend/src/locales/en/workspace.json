@@ -452,5 +452,6 @@
   "sidebar.inbox.filter.actionable": "Needs me ({count})",
   "sidebar.inbox.emptyActionable": "Nothing is waiting for you",
   "sidebar.saveAsTemplate": "Save as template",
-  "sidebar.saveAsTemplateFailed": "Could not save as a template"
+  "sidebar.saveAsTemplateFailed": "Could not save as a template",
+  "page.board": "Work board"
 }
