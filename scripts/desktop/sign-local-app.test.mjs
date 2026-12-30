@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { BUNDLE_ID, identitiesNamed, signingSteps } from './sign-local-app.mjs';
-import { builtAppPath, signsLocally } from './tauri.mjs';
+import { builtAppPath, bundleStamp, signsLocally } from './tauri.mjs';
 
 const A = 'A'.repeat(40);
 const B = 'B'.repeat(40);
@@ -47,9 +49,30 @@ test('knows where a build leaves the app', () => {
   );
 });
 
-test('leaves other commands, systems and Apple-signed releases alone', () => {
+test('leaves other commands, systems, CI and Apple-signed releases alone', () => {
   assert.equal(signsLocally(['build', '--bundles', 'app'], 'darwin', {}), true);
   assert.equal(signsLocally(['dev'], 'darwin', {}), false);
   assert.equal(signsLocally(['build'], 'linux', {}), false);
+  assert.equal(signsLocally(['build'], 'darwin', { CI: 'true' }), false);
   assert.equal(signsLocally(['build'], 'darwin', { APPLE_SIGNING_IDENTITY: 'x' }), false);
+});
+
+test('tells the app of this build from one an earlier build left', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'onebrain-stamp-'));
+  try {
+    const app = path.join(dir, 'OneBrain.app');
+    const bundle = () => {
+      rmSync(app, { recursive: true, force: true });
+      mkdirSync(path.join(app, 'Contents'), { recursive: true });
+      writeFileSync(path.join(app, 'Contents', 'Info.plist'), 'same content');
+    };
+    assert.equal(bundleStamp(app), null);
+    bundle();
+    const earlier = bundleStamp(app);
+    assert.equal(bundleStamp(app), earlier);
+    bundle();
+    assert.notEqual(bundleStamp(app), earlier);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
