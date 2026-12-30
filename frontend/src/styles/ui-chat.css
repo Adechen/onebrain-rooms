@@ -286,6 +286,25 @@ body[data-mode="paper"] .paper-rail-person[data-status="i"] .agent-character-ima
 .ui-schedule-when { display: flex; gap: 8px; }
 .ui-schedule-when .ui-input { width: auto; flex: 1; }
 .ui-schedule-actions { display: flex; justify-content: flex-end; gap: 8px; }
+/* Work list: read-only progress of the chat's Markdown checklist. */
+.ui-work-list { display: grid; gap: 8px; margin: 12px 0 18px; padding: 12px; border: 1px solid var(--hairline); border-radius: 12px; }
+.ui-work-list-head, .ui-work-list-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.ui-work-list-head span, .ui-work-list-foot small { color: var(--ink-tertiary); font-size: 12px; }
+.ui-work-list progress { width: 100%; height: 6px; accent-color: var(--primary); }
+.ui-work-list-file { display: flex; align-items: center; gap: 8px; }
+.ui-work-list-file code { flex: 1; min-width: 0; overflow: hidden; color: var(--ink-tertiary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.ui-work-list-file button { flex-shrink: 0; }
+.ui-work-list-note { margin: 0; color: var(--ink-muted); font-size: 12px; line-height: 1.5; }
+.ui-work-list-items { display: grid; gap: 2px; max-height: 260px; overflow: auto; }
+.ui-work-list-items li { display: flex; position: relative; align-items: flex-start; gap: 8px; padding: 4px 2px; font-size: 13px; line-height: 1.45; }
+.ui-work-list-items li[data-nested] { padding-left: 22px; }
+.ui-work-list-items li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ui-work-list-items svg { flex-shrink: 0; margin-top: 1px; color: var(--ink-tertiary); }
+.ui-work-list-items small { flex-shrink: 0; font-size: 12px; }
+.ui-work-list-items li[data-status="done"] { color: var(--ink-tertiary); }
+.ui-work-list-items li[data-status="done"] svg { color: #2b9a55; }
+.ui-work-list-items li[data-status="doing"] :is(svg, small) { color: var(--primary); }
+.ui-work-list-items li[data-status="blocked"] :is(svg, small) { color: #c77700; }
 .ui-sheet-list li[data-disabled] { opacity: 0.55; }
 .ui-sheet-done[data-danger] { color: #c4343a; }
 

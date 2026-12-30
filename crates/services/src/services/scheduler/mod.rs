@@ -7,7 +7,9 @@
 //! normal message path: mentions, queues and approvals work exactly as if you
 //! had typed it. Nothing is auto-approved. Runs missed while the app was
 //! closed are either skipped or run once, never replayed one by one. On macOS
-//! the Mac is kept awake (idle sleep only) while any schedule is waiting.
+//! the Mac is kept awake (idle sleep only) while any schedule is waiting and
+//! the Mac is plugged in. A schedule can also pause itself, without waking an
+//! agent, once the chat's work list has nothing left to do.
 
 pub mod cron;
 
@@ -24,16 +26,18 @@ use db::models::{
     chat_session_agent::{ChatSessionAgent, ChatSessionAgentState},
 };
 use sqlx::SqlitePool;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
 use self::cron::CronSpec;
-use super::chat_runner::ChatRunner;
+use super::{chat_runner::ChatRunner, work_list};
 
 /// A run is "missed" when the app wakes up this long after it was due.
 const MISSED_AFTER: i64 = 120;
 /// Upper bound on one sleep, so clock changes are noticed.
 const MAX_SLEEP_SECONDS: u64 = 300;
+/// How often to look whether the Mac is still plugged in.
+const POWER_CHECK: StdDuration = StdDuration::from_secs(30);
 
 static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 
@@ -131,7 +135,10 @@ impl Scheduler {
     }
 
     async fn run(self) {
-        let mut awake = KeepAwake::default();
+        let (awake, wanted) = watch::channel(false);
+        if cfg!(target_os = "macos") {
+            tokio::spawn(keep_awake(wanted));
+        }
         loop {
             let now = Utc::now();
             match ChatSchedule::due(&self.pool, now).await {
@@ -142,7 +149,7 @@ impl Scheduler {
                 }
                 Err(err) => tracing::warn!(error = %err, "failed to read due schedules"),
             }
-            awake.set(ChatSchedule::count_enabled(&self.pool).await.unwrap_or(0) > 0);
+            awake.send_replace(ChatSchedule::count_enabled(&self.pool).await.unwrap_or(0) > 0);
 
             let sleep = match ChatSchedule::earliest_next(&self.pool).await {
                 Ok(Some(next)) => (next - Utc::now())
@@ -178,6 +185,11 @@ impl Scheduler {
             }
         }
         let status = self.send(&schedule, due_at, now).await;
+        if let Ok((ChatScheduleRunStatus::ListDone, _)) = status
+            && let Err(err) = ChatSchedule::pause_claimed(&self.pool, schedule.id, new_next).await
+        {
+            tracing::warn!(schedule_id = %schedule.id, error = %err, "failed to pause schedule");
+        }
         let (status, message_id) = match status {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -217,9 +229,23 @@ impl Scheduler {
             .await
             .map_err(|err| err.to_string())?
             .ok_or("the group no longer exists")?;
+        if schedule.stop_when_done {
+            // Checked before anything is sent, so a finished list costs no
+            // tokens. An unreadable list fails here instead of waking an
+            // agent every time for nothing.
+            let list = work_list::load(&self.pool, &session)
+                .await
+                .map_err(|err| err.to_string())?;
+            if let Some(problem) = list.problem {
+                return Err(format!("the work list cannot be used: {problem:?}"));
+            }
+            if list.is_finished() {
+                return Ok((ChatScheduleRunStatus::ListDone, None));
+            }
+        }
         let meta = serde_json::json!({
             // Same key for the same due time, so a retry never sends twice.
-            "opKey": format!("schedule:{}:{}", schedule.id, due_at.timestamp()),
+            "opKey": format!("schedule-{}-{}", schedule.id, due_at.timestamp()),
             "scheduled": { "schedule_id": schedule.id, "title": schedule.title },
         });
         let result = self
@@ -238,39 +264,65 @@ impl Scheduler {
     }
 }
 
-/// Keeps the Mac from idle-sleeping while schedules are waiting, by holding a
-/// `caffeinate` child tied to this process. Dropped when none are left.
-#[derive(Default)]
-struct KeepAwake {
-    child: Option<tokio::process::Child>,
-}
-
-impl KeepAwake {
-    fn set(&mut self, wanted: bool) {
-        if !cfg!(target_os = "macos") {
-            return;
-        }
-        if let Some(child) = &mut self.child
-            && child.try_wait().ok().flatten().is_some()
+/// Keeps the Mac from idle-sleeping while schedules are waiting *and* it is
+/// plugged in, by holding a `caffeinate` child tied to this process. On
+/// battery the Mac sleeps as usual, so a forgotten schedule cannot drain it.
+/// Ends when the scheduler drops its side of `wanted`.
+async fn keep_awake(mut wanted: watch::Receiver<bool>) {
+    let mut child: Option<tokio::process::Child> = None;
+    loop {
+        let waiting = *wanted.borrow_and_update();
+        if let Some(running) = &mut child
+            && running.try_wait().ok().flatten().is_some()
         {
-            self.child = None;
+            child = None;
         }
-        match (wanted, self.child.is_some()) {
+        match (waiting && on_ac_power().await, child.is_some()) {
             (true, false) => {
-                self.child = tokio::process::Command::new("/usr/bin/caffeinate")
+                child = tokio::process::Command::new("/usr/bin/caffeinate")
                     .args(["-i", "-w", &std::process::id().to_string()])
                     .kill_on_drop(true)
                     .spawn()
                     .ok();
             }
             (false, true) => {
-                if let Some(mut child) = self.child.take() {
-                    let _ = child.start_kill();
+                if let Some(mut running) = child.take() {
+                    let _ = running.kill().await;
                 }
             }
             _ => {}
         }
+        let changed = if waiting {
+            tokio::select! {
+                changed = wanted.changed() => changed,
+                _ = tokio::time::sleep(POWER_CHECK) => Ok(()),
+            }
+        } else {
+            wanted.changed().await
+        };
+        if changed.is_err() {
+            return;
+        }
     }
+}
+
+async fn on_ac_power() -> bool {
+    let output = tokio::process::Command::new("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(StdDuration::from_secs(5), output).await {
+        Ok(Ok(output)) => reports_ac_power(&String::from_utf8_lossy(&output.stdout)),
+        _ => false,
+    }
+}
+
+/// Anything but a clear "AC Power" counts as battery.
+fn reports_ac_power(pmset: &str) -> bool {
+    pmset
+        .lines()
+        .next()
+        .is_some_and(|line| line.contains("'AC Power'"))
 }
 
 #[cfg(test)]
@@ -286,6 +338,7 @@ mod tests {
             every_seconds: None,
             run_at: None,
             misfire: None,
+            stop_when_done: None,
             enabled: None,
         }
     }
@@ -313,6 +366,80 @@ mod tests {
             None,
             "a time in the past never runs"
         );
+    }
+
+    #[tokio::test]
+    async fn a_finished_list_pauses_the_schedule_without_sending() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("TODO.md");
+        let session_id = Uuid::new_v4();
+        ChatSession::create(
+            &pool,
+            &db::models::chat_session::CreateChatSession {
+                title: None,
+                workspace_path: Some(folder.path().display().to_string()),
+                project_id: None,
+                worktree_mode: None,
+                skip_default_members: None,
+            },
+            session_id,
+        )
+        .await
+        .unwrap();
+        let scheduler = Scheduler {
+            pool: pool.clone(),
+            runner: ChatRunner::new(db::DBService { pool: pool.clone() }),
+        };
+        let mut every = input(ChatScheduleKind::Every);
+        every.every_seconds = Some(3600);
+        every.stop_when_done = Some(true);
+        let now = Utc::now();
+        let schedule = ChatSchedule::create(&pool, session_id, &every, Some(now))
+            .await
+            .unwrap();
+        let run = async || {
+            ChatSchedule::run_now(&pool, schedule.id, now)
+                .await
+                .unwrap();
+            let due = ChatSchedule::due(&pool, now).await.unwrap().remove(0);
+            scheduler.fire(due, now).await;
+            let messages: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM chat_messages WHERE sender_type = 'user'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let after = ChatSchedule::find_by_id(&pool, schedule.id)
+                .await
+                .unwrap()
+                .unwrap();
+            (after.last_status.unwrap(), after.enabled, messages)
+        };
+
+        // No list yet: nothing is sent, and the schedule stays on.
+        assert_eq!(run().await, (ChatScheduleRunStatus::Failed, true, 0));
+        // Work left: the same due time would be sent only once, so this is
+        // the one message that goes out.
+        std::fs::write(&file, "- [x] a\n- [ ] b\n").unwrap();
+        assert_eq!(run().await, (ChatScheduleRunStatus::Sent, true, 1));
+        std::fs::write(&file, "- [x] a\n- [!] b\n").unwrap();
+        assert_eq!(run().await, (ChatScheduleRunStatus::ListDone, false, 1));
+    }
+
+    #[test]
+    fn only_a_plugged_in_mac_counts_as_ac_power() {
+        assert!(reports_ac_power(
+            "Now drawing from 'AC Power'\n -InternalBattery-0\t100%; charged;"
+        ));
+        assert!(!reports_ac_power(
+            "Now drawing from 'Battery Power'\n -InternalBattery-0\t80%; discharging;"
+        ));
+        assert!(!reports_ac_power(""));
     }
 
     #[test]

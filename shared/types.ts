@@ -1014,15 +1014,46 @@ export type BrainRecallPromoteRequest = { title: string, category: string, conte
 
 export type BrainRecallPromoteResponse = { path: string, summary: string, };
 
-export type ChatSchedule = { id: string, session_id: string, title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire, enabled: boolean, next_run_at: string | null, last_run_at: string | null, last_status: ChatScheduleRunStatus | null, last_message_id: string | null, created_at: string, };
+export type ChatSchedule = { id: string, session_id: string, title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire,
+/**
+ * Pause once the chat's work list has nothing left to do.
+ */
+stop_when_done: boolean, enabled: boolean, next_run_at: string | null, last_run_at: string | null, last_status: ChatScheduleRunStatus | null, last_message_id: string | null, created_at: string, };
 
-export type ChatScheduleInput = { title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire | null, enabled: boolean | null, };
+export type ChatScheduleInput = { title: string, prompt: string, kind: ChatScheduleKind, cron_expr: string | null, every_seconds: number | null, run_at: string | null, misfire: ChatScheduleMisfire | null, stop_when_done: boolean | null, enabled: boolean | null, };
 
 export enum ChatScheduleKind { cron = "cron", every = "every", once = "once" }
 
 export enum ChatScheduleMisfire { skip = "skip", run_once = "run_once" }
 
-export enum ChatScheduleRunStatus { sent = "sent", skipped_busy = "skipped_busy", skipped_missed = "skipped_missed", failed = "failed" }
+export enum ChatScheduleRunStatus { sent = "sent", skipped_busy = "skipped_busy", skipped_missed = "skipped_missed", list_done = "list_done", failed = "failed" }
+
+export enum WorkListItemStatus { todo = "todo", doing = "doing", blocked = "blocked", done = "done" }
+
+export type WorkListItem = { line: number, status: WorkListItemStatus, text: string,
+/**
+ * Indented below another item.
+ */
+nested: boolean, };
+
+export enum WorkListProblem { no_workspace = "no_workspace", not_found = "not_found", too_large = "too_large", unreadable = "unreadable", no_items = "no_items" }
+
+export type WorkList = {
+/**
+ * The path as it was set; null while the default is used.
+ */
+path: string | null,
+/**
+ * The file that is read.
+ */
+file: string | null, items: Array<WorkListItem>, modified_at: string | null, problem: WorkListProblem | null, };
+
+export type SetWorkListRequest = {
+/**
+ * A `.md` file, absolute or relative to the chat's workspace. Empty goes
+ * back to `TODO.md` in the workspace.
+ */
+path: string, };
 
 export type ChatAuditEvent = { id: string, session_id: string, session_agent_id: string | null, run_id: string | null, kind: ChatAuditKind, dangerous: boolean, summary: string, detail: JsonValue, created_at: string, };
 

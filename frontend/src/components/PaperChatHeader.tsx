@@ -59,7 +59,7 @@ export function PaperChatHeader({ filesOpen, filesAvailable, onToggleFiles, scre
       </button>
       {tool(zh ? (locale === 'zh-TW' ? '歷史證據召回 (Brain Recall)' : '历史证据召回 (Brain Recall)') : 'Brain Recall (Evidence)', () => openAppPanel('recall'), <Database size={20} />)}
       {tool(zh ? (locale === 'zh-TW' ? '共享大腦' : '共享大脑') : 'Shared brain', () => openAppPanel('brain'), <Brain size={20} />)}
-      {tool(zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules', () => openAppPanel('schedules'), <CalendarClock size={20} />)}
+      {tool(t('workList.entry'), () => openAppPanel('schedules'), <CalendarClock size={20} />)}
       {tool(zh ? (locale === 'zh-TW' ? '活動記錄' : '活动记录') : 'Activity log', () => openAppPanel('activity'), <History size={20} />)}
       {onToggleOverview && tool(t('overview.title'), onToggleOverview, <ClipboardList size={20} />)}
       {tool(t('review.panel.title'), () => openAppPanel('reviews'), <GitCommitHorizontal size={20} />)}

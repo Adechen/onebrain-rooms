@@ -168,6 +168,7 @@ import type {
   BrainSearchHit,
   ChatSchedule,
   ChatScheduleInput,
+  WorkList,
   ChatSchedulePreview,
   ChatExecutorApprovalRequest,
   InboxItem,
@@ -1714,6 +1715,23 @@ export const chatSchedulesApi = {
   preview: async (input: ChatScheduleInput): Promise<ChatSchedulePreview> =>
     handleApiResponse<ChatSchedulePreview>(
       await makeRequest(`/api/chat/schedules/preview`, { method: "POST", body: JSON.stringify(input) }),
+    ),
+};
+
+export const workListApi = {
+  get: async (sessionId: string): Promise<WorkList> =>
+    handleApiResponse<WorkList>(
+      await makeRequest(`/api/chat/sessions/${encodeURIComponent(sessionId)}/work-list`, {
+        cache: "no-store",
+      }),
+    ),
+  /** Mac only. An empty path goes back to `TODO.md` in the workspace. */
+  setPath: async (sessionId: string, path: string): Promise<WorkList> =>
+    handleApiResponse<WorkList>(
+      await makeRequest(`/api/chat/sessions/${encodeURIComponent(sessionId)}/work-list`, {
+        method: "PUT",
+        body: jsonBody({ path }),
+      }),
     ),
 };
 

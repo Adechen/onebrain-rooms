@@ -12,6 +12,7 @@ pub mod search;
 pub mod sessions;
 pub mod skills;
 pub mod work_items;
+pub mod work_list;
 pub mod workflow;
 pub mod worktree;
 
@@ -59,6 +60,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route(
             "/schedules",
             get(schedules::list_schedules).post(schedules::create_schedule),
+        )
+        .route(
+            "/work-list",
+            get(work_list::get_work_list).put(work_list::set_work_list),
         )
         .route("/workspaces", get(sessions::get_session_workspaces))
         .route(

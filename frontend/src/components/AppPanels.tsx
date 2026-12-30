@@ -44,7 +44,7 @@ export function AppPanels() {
 
   if (!panel || !activeSessionId) return null;
   const close = () => setPanel(null);
-  if (panel === 'schedules') return <SchedulesSheet sessionId={activeSessionId} onClose={close} />;
+  if (panel === 'schedules') return <SchedulesSheet key={activeSessionId} sessionId={activeSessionId} onClose={close} />;
   if (panel === 'activity') return <ActivityLogSheet sessionId={activeSessionId} onClose={close} />;
   if (panel === 'quota') return <QuotaOverviewSheet sessionId={activeSessionId} onClose={close} />;
   if (panel === 'reviews') return <CommitReviewSheet key={activeSessionId} sessionId={activeSessionId} onClose={close} />;

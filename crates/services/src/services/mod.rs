@@ -62,6 +62,7 @@ pub mod session_worktree;
 pub mod skill_registry;
 pub mod team_template_session;
 pub mod token_alert;
+pub mod work_list;
 pub mod workflow;
 pub use workflow::{
     workflow_compiler, workflow_iteration, workflow_loop_executor, workflow_orchestrator,

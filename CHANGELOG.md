@@ -30,6 +30,12 @@ All notable changes to **OneBrain Rooms** are documented in this file.
 - **Keep what matters**: forward a reply, save it to the Team brain, collect replies into a Markdown draft, or open an overview of a chat's conclusions and changed files.
 - **Continue a terminal conversation**: a member can pick up a Claude Code or Codex conversation started in the terminal, in the same folder.
 
+### Work list and schedules
+- **Work list panel**: shows the progress of a chat's Markdown checklist (`TODO.md` in the workspace, or any `.md` file you pick) next to its schedules: to do, in progress, waiting for you, done. The app reads the file itself, so the panel uses no tokens.
+- **Auto-advance that stops by itself**: one button fills in a schedule that works through the list. When every item is done or waits for you, the schedule pauses without waking a member.
+- **Schedules no longer drain the battery**: a waiting schedule keeps the Mac awake only while it is plugged in; on battery it sleeps as usual.
+- **Scheduled messages are sent again**: every scheduled run failed, because its message key contained characters the chat refuses.
+
 ### Members, MCP and skills
 - **Skills per member**: choose a member's skills in its settings. Antigravity members can use skills from `~/.agents/skills`, and a skill linked between the runtimes' skill folders is accepted.
 - **MCP servers as switches** in the member settings, now with DEVONthink, Notion, Anytype, your own Chrome and CodeGraph. An API key is entered once and shared by every member that turns the server on; it is kept in a file only your account can read and stays out of templates and logs.

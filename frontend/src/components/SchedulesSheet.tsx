@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { chatSchedulesApi } from '@/lib/api';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { WorkListPanel } from './WorkListPanel';
 import {
   ChatScheduleKind,
   ChatScheduleMisfire,
@@ -22,6 +23,7 @@ type Draft = {
   onceAt: string;
   cron: string;
   skipMissed: boolean;
+  stopWhenDone: boolean;
 };
 
 const EMPTY: Draft = {
@@ -35,6 +37,7 @@ const EMPTY: Draft = {
   onceAt: '',
   cron: '0 9 * * 1-5',
   skipMissed: false,
+  stopWhenDone: false,
 };
 
 function toInput(draft: Draft, enabled = true): ChatScheduleInput {
@@ -43,6 +46,7 @@ function toInput(draft: Draft, enabled = true): ChatScheduleInput {
     title: draft.title.trim(),
     prompt: draft.prompt.trim(),
     misfire: draft.skipMissed ? ChatScheduleMisfire.skip : ChatScheduleMisfire.run_once,
+    stop_when_done: draft.stopWhenDone,
     enabled,
     cron_expr: null,
     every_seconds: null,
@@ -73,13 +77,14 @@ function fromSchedule(schedule: ChatSchedule): ChatScheduleInput {
     every_seconds: schedule.every_seconds,
     run_at: schedule.run_at,
     misfire: schedule.misfire,
+    stop_when_done: schedule.stop_when_done,
     enabled: schedule.enabled,
   };
 }
 
 /** Messages sent to this group on a schedule, so agents can work unattended. */
 export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
-  const { locale, showToast } = useWorkspace();
+  const { locale, members, showToast, t } = useWorkspace();
   const zh = (locale === 'zh' || locale === 'zh-TW');
   const [schedules, setSchedules] = useState<ChatSchedule[] | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -93,7 +98,14 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
   );
   const fail = useCallback((error: unknown) => showToast(error instanceof Error ? error.message : String(error)), [showToast]);
   const reload = useCallback(() => chatSchedulesApi.list(sessionId).then(setSchedules).catch(fail), [sessionId, fail]);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    void reload();
+    // A schedule can run or pause itself while this is open.
+    const timer = window.setInterval(() => {
+      if (!document.hidden) chatSchedulesApi.list(sessionId).then(setSchedules).catch(() => undefined);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [reload, sessionId]);
 
   // Show the next runs while the user edits, using the same rules as the backend.
   useEffect(() => {
@@ -170,9 +182,23 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
       case 'sent': return zh ? (locale === 'zh-TW' ? '上次：已傳送' : '上次：已发送') : 'Last: sent';
       case 'skipped_busy': return zh ? (locale === 'zh-TW' ? '上次：群裡還在忙，跳過' : '上次：群里还在忙，跳过') : 'Last: skipped, group was busy';
       case 'skipped_missed': return zh ? (locale === 'zh-TW' ? '上次：電腦沒開，跳過' : '上次：电脑没开，跳过') : 'Last: skipped, app was closed';
+      case 'list_done': return t('workList.schedule.listDone');
       case 'failed': return zh ? (locale === 'zh-TW' ? '上次：失敗' : '上次：失败') : 'Last: failed';
       default: return zh ? (locale === 'zh-TW' ? '還沒執行過' : '还没运行过') : 'Not run yet';
     }
+  };
+
+  const autoAdvance = (file: string) => {
+    const member = members[0]?.name.replace(/^@/, '');
+    setDraft({
+      ...EMPTY,
+      title: t('workList.schedule.title'),
+      prompt: t('workList.schedule.prompt', { mention: member ? `@${member} ` : '', file }),
+      mode: 'interval',
+      every: 60,
+      skipMissed: true,
+      stopWhenDone: true,
+    });
   };
 
   const set = (patch: Partial<Draft>) => setDraft(current => (current ? { ...current, ...patch } : current));
@@ -187,16 +213,18 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
   ];
 
   return (
-    <div className="ui-sheet-backdrop" role="dialog" aria-modal="true" aria-label={zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules'} onClick={onClose}>
+    <div className="ui-sheet-backdrop" role="dialog" aria-modal="true" aria-label={t('workList.entry')} onClick={onClose}>
       <div className="ui-sheet ui-sheet-wide" onClick={event => event.stopPropagation()}>
         <div className="ui-sheet-head">
-          <strong>{zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules'}</strong>
+          <strong>{t('workList.entry')}</strong>
           <button type="button" className="ui-sheet-close" onClick={onClose} aria-label={zh ? (locale === 'zh-TW' ? '關閉' : '关闭') : 'Close'}><X size={18} /></button>
         </div>
+        <WorkListPanel sessionId={sessionId} onAutoAdvance={autoAdvance} />
+        <strong>{zh ? (locale === 'zh-TW' ? '定時任務' : '定时任务') : 'Schedules'}</strong>
         <p className="ui-sheet-hint">
           {zh
-            ? (locale === 'zh-TW' ? '到時間就把這條訊息發到群裡，用 @ 指定誰來做。核准照常需要你確認；App 開著時電腦不會自動睡眠。' : '到时间就把这条消息发到群里，用 @ 指定谁来做。审批照常需要你确认；App 开着时电脑不会自动睡眠。')
-            : 'At the set time this message is posted to the group; use @ to pick who works on it. Approvals still ask you, and the Mac stays awake while the app is open.'}
+            ? (locale === 'zh-TW' ? '到時間就把這條訊息發到群裡，用 @ 指定誰來做。核准照常需要你確認；App 開著且接上電源時，電腦不會自動睡眠；用電池時照常睡眠。' : '到时间就把这条消息发到群里，用 @ 指定谁来做。审批照常需要你确认；App 开着且接上电源时，电脑不会自动睡眠；用电池时照常睡眠。')
+            : 'At the set time this message is posted to the group; use @ to pick who works on it. Approvals still ask you, and the Mac stays awake while the app is open and plugged in; on battery it sleeps as usual.'}
         </p>
 
         {draft ? (
@@ -236,6 +264,10 @@ export function SchedulesSheet({ sessionId, onClose }: { sessionId: string; onCl
             <label className="ui-check">
               <input type="checkbox" checked={draft.skipMissed} onChange={event => set({ skipMissed: event.target.checked })} />
               {zh ? (locale === 'zh-TW' ? '電腦沒開時錯過的就跳過（預設補跑一次）' : '电脑没开时错过的就跳过（默认补跑一次）') : 'Skip runs missed while the app was closed (default: run once)'}
+            </label>
+            <label className="ui-check">
+              <input type="checkbox" checked={draft.stopWhenDone} onChange={event => set({ stopWhenDone: event.target.checked })} />
+              {t('workList.schedule.stopWhenDone')}
             </label>
             <p className="ui-sheet-hint">
               {preview.error
