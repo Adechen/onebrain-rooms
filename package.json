@@ -27,6 +27,7 @@
     "generate-types:check": "cargo run --bin generate_types -- --check",
     "prepare-db": "node scripts/prepare-db.js",
     "prepare-db:check": "node scripts/prepare-db.js --check",
+    "tauri": "node scripts/desktop/tauri.mjs",
     "desktop:sync-icons": "node scripts/desktop/sync-icons.js",
     "desktop:dev": "pnpm run desktop:sync-icons && pnpm -C frontend build && node scripts/desktop/prepare-sidecar.js --debug && pnpm tauri dev --config src-tauri/tauri.dev.conf.json",
     "desktop:build": "pnpm tauri build && node scripts/desktop/style-dmg.mjs --all",
