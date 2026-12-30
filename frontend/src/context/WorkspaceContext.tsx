@@ -76,7 +76,7 @@ import {
   initialAsync,
   succeed,
 } from '@/lib/asyncResource';
-import { createLatestRequest } from '@/lib/latestRequest';
+import { createLatestRequest, createOrderedAnswers } from '@/lib/latestRequest';
 import {
   hasRunningWorkflowActivity,
   isWorkflowSidebarRunning,
@@ -420,8 +420,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     [clearSessionScopedState],
   );
 
+  const sessionAnswersRef = useRef(createOrderedAnswers());
   const refreshSessions = useCallback(async (): Promise<void> => {
     const projectId = selectedProjectIdRef.current;
+    const answer = sessionAnswersRef.current.begin();
     setSessionsAsync(beginLoad);
     try {
       const backend = sessionsToList(await chatSessionsApi.list('active'), projectId);
@@ -439,7 +441,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         backend.map((session) => session.id),
         ignoredSessionAgentIds,
       );
-      if (selectedProjectIdRef.current !== projectId) return;
+      if (selectedProjectIdRef.current !== projectId || answer.isStale()) return;
+      answer.applied();
 
       sessionLeadAgentIdBySessionIdRef.current = {
         ...sessionLeadAgentIdBySessionIdRef.current,
@@ -504,6 +507,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       );
       setSessionsAsync(succeed(mapped));
     } catch (err) {
+      if (answer.isStale()) return;
       setSessionsAsync((prev) => fail(prev, err));
     }
   }, [
@@ -848,6 +852,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   const reorderSessions = useCallback(
     (sessionIds: string[], manual: boolean): Promise<void> => {
       if (manual) {
+        // A refresh already under way still has the old order.
+        sessionAnswersRef.current.invalidate();
         setSessionsAsync((prev) => ({ ...prev, data: applyOrder(prev.data, sessionIds) }));
       }
       // One at a time, so the last order made is the one that is kept.

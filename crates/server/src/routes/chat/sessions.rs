@@ -69,6 +69,7 @@ mod tests {
 
     use super::*;
 
+    include!("sessions/tests/order.rs");
     include!("sessions/tests/workspace_git.rs");
     include!("sessions/tests/run_files.rs");
     include!("sessions/tests/workspace_changes.rs");

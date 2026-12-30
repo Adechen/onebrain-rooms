@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { createLatestRequest } from '@/lib/latestRequest';
+import { createLatestRequest, createOrderedAnswers } from '@/lib/latestRequest';
 
 let open = 'A';
 const gate = createLatestRequest(() => open);
@@ -21,5 +21,21 @@ assert.equal(second(), true);
 const pending = gate.begin('B');
 open = 'C';
 assert.equal(pending(), false);
+
+// An older answer applies while the newer one is still under way, not after it.
+const answers = createOrderedAnswers();
+const older = answers.begin();
+const newer = answers.begin();
+assert.equal(older.isStale(), false);
+newer.applied();
+assert.equal(older.isStale(), true, 'a late answer must not overwrite a newer one');
+older.applied();
+assert.equal(answers.begin().isStale(), false);
+
+// A local change drops what was asked before it, not what is asked after.
+const before = answers.begin();
+answers.invalidate();
+assert.equal(before.isStale(), true);
+assert.equal(answers.begin().isStale(), false);
 
 console.log('latestRequest tests passed');

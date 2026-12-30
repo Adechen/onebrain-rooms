@@ -57,9 +57,16 @@ export function useListReorder({
     const pointerId = event.pointerId;
     let ids = start;
     let dragging = false;
+    let cancelled = false;
 
     const onMove = (move: globalThis.PointerEvent) => {
       if (move.pointerId !== pointerId) return;
+      // The release happened where this page could not see it.
+      if (move.buttons === 0) {
+        stop();
+        return;
+      }
+      if (cancelled) return;
       if (!dragging && Math.abs(move.clientY - startY) < DRAG_START_PX) return;
       dragging = true;
       move.preventDefault();
@@ -90,30 +97,40 @@ export function useListReorder({
       setDrag(null);
     };
     const swallowClick = () => {
-      // The release would otherwise open the chat that was dragged.
+      // The release would otherwise open the chat that was dragged. Any later
+      // click starts with a new press, which ends this; a timer could run out
+      // before the click on a busy computer.
       const swallow = (click: MouseEvent) => {
         click.preventDefault();
         click.stopPropagation();
+        end();
       };
-      window.addEventListener('click', swallow, { capture: true, once: true });
-      window.setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+      const end = () => {
+        window.removeEventListener('click', swallow, true);
+        window.removeEventListener('pointerdown', end, true);
+        window.removeEventListener('keydown', end, true);
+      };
+      window.addEventListener('click', swallow, true);
+      window.addEventListener('pointerdown', end, true);
+      window.addEventListener('keydown', end, true);
     };
     const onUp = (up: globalThis.PointerEvent) => {
       if (up.pointerId !== pointerId) return;
       stop();
       if (!dragging) return;
       swallowClick();
-      if (ids.some((other, index) => other !== start[index])) onReorder(ids);
+      if (!cancelled && ids.some((other, index) => other !== start[index])) onReorder(ids);
     };
-    const onCancel = (cancelled: globalThis.PointerEvent) => {
-      if (cancelled.pointerId === pointerId) stop();
+    const onCancel = (lost: globalThis.PointerEvent) => {
+      if (lost.pointerId === pointerId) stop();
     };
     const onKey = (key: globalThis.KeyboardEvent) => {
-      if (key.key !== 'Escape' || !dragging) return;
+      if (key.key !== 'Escape' || !dragging || cancelled) return;
       key.preventDefault();
       key.stopPropagation();
-      stop();
-      window.addEventListener('pointerup', swallowClick, { once: true });
+      // Keep listening until the release, whose click must not open the chat.
+      cancelled = true;
+      setDrag(null);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);

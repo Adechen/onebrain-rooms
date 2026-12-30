@@ -68,13 +68,15 @@ await act(async () => root.render(<Harness />));
 const shown = () => container.textContent;
 const row = (id: string) => container.querySelector<HTMLElement>(`[data-reorder-id="${id}"]`)!;
 const fire = async (target: EventTarget, type: string, init: Record<string, unknown> = {}) => {
-  const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+  const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, buttons: type === 'pointermove' ? 1 : 0, ...init });
   Object.assign(event, { pointerId: 1, pointerType: init.pointerType ?? 'mouse' });
   await act(async () => void target.dispatchEvent(event));
 };
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
 const release = async (id: string, clientY: number) => {
   await fire(window, 'pointerup', { clientY });
+  // A busy computer can deliver the click late.
+  await settle();
   await fire(row(id), 'click');
   await settle();
 };
@@ -107,6 +109,22 @@ assert.equal(shown(), 'PQcab');
 await release('b', 2);
 assert.equal(saved.length, 1);
 assert.deepEqual(opened, ['a']);
+
+// After Escape the release may never arrive. Neither losing focus nor a move
+// without a button may leave anything behind that eats the next click.
+for (const lose of ['blur', 'pointercancel', 'pointermove']) {
+  opened = [];
+  await fire(row('b'), 'pointerdown', { clientY: 180 });
+  await fire(window, 'pointermove', { clientY: 90 });
+  await act(async () => void window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await fire(window, 'pointermove', { clientY: 95 });
+  assert.equal(shown(), 'PQcab', 'a cancelled drag stays cancelled');
+  await fire(window, lose, { buttons: 0 });
+  await fire(window, 'pointerup');
+  await fire(row('b'), 'click');
+  assert.deepEqual(opened, ['b'], lose);
+}
+assert.equal(saved.length, 1);
 
 // A finger scrolls, and the right button opens the menu.
 for (const init of [{ pointerType: 'touch' }, { button: 2 }, { ctrlKey: true }]) {
